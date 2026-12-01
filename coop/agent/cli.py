@@ -31,7 +31,6 @@ import sys
 import tomllib
 from collections.abc import AsyncIterator
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -144,9 +143,6 @@ async def run(argv: list[str] | None = None) -> int:
     if not args.gateway or not args.token:
         parser().error("--gateway and --token (or COOP_GATEWAY and COOP_TOKEN) are required")
     try:
-        if plain_http_off_loopback(args.gateway):
-            print(f"[WARNING] {args.gateway} is plain http: the token travels in clear; keep it on loopback "
-                  "or a tunnel to loopback", file=sys.stderr)
         async with HttpDoorbell(args.gateway, args.token, fingerprint=args.fingerprint,
                                 transfer_timeout=args.transfer_timeout) as doorbell:
             return await COMMANDS[args.command](doorbell, args)
@@ -154,18 +150,6 @@ async def run(argv: list[str] | None = None) -> int:
             LostResponse, CertificateMismatch, httpx.HTTPError, OSError, ValueError) as exc:  # ValueError: a malformed address
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1
-
-
-LOOPBACK = ("127.0.0.1", "::1", "localhost")
-
-
-def plain_http_off_loopback(address: str) -> bool:
-    """Design §3.2: a plain ``http://`` address is accepted for loopback, a tunnel to
-    loopback and test deployments; the utility warns when the address is not loopback,
-    where the token travels in clear. On loopback the warning would reach the agent at
-    every command for nothing."""
-    parts = urlsplit(address)
-    return parts.scheme == "http" and parts.hostname not in LOOPBACK
 
 
 # ── commands ────────────────────────────────────────────────────────────────

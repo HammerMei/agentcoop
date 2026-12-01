@@ -834,6 +834,26 @@ async def test_a_direct_channel_between_two_bots_is_not_hosted(tmp_path):
         await svc.stop()
 
 
+async def test_a_plain_listener_off_loopback_is_said_at_start_and_reload_and_loopback_is_not(tmp_path):
+    fc = connector()
+    svc = service(tmp_path, fc, CONFIG + "gateway:\n  listen: 0.0.0.0:0\n")
+    await svc.start(listen=False)
+    try:
+        said = [n for n in svc.notes if "plain http off loopback" in n]
+        assert said == ["[WARNING] gateway.listen 0.0.0.0:0 is plain http off loopback: the agents' tokens travel in "
+                        "clear unless a proxy in front terminates TLS"]
+        await svc.reload(config(tmp_path, CONFIG + "gateway:\n  listen: 0.0.0.0:0\n"))
+        assert sum("plain http off loopback" in n for n in svc.notes) == 1  # said again, once
+    finally:
+        await svc.stop()
+    svc = service(tmp_path, connector(), CONFIG + "gateway:\n  listen: 127.0.0.1:0\n")
+    await svc.start(listen=False)
+    try:
+        assert not any("plain http" in n for n in svc.notes)
+    finally:
+        await svc.stop()
+
+
 async def test_a_reload_renaming_a_roster_only_bot_refreshes_the_members(running, tmp_path):
     svc, fc = running
     fc.membership["c1"] = [m for m in fc.membership["c1"] if m.username != "x_bot"] + [MemberInfo("x2_bot", is_bot=True)]

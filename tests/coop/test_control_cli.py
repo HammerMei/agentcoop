@@ -126,7 +126,7 @@ def test_config_add_agent_writes_the_entry_the_token_and_prints_what_the_host_ne
     out = capsys.readouterr().out
     token = (tmp_path / "agents" / "laomei" / "token").read_text().strip()
     assert token and f"COOP_TOKEN={token}" in out and "COOP_GATEWAY=http://127.0.0.1:7474" in out
-    assert "COOP_FINGERPRINT" not in out
+    assert "COOP_FINGERPRINT" not in out and "plain http" not in out  # loopback: nothing to say
     loaded = load(config, tmp_path)
     assert loaded.agents["laomei"].token_file == tmp_path / "agents/laomei/token"
     assert loaded.servers["lab"].bots["laomei"].owners == {"glin", "pat"}
@@ -134,6 +134,18 @@ def test_config_add_agent_writes_the_entry_the_token_and_prints_what_the_host_ne
     assert cli.main(argv) == 1  # twice is refused
     assert "already exists" in capsys.readouterr().err
     assert cli.main(argv[:5] + ["other", "--server", "nope", "--username", "u", "--bot-token-file", "f"]) == 1
+
+
+def test_config_add_agent_says_when_the_listener_is_plain_http_off_loopback(tmp_path, capsys):
+    config = tmp_path / "config.yaml"
+    config.write_text("servers:\n  lab:\n    type: mattermost\n    url: https://mm\n    team: t\n    owners: [glin]\n"
+                      "gateway:\n  listen: 0.0.0.0:7474\n")
+    (tmp_path / "lab-bot.token").write_text("platform-token\n")
+    argv = ["config", "--config", str(config), "add", "agent", "laomei", "--server", "lab", "--username", "laomei_bot",
+            "--bot-token-file", str(tmp_path / "lab-bot.token"), "--owner", "glin"]
+    assert cli.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "COOP_GATEWAY=http://<this host>:7474" in out and "plain http off loopback" in out
 
 
 def test_config_add_agent_refuses_what_the_loader_refuses_and_leaves_the_file_alone(tmp_path, capsys):

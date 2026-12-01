@@ -136,6 +136,16 @@ class RoomRule:
 class Listen:
     address: str = "127.0.0.1:7474"
     tls: tuple[Path, Path] | None = None  # (cert, key)
+
+    @property
+    def plain_off_loopback(self) -> bool:
+        """Plain http on an address other than loopback: the agents' tokens travel in
+        clear unless a proxy in front terminates TLS (design §3.2). Said by the gateway
+        at start and reload and by ``config add agent``; the agent CLI says nothing, the
+        operator configured the address and a line in the agent's context would change
+        nothing."""
+        host = self.address.rpartition(":")[0].strip("[]").lower()
+        return self.tls is None and host not in ("127.0.0.1", "::1", "localhost")
     attachments: Limits = Limits()  # applied on reload, but the drain of a refused send's body is sized at start
 
 

@@ -260,17 +260,10 @@ async def test_an_attachment_name_cannot_forge_a_header_line(sb, coop, capsys):
     assert not any(line.startswith("[main] #p9") for line in lines)
 
 
-async def test_plain_http_on_loopback_prints_no_warning(coop, capsys):
-    # the fixture's gateway is on 127.0.0.1: the warning would reach the agent at every command
+async def test_the_agent_cli_prints_nothing_about_a_plain_http_gateway(coop, capsys):
+    # the operator configured the address; a warning here would land in the agent's context
     await coop("read", "--room", "team")
     assert capsys.readouterr().err == ""
-
-
-async def test_plain_http_off_loopback_is_warned_about(capsys):
-    # nothing listens there: the command fails after the warning, which is printed first
-    assert await run(["--gateway", "http://10.255.255.1:7474", "--token", "t", "read", "--room", "team"]) == 1
-    err = capsys.readouterr().err.splitlines()
-    assert err[0].startswith("[WARNING]") and "plain http" in err[0]
 
 
 async def test_read_room_after_a_post_id(sb, coop, capsys):

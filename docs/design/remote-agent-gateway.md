@@ -203,7 +203,10 @@ travels only over TLS: a production listener on any directly reachable address
 terminates TLS, in the gateway (`gateway.tls`, §4: a self-signed certificate whose
 fingerprint the utility pins) or in a proxy in front of it. A plain `http://`
 address is accepted for loopback, an SSH tunnel to loopback, and test
-deployments, and the utility prints a warning when it connects to one off loopback. The gateway
+deployments; the gateway notes at start and reload, and `config add agent` when it
+hands the address over, when its listener is plain http off loopback. The agent CLI
+says nothing about it: the operator configured the address, and a line in the agent's
+context would change nothing. The gateway
 listens on a configured address. Today the
 gateway exposes only a local control socket (`gateway/control.py`). The listener is
 new. Its reachability from each agent's host (the same machine, a LAN, a

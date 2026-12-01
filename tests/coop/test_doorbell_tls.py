@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
-from coop.agent.cli import plain_http_off_loopback, run
+from coop.agent.cli import run
 from coop.agent.client import HttpDoorbell
+from coop.config import Listen
 from coop.doorbell.tls import server_context
 from coop.errors import CertificateMismatch
 from coop.fingerprint import fingerprint_of_file, same_fingerprint
@@ -76,11 +78,12 @@ async def test_a_wrong_fingerprint_is_refused_before_any_request(tls_doorbell):
                       "read", "--room", "team"]) == 1
 
 
-def test_plain_http_warns_off_loopback_and_not_on_it_or_over_https():
-    assert plain_http_off_loopback("http://10.0.0.5:7474") and plain_http_off_loopback("http://lab.example:7474")
-    for loopback in ("http://127.0.0.1:7474", "http://localhost:7474", "http://[::1]:7474"):
-        assert not plain_http_off_loopback(loopback), loopback
-    assert not plain_http_off_loopback("https://10.0.0.5:7474")
+def test_a_plain_listener_off_loopback_is_the_gateways_to_say():
+    assert Listen("0.0.0.0:7474").plain_off_loopback and Listen("10.0.0.5:7474").plain_off_loopback
+    assert Listen("lab.example:7474").plain_off_loopback and Listen("[::]:7474").plain_off_loopback
+    for loopback in ("127.0.0.1:7474", "localhost:7474", "LOCALHOST:7474", "[::1]:7474"):
+        assert not Listen(loopback).plain_off_loopback, loopback
+    assert not Listen("0.0.0.0:7474", (Path("c"), Path("k"))).plain_off_loopback
 
 
 async def test_a_gateway_that_is_down_is_an_error_line_not_a_traceback(capsys):

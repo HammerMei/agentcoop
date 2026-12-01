@@ -212,6 +212,8 @@ def cmd_config_add_agent(args) -> int:
     print(f"agent {args.name} added to {args.config}; run `coop reload` to host it.")
     print("Give the agent's host, once:")
     print(f"  COOP_GATEWAY={_address(config.gateway.address, config.gateway.tls is not None)}")
+    if config.gateway.plain_off_loopback:
+        print("  (plain http off loopback: the token travels in clear unless a proxy in front terminates TLS)")
     print(f"  COOP_TOKEN={token_file.read_text().strip()}")
     if config.gateway.tls is not None:
         print(f"  COOP_FINGERPRINT={fingerprint_of_file(config.gateway.tls[0])}")

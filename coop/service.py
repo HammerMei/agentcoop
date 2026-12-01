@@ -484,6 +484,9 @@ class Service:
         for server in config.servers.values():
             if not server.verify_tls:
                 self._note(f"[WARNING] {server.name}: TLS certificate verification is off (verify_tls: false)")
+        if config.gateway.plain_off_loopback:
+            self._note(f"[WARNING] gateway.listen {config.gateway.address} is plain http off loopback: the agents' "
+                       "tokens travel in clear unless a proxy in front terminates TLS")
 
     def _note_listener_changes(self, config: Config, notes: list[str]) -> None:
         """The listener is bound once: a changed address or certificate is said, not applied."""
