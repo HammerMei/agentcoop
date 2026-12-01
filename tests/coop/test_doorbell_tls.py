@@ -81,7 +81,8 @@ async def test_a_wrong_fingerprint_is_refused_before_any_request(tls_doorbell):
 def test_a_plain_listener_off_loopback_is_the_gateways_to_say():
     assert Listen("0.0.0.0:7474").plain_off_loopback and Listen("10.0.0.5:7474").plain_off_loopback
     assert Listen("lab.example:7474").plain_off_loopback and Listen("[::]:7474").plain_off_loopback
-    for loopback in ("127.0.0.1:7474", "localhost:7474", "LOCALHOST:7474", "[::1]:7474"):
+    for loopback in ("127.0.0.1:7474", "127.0.0.2:7474", "localhost:7474", "LOCALHOST:7474", "[::1]:7474",
+                     "[::ffff:127.0.0.1]:7474"):
         assert not Listen(loopback).plain_off_loopback, loopback
     assert not Listen("0.0.0.0:7474", (Path("c"), Path("k"))).plain_off_loopback
 

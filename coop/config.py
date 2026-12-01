@@ -51,6 +51,7 @@ in a normal install is the runtime directory (``coop/paths.py``).
 
 from __future__ import annotations
 
+import ipaddress
 import math
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -145,7 +146,11 @@ class Listen:
         operator configured the address and a line in the agent's context would change
         nothing."""
         host = self.address.rpartition(":")[0].strip("[]").lower()
-        return self.tls is None and host not in ("127.0.0.1", "::1", "localhost")
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = host == "localhost"
+        return self.tls is None and not loopback
     attachments: Limits = Limits()  # applied on reload, but the drain of a refused send's body is sized at start
 
 
