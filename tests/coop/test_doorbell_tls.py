@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from coop.agent.cli import plain_http, run
+from coop.agent.cli import plain_http_off_loopback, run
 from coop.agent.client import HttpDoorbell
 from coop.doorbell.tls import server_context
 from coop.errors import CertificateMismatch
@@ -76,9 +76,11 @@ async def test_a_wrong_fingerprint_is_refused_before_any_request(tls_doorbell):
                       "read", "--room", "team"]) == 1
 
 
-def test_plain_http_warns_and_https_does_not():
-    assert plain_http("http://10.0.0.5:7474") and plain_http("http://127.0.0.1:7474")
-    assert not plain_http("https://10.0.0.5:7474")
+def test_plain_http_warns_off_loopback_and_not_on_it_or_over_https():
+    assert plain_http_off_loopback("http://10.0.0.5:7474") and plain_http_off_loopback("http://lab.example:7474")
+    for loopback in ("http://127.0.0.1:7474", "http://localhost:7474", "http://[::1]:7474"):
+        assert not plain_http_off_loopback(loopback), loopback
+    assert not plain_http_off_loopback("https://10.0.0.5:7474")
 
 
 async def test_a_gateway_that_is_down_is_an_error_line_not_a_traceback(capsys):

@@ -95,7 +95,7 @@ def is_running(pid_file: Path = paths.PID_FILE) -> tuple[bool, int | None]:
 trace_logger = logging.getLogger("coop.trace")
 # below the daemon's INFO level: ``sweep`` is a timer's tick per bot and room, and a
 # ``turn_held`` repeats on every tick while a gate (paused, backoff, mute) holds a candidate
-TRACE_LEVELS = {"sweep": logging.DEBUG, "turn_held": logging.DEBUG}
+TRACE_LEVELS = {"sweep": logging.DEBUG, "turn_held": logging.DEBUG, "done_stale": logging.DEBUG}
 
 
 def log_trace(event: TraceEvent) -> None:

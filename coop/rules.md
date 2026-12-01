@@ -26,9 +26,12 @@ and when it is newer than the version you hold, fetch this document again.
   thread only when it saves a later turn. Never post in a `closed` thread.
 - Reply in the thread you were asked in: a top-level post is its own thread. Post at
   the root (`--room`) only when a thread would be the wrong place.
-- A `catch-up` wake means you were not addressed: reply only with something to add
-  or revise that the thread does not already have; otherwise `done`.
-- `--to` lists the people the reply is for. Use `all` only with a reason.
+- A `catch-up` wake means you were not addressed, and its thread is listed as
+  `optional` under this rule, not the one above: reply when you have something to add
+  or revise that the thread does not already have (a mistake, a risk, a missing fact);
+  otherwise `done`.
+- `--to a,b` lists the people the reply is for, comma-separated. Use `all` only with a
+  reason.
 - An attachment is listed with its handle and the command that fetches it. Do not
   answer about a file you have not fetched. `coop send --attach PATH` posts a file,
   the text as its caption.
@@ -37,5 +40,6 @@ and when it is newer than the version you hold, fetch this document again.
 - A `[WARNING]` line from `send` names a rule the reply broke that this room does
   not enforce: the reply was posted, and where a room enforces, the same send is
   refused with that reason. Take it as the refusal it would have been.
-- End every turn with `coop done --wake <id>`, with `--failed <reason>` when you could
-  not do the turn.
+- End every turn with `coop done --wake <id>`, run on its own after your sends
+  succeeded: a `done` chained after a `send` that failed closes the turn with nothing
+  posted. `--failed <reason>` when you could not do the turn.

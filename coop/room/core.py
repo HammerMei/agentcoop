@@ -903,7 +903,7 @@ class RoomCore:
                     held_by: tuple[str, ...]) -> Hint:
         state = self.volatile[bot]
         threads = {starting} | {p.thread for p in delivered} | set(self.persisted[bot].unfinished)
-        groups = tuple(self._group(bot, t, starting, delivered, held_by) for t in sorted(threads))
+        groups = tuple(self._group(bot, t, starting, source, delivered, held_by) for t in sorted(threads))
         return Hint(
             source=source,
             starting_thread=starting,
@@ -914,7 +914,7 @@ class RoomCore:
             degraded=state.degraded,
         )
 
-    def _group(self, bot: str, thread: str, starting: str, delivered: list[Post],
+    def _group(self, bot: str, thread: str, starting: str, source: TurnSource, delivered: list[Post],
                held_by: tuple[str, ...]) -> ThreadGroup:
         closed_by = held_by if thread == starting else self._closed_by(bot, thread)
         opened_by_authority = any(
@@ -925,7 +925,11 @@ class RoomCore:
             return ThreadGroup(thread, "closed", closed_by)
         addressed_here = any(p.thread == thread and self._addresses(p, bot) for p in delivered)
         unfinished = thread in self.persisted[bot].unfinished
-        group = "must-reply" if (thread == starting or addressed_here or unfinished) else "optional"
+        # A catch-up wake's starting thread asked the bot nothing (design §3.3: "you were not
+        # addressed … otherwise done"), so it is optional unless a delivered post addresses
+        # the bot there or the thread is unfinished; the simulator keeps it must-reply.
+        owed = addressed_here or unfinished or (thread == starting and source != "catch-up")
+        group = "must-reply" if owed else "optional"
         posts_left, words_left = self._allowance(bot, thread)
         return ThreadGroup(thread, group, (), posts_left, words_left)
 

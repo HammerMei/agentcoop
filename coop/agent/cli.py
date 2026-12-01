@@ -144,7 +144,7 @@ async def run(argv: list[str] | None = None) -> int:
     if not args.gateway or not args.token:
         parser().error("--gateway and --token (or COOP_GATEWAY and COOP_TOKEN) are required")
     try:
-        if plain_http(args.gateway):
+        if plain_http_off_loopback(args.gateway):
             print(f"[WARNING] {args.gateway} is plain http: the token travels in clear; keep it on loopback "
                   "or a tunnel to loopback", file=sys.stderr)
         async with HttpDoorbell(args.gateway, args.token, fingerprint=args.fingerprint,
@@ -156,10 +156,16 @@ async def run(argv: list[str] | None = None) -> int:
         return 1
 
 
-def plain_http(address: str) -> bool:
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+def plain_http_off_loopback(address: str) -> bool:
     """Design §3.2: a plain ``http://`` address is accepted for loopback, a tunnel to
-    loopback and test deployments, and the utility warns when it connects to one."""
-    return urlsplit(address).scheme == "http"
+    loopback and test deployments; the utility warns when the address is not loopback,
+    where the token travels in clear. On loopback the warning would reach the agent at
+    every command for nothing."""
+    parts = urlsplit(address)
+    return parts.scheme == "http" and parts.hostname not in LOOPBACK
 
 
 # ── commands ────────────────────────────────────────────────────────────────
