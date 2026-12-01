@@ -147,9 +147,12 @@ class Listen:
         nothing."""
         host = self.address.rpartition(":")[0].strip("[]").lower()
         try:
-            loopback = ipaddress.ip_address(host).is_loopback
+            ip = ipaddress.ip_address(host)
         except ValueError:
             loopback = host == "localhost"
+        else:
+            mapped = ip.ipv4_mapped if ip.version == 6 else None  # ::ffff:127.0.0.1: False on 3.12.0-3.12.3
+            loopback = ip.is_loopback or (mapped is not None and mapped.is_loopback)
         return self.tls is None and not loopback
     attachments: Limits = Limits()  # applied on reload, but the drain of a refused send's body is sized at start
 

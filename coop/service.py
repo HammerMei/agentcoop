@@ -28,7 +28,7 @@ import os
 import secrets
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from aiohttp import web
@@ -461,12 +461,16 @@ class Service:
         self._set_tokens(config)  # read before the switch: a missing token file refuses the whole reload
         notes: list[str] = []
         self.notes = notes
-        self._note_unverified(config)
         self._note_listener_changes(config, notes)
         self.gateway.limits = config.gateway.attachments  # applied: the next transfer runs under them
         for connector in self.connectors.values():
             connector.transfer_timeout = config.gateway.attachments.transfer_timeout_seconds
-        old, self.config = self.config, config
+        old = self.config
+        # the listener is bound once (``_listen``), so the config kept here carries the bound
+        # address and certificate: every reader of ``self.config.gateway`` — the plain-http
+        # note below, the next reload's comparison — sees what is listening, not the file
+        self.config = replace(config, gateway=replace(config.gateway, address=old.gateway.address, tls=old.gateway.tls))
+        self._note_unverified(self.config)
         for server in config.servers.values():
             self.connectors[server.name].configure(server)  # the bots and usernames it holds now
         for run in list(self.rooms.values()):

@@ -844,6 +844,13 @@ async def test_a_plain_listener_off_loopback_is_said_at_start_and_reload_and_loo
                         "clear unless a proxy in front terminates TLS"]
         await svc.reload(config(tmp_path, CONFIG + "gateway:\n  listen: 0.0.0.0:0\n"))
         assert sum("plain http off loopback" in n for n in svc.notes) == 1  # said again, once
+        # the file now says loopback, but the plain listener stays bound until a restart: still said,
+        # with the bound address, and again on a reload that changes nothing else
+        for _ in range(2):
+            await svc.reload(config(tmp_path, CONFIG + "gateway:\n  listen: 127.0.0.1:0\n"))
+            assert [n for n in svc.notes if "plain http off loopback" in n] == said
+            assert any("keeps the old ones until a restart" in n for n in svc.notes)
+        assert svc.config.gateway.address == "0.0.0.0:0"
     finally:
         await svc.stop()
     svc = service(tmp_path, connector(), CONFIG + "gateway:\n  listen: 127.0.0.1:0\n")
