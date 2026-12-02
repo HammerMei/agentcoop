@@ -936,6 +936,13 @@ async def test_a_key_file_gone_after_start_is_an_error_note_when_a_room_opens(tm
         await settle()
         assert "fake:team-three" not in svc.rooms
         assert any(n.startswith("[ERROR] fake:team-three: not opened:") and "jev.key" in n for n in svc.notes), svc.notes
+        (tmp_path / "jev.key").write_text("tsk-1\ntsk-2\n")  # malformed, not missing: the same check as at start
+        fc.add_room("c4", "team-four", PEOPLE)
+        await fc.on_event(Membership("c4", "a_bot", joined=True))
+        await settle()
+        assert "fake:team-four" not in svc.rooms
+        assert any("fake:team-four: not opened: classifier.api_key_file" in n and "printable ASCII" in n
+                   for n in svc.notes), svc.notes
     finally:
         await svc.stop()
 

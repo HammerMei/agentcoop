@@ -64,6 +64,10 @@ async def test_a_base_url_with_a_path_prefix_keeps_it_and_a_forbidden_key_is_ref
     (JevStub(status=429), "HTTP 429 Too Many Requests"),
     (JevStub(body=b"not json"), "unparseable answer"),
     (JevStub(body=b'{"answers": {"speak_a": {"type": "noul"}}}'), "unparseable answer"),
+    (JevStub(body=b'{"answers": {"speak_a": {"type": "noul", "noul": true}}}'), "noul True is not a probability"),
+    (JevStub(body=b'{"answers": {"speak_a": {"type": "noul", "noul": 2}}}'), "noul 2 is not a probability"),
+    (JevStub(body=b'{"answers": {"speak_a": {"type": "noul", "noul": NaN}}}'), "noul nan is not a probability"),
+    (JevStub(body=b'{"answers": {"speak_a": {"type": "noul", "noul": "0.5"}}}'), "noul '0.5' is not a probability"),
 ])
 async def test_other_failures_are_errors_the_core_falls_back_on(stub, expected):
     result = await JevClassifier("k", transport=stub.transport).classify(request())
@@ -77,6 +81,11 @@ async def test_a_network_failure_is_an_error_not_an_exception_and_never_carries_
     assert result.failed and result.error == "jev: ConnectError: refused: Bearer <key>"
     result = await JevClassifier("secret-7", transport=JevStub(status=500, body=b"secret-7 leaked").transport).classify(request())
     assert "secret-7" not in result.error  # an error body is not reported at all
+
+    def echoing_reason(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, extensions={"reason_phrase": request.headers["authorization"].encode()})
+    result = await JevClassifier("secret-7", transport=httpx.MockTransport(echoing_reason)).classify(request())
+    assert result.error == "jev: HTTP 502 Bearer <key>"  # the reason phrase is off the wire too
 
 
 def test_the_threshold_is_inclusive_and_the_probability_is_the_reason():

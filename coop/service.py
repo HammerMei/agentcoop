@@ -86,22 +86,30 @@ def credential_of(bot: Bot) -> Credential:
 def default_classifier(config: Config, room: str) -> Classifier:
     c = config.classifier
     if c.kind == "jev":
-        assert c.api_key_file is not None  # the loader requires it for this kind
-        return JevClassifier(read_secret(c.api_key_file), room, model=c.model, threshold=c.threshold,
-                             base_url=c.base_url)
+        return JevClassifier(classifier_key(config), room, model=c.model, threshold=c.threshold, base_url=c.base_url)
     cwd = c.working_directory
     return SubprocessClassifier(c.command, room, None if cwd is None else str(cwd))
+
+
+def classifier_key(config: Config) -> str:
+    """The Jev key: one line of printable ASCII, or a ``ConfigError`` naming the file —
+    a second line would make an illegal header whose error text carries the key. Read
+    at start and reload (:func:`check_classifier_key`) and at each room open, through
+    the same check, so a file changed in between is refused the same way."""
+    path = config.classifier.api_key_file
+    assert path is not None  # the loader requires it for ``kind: jev``
+    key = read_secret(path)
+    if len(key.splitlines()) != 1 or not key.isascii() or not key.isprintable():
+        raise ConfigError(f"classifier.api_key_file: {path}: one line of printable ASCII")
+    return key
 
 
 def check_classifier_key(config: Config) -> None:
     """At start and reload, before anything is switched: a missing, empty or malformed
     key file refuses the whole reload, as a missing token file does, rather than
-    surfacing per post once a room needs the classifier. One line of printable ASCII:
-    a second line would make an illegal header whose error text carries the key."""
-    if config.classifier.kind == "jev" and config.classifier.api_key_file is not None:
-        key = read_secret(config.classifier.api_key_file)
-        if len(key.splitlines()) != 1 or not key.isascii() or not key.isprintable():
-            raise ConfigError(f"classifier.api_key_file: {config.classifier.api_key_file}: one line of printable ASCII")
+    surfacing per post once a room needs the classifier."""
+    if config.classifier.kind == "jev":
+        classifier_key(config)
 
 
 @dataclass

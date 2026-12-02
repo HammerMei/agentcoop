@@ -83,10 +83,11 @@ class JevClassifier:
             self._refusal_said = True
             return ClassifierResult(error=f"jev: HTTP {response.status_code}: the API key was refused")
         if response.status_code != 200:  # the body is not reported: unverified, and a proxy may echo headers
-            return ClassifierResult(error=f"jev: HTTP {response.status_code} {response.reason_phrase}".rstrip())
+            phrase = self._redacted(response.reason_phrase)  # off the wire too
+            return ClassifierResult(error=f"jev: HTTP {response.status_code} {phrase}".rstrip())
         try:
             answers = response.json()["answers"]
-            probabilities = {name[len("speak_"):]: float(answers[name]["noul"]) for name in body["questions"]}
+            probabilities = {name[len("speak_"):]: _probability(answers[name]["noul"]) for name in body["questions"]}
         except (ValueError, KeyError, TypeError) as exc:
             return ClassifierResult(error=f"jev: unparseable answer: {type(exc).__name__}: {self._redacted(str(exc))}")
         logger.debug("%s: jev answered in %.1fs", self.room, time.monotonic() - started)
@@ -97,6 +98,14 @@ class JevClassifier:
     def _redacted(self, text: str) -> str:
         """An error's text with the key cut out, before it reaches a trace or a log."""
         return text.replace(self._api_key, "<key>")
+
+
+def _probability(value: object) -> float:
+    """A number in ``[0, 1]``: ``true`` would pass ``float`` as 1, ``2`` would wake a bot,
+    ``NaN`` would silently hold one — each is an unparseable answer instead."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ValueError(f"noul {value!r} is not a probability")
+    return float(value)
 
 
 def decision_from_probabilities(probabilities: dict[str, float], threshold: float) -> Decision:

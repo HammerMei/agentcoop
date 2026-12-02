@@ -223,6 +223,9 @@ def test_the_jev_classifier_takes_a_key_file_and_its_own_keys_only():
         ("classifier:\n  kind: jev\n  api_key_file: /k\n  model: ''\n", "classifier.model"),
         ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: api.typesafe.ai\n", "classifier.base_url"),
         ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: 'https://'\n", "classifier.base_url"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: https://proxy.example:notaport\n", "classifier.base_url"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: https://proxy.example:65536\n", "classifier.base_url"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: http://[bad]\n", "classifier.base_url"),
         ("classifier:\n  kind: openai\n", "classifier.kind: 'openai' is not one of"),
     ):
         with pytest.raises(ConfigError, match=where.replace("[", "\\[").replace("]", "\\]")):

@@ -408,9 +408,8 @@ def _jev_classifier(entry: dict, base: Path, where: str) -> ClassifierConfig:
     if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 < threshold < 1:
         raise ConfigError(f"{where}.threshold: a number between 0 and 1, exclusive")
     base_url = entry.get("base_url", DEFAULT_JEV_BASE_URL)
-    if not isinstance(base_url, str) or urlsplit(base_url).scheme not in ("https", "http") \
-            or not urlsplit(base_url).hostname:
-        raise ConfigError(f"{where}.base_url: an http(s):// URL with a host")
+    if not isinstance(base_url, str) or not _is_http_url(base_url):
+        raise ConfigError(f"{where}.base_url: an http(s):// URL with a host and a valid port")
     return ClassifierConfig("jev", api_key_file=api_key_file, model=model, threshold=float(threshold),
                             base_url=base_url.rstrip("/"))
 
@@ -432,6 +431,18 @@ def _cross_check(config: Config) -> None:
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
+
+
+def _is_http_url(url: str) -> bool:
+    """A scheme, a host and, when given, a port in range: ``urlsplit`` raises on a
+    bracketed non-address and on reading a port that is not one, and httpx would raise
+    on the same URL at every call rather than at load."""
+    try:
+        parts = urlsplit(url)
+        parts.port
+    except ValueError:
+        return False
+    return parts.scheme in ("https", "http") and bool(parts.hostname)
 
 
 def _is_mapping(value: Any, where: str) -> dict:
