@@ -887,3 +887,78 @@ async def test_a_password_bot_connects_with_its_password_and_an_unverified_serve
         assert fc.bots["a_bot"] == Credential(password="pw-a")  # the refused reload touched nothing
     finally:
         await svc.stop()
+
+
+async def test_a_jev_classifier_needs_its_key_file_at_start_and_reload_and_every_room_gets_one(tmp_path):
+    from coop.room.classifier_cli import SubprocessClassifier
+    from coop.room.classifier_jev import JevClassifier
+
+    enabled = CONFIG.replace("classifier_enabled: false", "classifier_enabled: true")
+    jev = enabled + "classifier:\n  kind: jev\n  api_key_file: jev.key\n  model: jev-1.14.0\n  threshold: 0.7\n"
+    svc = service(tmp_path, connector(), jev)
+    with pytest.raises(OSError):
+        await svc.start(listen=False)  # read first, like a token file: nothing was started
+    assert not svc.connectors and not svc.tokens
+    (tmp_path / "jev.key").write_text("tsk-1\n")
+    svc = service(tmp_path, connector(), enabled)  # cli first: the flip to jev is a reload
+    await svc.start(listen=False)
+    try:
+        assert svc.rooms and all(isinstance(run.core.classifier, SubprocessClassifier) for run in svc.rooms.values())
+        await svc.reload(config(tmp_path, jev))
+        for run in svc.rooms.values():
+            c = run.core.classifier
+            assert isinstance(c, JevClassifier) and (c.model, c.threshold, c.base_url, c.room) == (
+                "jev-1.14.0", 0.7, "https://api.typesafe.ai", run.handle)
+        before, tokens = svc.config, dict(svc.tokens)
+        for bad, why in (("", "the file is empty"), ("tsk-1\ntsk-2\n", "one line of printable ASCII")):
+            (tmp_path / "jev.key").write_text(bad)
+            with pytest.raises(ConfigError, match=why):
+                await svc.reload(config(tmp_path, jev.replace("a.agent", "a2.agent")))
+            assert svc.config is before and svc.tokens == tokens  # refused before anything was switched
+        (tmp_path / "jev.key").write_text("tsk-1\n")
+        await svc.reload(config(tmp_path, enabled))  # and back
+        assert all(isinstance(run.core.classifier, SubprocessClassifier) for run in svc.rooms.values())
+    finally:
+        await svc.stop()
+
+
+async def test_a_key_file_gone_after_start_is_an_error_note_when_a_room_opens(tmp_path):
+    fc = connector()
+    (tmp_path / "jev.key").write_text("tsk-1\n")
+    jev = CONFIG.replace("classifier_enabled: false", "classifier_enabled: true") + \
+        "classifier:\n  kind: jev\n  api_key_file: jev.key\n"
+    svc = service(tmp_path, fc, jev)
+    await svc.start(listen=False)
+    try:
+        (tmp_path / "jev.key").unlink()
+        fc.add_room("c3", "team-three", PEOPLE)
+        await fc.on_event(Membership("c3", "a_bot", joined=True))
+        await settle()
+        assert "fake:team-three" not in svc.rooms
+        assert any(n.startswith("[ERROR] fake:team-three: not opened:") and "jev.key" in n for n in svc.notes), svc.notes
+        (tmp_path / "jev.key").write_text("tsk-1\ntsk-2\n")  # malformed, not missing: the same check as at start
+        fc.add_room("c4", "team-four", PEOPLE)
+        await fc.on_event(Membership("c4", "a_bot", joined=True))
+        await settle()
+        assert "fake:team-four" not in svc.rooms
+        assert any("fake:team-four: not opened: classifier.api_key_file" in n and "printable ASCII" in n
+                   for n in svc.notes), svc.notes
+    finally:
+        await svc.stop()
+
+
+async def test_a_plain_http_jev_base_url_off_loopback_is_said_at_start_and_reload(tmp_path):
+    (tmp_path / "jev.key").write_text("tsk-1\n")
+    jev = CONFIG + "classifier:\n  kind: jev\n  api_key_file: jev.key\n  base_url: http://10.0.0.5:8080\n"
+    svc = service(tmp_path, connector(), jev)
+    await svc.start(listen=False)
+    try:
+        said = [n for n in svc.notes if "classifier.base_url" in n]
+        assert said == ["[WARNING] classifier.base_url http://10.0.0.5:8080 is plain http off loopback: the API key "
+                        "travels in clear"]
+        await svc.reload(config(tmp_path, jev))
+        assert [n for n in svc.notes if "classifier.base_url" in n] == said
+        await svc.reload(config(tmp_path, jev.replace("http://10.0.0.5:8080", "http://127.0.0.1:8080")))
+        assert not any("classifier.base_url" in n for n in svc.notes)
+    finally:
+        await svc.stop()

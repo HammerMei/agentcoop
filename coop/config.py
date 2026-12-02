@@ -57,17 +57,22 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, get_type_hints
 
+import httpx
 import yaml
 
 from .paths import RUNTIME_DIR
 from .room.attachments import Limits
 from .room.classifier_cli import DEFAULT_COMMAND as DEFAULT_CLASSIFIER_COMMAND
+from .room.classifier_jev import DEFAULT_BASE_URL as DEFAULT_JEV_BASE_URL
+from .room.classifier_jev import DEFAULT_MODEL as DEFAULT_JEV_MODEL
+from .room.classifier_jev import DEFAULT_THRESHOLD as DEFAULT_JEV_THRESHOLD
 from .room.model import Params
 from .room.roster import Roster
 from .room_pattern import InvalidRoomPattern, RoomPattern
 
 DESIGN = "docs/design/remote-agent-gateway.md"
 SERVER_TYPES = ("mattermost", "rocketchat")
+CLASSIFIER_KINDS = ("cli", "jev")
 # Fields of the frozen gateway's ``agents:`` entries that have no meaning here: the
 # agent runs on its own host, under its own permissions (design §3.4, §4).
 REJECTED_AGENT_FIELDS = ("permissions", "owner_allowed_tools", "guest_allowed_tools", "tool_presets",
@@ -133,6 +138,17 @@ class RoomRule:
     params: Params
 
 
+def is_loopback_host(host: str) -> bool:
+    """``127.0.0.0/8``, ``::1``, the mapped ``::ffff:127.x`` and the name ``localhost``."""
+    host = host.lower()
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host == "localhost"
+    mapped = ip.ipv4_mapped if ip.version == 6 else None  # ::ffff:127.0.0.1: False on 3.12.0-3.12.3
+    return ip.is_loopback or (mapped is not None and mapped.is_loopback)
+
+
 @dataclass(frozen=True)
 class Listen:
     address: str = "127.0.0.1:7474"
@@ -146,26 +162,33 @@ class Listen:
         nothing, the operator configured the address and a line in the agent's context
         would change nothing. ``coop agent run`` says it once at start for the address
         it was given, which a proxy in front can make a different one."""
-        host = self.address.rpartition(":")[0].strip("[]").lower()
-        try:
-            ip = ipaddress.ip_address(host)
-        except ValueError:
-            loopback = host == "localhost"
-        else:
-            mapped = ip.ipv4_mapped if ip.version == 6 else None  # ::ffff:127.0.0.1: False on 3.12.0-3.12.3
-            loopback = ip.is_loopback or (mapped is not None and mapped.is_loopback)
-        return self.tls is None and not loopback
+        return self.tls is None and not is_loopback_host(self.address.rpartition(":")[0].strip("[]"))
     attachments: Limits = Limits()  # applied on reload, but the drain of a refused send's body is sized at start
 
 
 @dataclass(frozen=True)
 class ClassifierConfig:
-    """The one-shot command that answers the classifier prompt on stdin
-    (:mod:`coop.room.classifier_cli`); rooms with ``classifier_enabled: false``
-    never run it."""
+    """``kind: cli`` (the default) runs one command per post with the prompt on stdin
+    (:mod:`coop.room.classifier_cli`); ``kind: jev`` asks TypeSafe's Jev over HTTPS
+    with the key in ``api_key_file`` (:mod:`coop.room.classifier_jev`), and the
+    classifier state — the room's name, the post with its author, the thread's recent
+    history, and the bots' usernames, display names, nicknames and bios — leaves the
+    machine for ``base_url``. Rooms with ``classifier_enabled: false`` never run either."""
 
-    command: tuple[str, ...] = DEFAULT_CLASSIFIER_COMMAND
-    working_directory: Path | None = None
+    kind: str = "cli"
+    command: tuple[str, ...] = DEFAULT_CLASSIFIER_COMMAND  # cli
+    working_directory: Path | None = None  # cli
+    api_key_file: Path | None = None  # jev: read at start and reload, like a token file
+    model: str = DEFAULT_JEV_MODEL  # jev
+    threshold: float = DEFAULT_JEV_THRESHOLD  # jev: a bot is added at this probability of having something to add
+    base_url: str = DEFAULT_JEV_BASE_URL  # jev
+
+    @property
+    def plain_off_loopback(self) -> bool:
+        """A ``base_url`` that sends the key in clear to another host (a plain-http
+        proxy); said by the gateway at start and reload, as for its own listener."""
+        url = httpx.URL(self.base_url)
+        return self.kind == "jev" and url.scheme == "http" and not is_loopback_host(url.host)
 
 
 @dataclass(frozen=True)
@@ -360,14 +383,35 @@ def _attachments(entry: Any, where: str) -> Limits:
 def _classifier(entry: Any, base: Path) -> ClassifierConfig:
     where = "classifier"
     entry = _is_mapping(entry, where)
-    _only_keys(entry, ("command", "working_directory"), where)
+    kind = entry.get("kind", "cli")
+    if kind not in CLASSIFIER_KINDS:
+        raise ConfigError(f"{where}.kind: {kind!r} is not one of {CLASSIFIER_KINDS}")
+    if kind == "jev":
+        return _jev_classifier(entry, base, where)
+    _only_keys(entry, ("kind", "command", "working_directory"), where)
     command = entry.get("command", list(DEFAULT_CLASSIFIER_COMMAND))
     if not isinstance(command, list) or not command or not all(isinstance(c, str) and c for c in command):
         raise ConfigError(f"{where}.command: a non-empty list of strings")
     cwd = entry.get("working_directory")
     if cwd is not None and not isinstance(cwd, str):
         raise ConfigError(f"{where}.working_directory: not a string")
-    return ClassifierConfig(tuple(command), None if cwd is None else _path(cwd, base))
+    return ClassifierConfig("cli", tuple(command), None if cwd is None else _path(cwd, base))
+
+
+def _jev_classifier(entry: dict, base: Path, where: str) -> ClassifierConfig:
+    _only_keys(entry, ("kind", "api_key_file", "model", "threshold", "base_url"), where)
+    api_key_file = _path(_string(entry, "api_key_file", where), base)
+    model = entry.get("model", DEFAULT_JEV_MODEL)
+    if not isinstance(model, str) or not model:
+        raise ConfigError(f"{where}.model: a non-empty string")
+    threshold = entry.get("threshold", DEFAULT_JEV_THRESHOLD)
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 < threshold < 1:
+        raise ConfigError(f"{where}.threshold: a number between 0 and 1, exclusive")
+    base_url = entry.get("base_url", DEFAULT_JEV_BASE_URL)
+    if not isinstance(base_url, str) or not _is_http_url(base_url):
+        raise ConfigError(f"{where}.base_url: an http(s):// URL with a host")
+    return ClassifierConfig("jev", api_key_file=api_key_file, model=model, threshold=float(threshold),
+                            base_url=base_url.rstrip("/"))
 
 
 def _cross_check(config: Config) -> None:
@@ -387,6 +431,18 @@ def _cross_check(config: Config) -> None:
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
+
+
+def _is_http_url(url: str) -> bool:
+    """A URL the HTTP client accepts, with an http(s) scheme and a host — nothing more.
+    The client that will call it is the judge, not a parser of our own; what joins onto
+    it and whether it answers is for the call to find out. (Owner's call, 2026-12-02,
+    after three rounds of hand-written conditions each caught by the next review.)"""
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
+        return False
+    return parsed.scheme in ("https", "http") and bool(parsed.host)
 
 
 def _is_mapping(value: Any, where: str) -> dict:

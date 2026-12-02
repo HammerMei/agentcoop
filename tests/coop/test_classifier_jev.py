@@ -1,0 +1,105 @@
+"""The Jev classifier (design §5.1, ``classifier: {kind: jev}``): one call per post
+with one yes/no question per unaddressed bot, probabilities to a decision by the
+threshold, every failure an error the core falls back on — never an exception."""
+
+from __future__ import annotations
+
+import logging
+
+import httpx
+import pytest
+
+from coop.room.classifier_jev import JevClassifier, decision_from_probabilities
+from coop.room.model import Decision
+from tests.coop.helpers import JevStub, Sandbox, classifier_request, members
+
+
+def request(addressed=(), author="H"):
+    return classifier_request(addressed=addressed, author=author, agents=[m for m in members() if m.role == "bot"])
+
+
+async def test_one_yes_no_question_per_unaddressed_bot_with_the_state_and_the_model_and_the_key_in_the_header():
+    stub = JevStub({"b": 0.91, "c": 0.12})
+    classifier = JevClassifier("key-1", "team", model="jev-1.14.0", threshold=0.6, transport=stub.transport)
+    result = await classifier.classify(request(addressed=("a",)))
+    assert result.decision == Decision(add=("b",), reasons={"b": "p(add or revise)=0.91"}) and result.latency == 0
+    [body] = stub.requests
+    assert set(body["questions"]) == {"speak_b", "speak_c"} and body["model"] == "jev-1.14.0"
+    assert body["questions"]["speak_b"]["type"] == "noul" and "b profile" in body["questions"]["speak_b"]["instructions"]
+    assert body["state"].startswith("You choose which bots should answer a new post in chat room #team")
+    assert stub.urls == ["https://api.typesafe.ai/v1/systemone"] and stub.headers[0]["authorization"] == "Bearer key-1"
+    assert "key-1" not in body["state"] and "key-1" not in stub.urls[0]
+
+
+async def test_the_posts_author_is_not_asked_about_and_nobody_to_ask_means_no_call():
+    stub = JevStub({"a": 0.99, "b": 0.99})
+    classifier = JevClassifier("k", transport=stub.transport)
+    result = await classifier.classify(request(author="a", addressed=("b",)))
+    assert result.decision == Decision() and set(stub.requests[0]["questions"]) == {"speak_c"}  # c answered 0
+    result = await classifier.classify(request(author="a", addressed=("b", "c")))
+    assert result.decision == Decision() and len(stub.requests) == 1
+
+
+async def test_a_refused_key_is_an_error_said_once_at_warning_then_at_debug(caplog):
+    stub = JevStub(status=401)
+    classifier = JevClassifier("bad", "team", transport=stub.transport)
+    with caplog.at_level(logging.DEBUG, logger="coop.room.classifier_jev"):
+        for _ in range(2):
+            result = await classifier.classify(request())
+            assert result.failed and "the API key was refused" in result.error
+    said = [r for r in caplog.records if "refused the API key" in r.message]
+    assert [r.levelno for r in said] == [logging.WARNING, logging.DEBUG] and "team" in said[0].message
+
+
+async def test_a_base_url_with_a_path_prefix_keeps_it_and_a_forbidden_key_is_refused_like_a_bad_one():
+    stub = JevStub({"b": 0.9})
+    await JevClassifier("k", base_url="https://proxy.example/jev/", transport=stub.transport).classify(request())
+    assert stub.urls == ["https://proxy.example/jev/v1/systemone"]
+    result = await JevClassifier("k", transport=JevStub(status=403).transport).classify(request())
+    assert result.failed and "the API key was refused" in result.error
+
+
+@pytest.mark.parametrize("stub, expected", [
+    (JevStub(status=500), "HTTP 500 Internal Server Error"),
+    (JevStub(status=429), "HTTP 429 Too Many Requests"),
+    (JevStub(body=b"not json"), "unparseable answer"),
+    (JevStub(body=b'{"answers": {"speak_a": {"type": "noul"}}}'), "unparseable answer"),
+    (JevStub(body=b'{"answers": {"speak_a": {"type": "noul", "noul": true}}}'), "noul True is not a probability"),
+    (JevStub(body=b'{"answers": {"speak_a": {"type": "noul", "noul": 2}}}'), "noul 2 is not a probability"),
+    (JevStub(body=b'{"answers": {"speak_a": {"type": "noul", "noul": NaN}}}'), "noul nan is not a probability"),
+    (JevStub(body=b'{"answers": {"speak_a": {"type": "noul", "noul": "0.5"}}}'), "noul '0.5' is not a probability"),
+])
+async def test_other_failures_are_errors_the_core_falls_back_on(stub, expected):
+    result = await JevClassifier("k", transport=stub.transport).classify(request())
+    assert result.failed and expected in result.error
+
+
+async def test_a_network_failure_is_an_error_not_an_exception_and_never_carries_the_key():
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"refused: {request.headers['authorization']}")  # a transport echoing the header
+    result = await JevClassifier("secret-7", transport=httpx.MockTransport(down)).classify(request())
+    assert result.failed and result.error == "jev: ConnectError: refused: Bearer <key>"
+    result = await JevClassifier("secret-7", transport=JevStub(status=500, body=b"secret-7 leaked").transport).classify(request())
+    assert "secret-7" not in result.error  # an error body is not reported at all
+
+    def echoing_reason(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, extensions={"reason_phrase": request.headers["authorization"].encode()})
+    result = await JevClassifier("secret-7", transport=httpx.MockTransport(echoing_reason)).classify(request())
+    assert result.error == "jev: HTTP 502 Bearer <key>"  # the reason phrase is off the wire too
+
+
+def test_the_threshold_is_inclusive_and_the_probability_is_the_reason():
+    decision = decision_from_probabilities({"a": 0.5, "b": 0.49, "c": 1.0}, 0.5)
+    assert decision.add == ("a", "c") and decision.remove == ()
+    assert decision.reasons == {"a": "p(add or revise)=0.50", "c": "p(add or revise)=1.00"}
+
+
+async def test_the_core_wakes_the_bots_jev_picks_and_the_trace_carries_the_probability():
+    stub = JevStub({"b": 0.8})
+    sb = Sandbox(classifier=JevClassifier("k", "team", transport=stub.transport))
+    await sb.human("anyone seen the build break?")
+    await sb.run(2)
+    assert sb.trace.last("classifier_decision", post="p1").add == ["b"]
+    assert sb.trace.last("classifier_decision", post="p1").reasons == {"b": "p(add or revise)=0.80"}
+    assert sb.trace.last("turn_start", bot="b") is not None
+    assert set(stub.requests[0]["questions"]) == {"speak_a", "speak_b", "speak_c"}

@@ -49,6 +49,7 @@ from .doorbell.api import build_app
 from .doorbell.tls import server_context
 from .room.classifier import Classifier
 from .room.classifier_cli import SubprocessClassifier
+from .room.classifier_jev import JevClassifier
 from .room.clock import AsyncioClock, Clock
 from .room.core import RoomCore
 from .room.gateway import RULES_VERSION, Gateway
@@ -83,8 +84,32 @@ def credential_of(bot: Bot) -> Credential:
 
 
 def default_classifier(config: Config, room: str) -> Classifier:
-    cwd = config.classifier.working_directory
-    return SubprocessClassifier(config.classifier.command, room, None if cwd is None else str(cwd))
+    c = config.classifier
+    if c.kind == "jev":
+        return JevClassifier(classifier_key(config), room, model=c.model, threshold=c.threshold, base_url=c.base_url)
+    cwd = c.working_directory
+    return SubprocessClassifier(c.command, room, None if cwd is None else str(cwd))
+
+
+def classifier_key(config: Config) -> str:
+    """The Jev key: one line of printable ASCII, or a ``ConfigError`` naming the file —
+    a second line would make an illegal header whose error text carries the key. Read
+    at start and reload (:func:`check_classifier_key`) and at each room open, through
+    the same check, so a file changed in between is refused the same way."""
+    path = config.classifier.api_key_file
+    assert path is not None  # the loader requires it for ``kind: jev``
+    key = read_secret(path)
+    if len(key.splitlines()) != 1 or not key.isascii() or not key.isprintable():
+        raise ConfigError(f"classifier.api_key_file: {path}: one line of printable ASCII")
+    return key
+
+
+def check_classifier_key(config: Config) -> None:
+    """At start and reload, before anything is switched: a missing, empty or malformed
+    key file refuses the whole reload, as a missing token file does, rather than
+    surfacing per post once a room needs the classifier."""
+    if config.classifier.kind == "jev":
+        classifier_key(config)
 
 
 @dataclass
@@ -144,6 +169,7 @@ class Service:
     async def start(self, listen: bool = True) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self._load_agents()
+        check_classifier_key(self.config)
         self._set_tokens(self.config)
         self._note_unverified(self.config)
         for server in self.config.servers.values():
@@ -246,7 +272,7 @@ class Service:
         if run is None:
             try:
                 run = await self._open_room(server, handle, info, rule)
-            except (ConfigError, PlatformError) as exc:
+            except (ConfigError, PlatformError, OSError) as exc:  # OSError: the classifier's key file, gone
                 self._note(f"[ERROR] {handle}: not opened: {exc}")
                 return
         if self._hosted(run, agent):
@@ -458,7 +484,9 @@ class Service:
         altered server needs a restart, and the call refuses before touching anything.
         Returns the notes for the operator."""
         self._refuse_server_changes(config)
-        self._set_tokens(config)  # read before the switch: a missing token file refuses the whole reload
+        # read before the switch: a missing token or key file refuses the whole reload
+        check_classifier_key(config)
+        self._set_tokens(config)
         notes: list[str] = []
         self.notes = notes
         self._note_listener_changes(config, notes)
@@ -491,6 +519,9 @@ class Service:
         if config.gateway.plain_off_loopback:
             self._note(f"[WARNING] gateway.listen {config.gateway.address} is plain http off loopback: the agents' "
                        "tokens travel in clear unless a proxy in front terminates TLS")
+        if config.classifier.plain_off_loopback:
+            self._note(f"[WARNING] classifier.base_url {config.classifier.base_url} is plain http off loopback: "
+                       "the API key travels in clear")
 
     def _note_listener_changes(self, config: Config, notes: list[str]) -> None:
         """The listener is bound once: a changed address or certificate is said, not applied."""

@@ -198,3 +198,57 @@ agents:
     assert not lab.bots["c"].hosted and lab.bots["c"].password_file is None
     doc["servers"]["lab"].pop("verify_tls")
     assert parse(doc, BASE).servers["lab"].verify_tls is True
+
+
+def test_the_classifier_defaults_to_the_cli_kind_and_the_old_form_still_loads():
+    config = parse(yaml.safe_load(FULL + "classifier:\n  command: [my-classifier]\n"), BASE)
+    assert config.classifier.kind == "cli" and config.classifier.command == ("my-classifier",)
+    assert parse(yaml.safe_load(FULL), BASE).classifier.kind == "cli"
+
+
+def test_the_jev_classifier_takes_a_key_file_and_its_own_keys_only():
+    config = parse(yaml.safe_load(FULL + "classifier:\n  kind: jev\n  api_key_file: classifier/jev.key\n"), BASE)
+    c = config.classifier
+    assert (c.kind, c.api_key_file, c.model, c.threshold, c.base_url) == (
+        "jev", BASE / "classifier/jev.key", "jev-latest", 0.5, "https://api.typesafe.ai")
+    c = parse(yaml.safe_load(FULL + "classifier:\n  kind: jev\n  api_key_file: /k\n  model: jev-1.14.0\n"
+                             "  threshold: 0.7\n  base_url: https://proxy.example/\n"), BASE).classifier
+    assert (c.model, c.threshold, c.base_url) == ("jev-1.14.0", 0.7, "https://proxy.example")
+    for text, where in (
+        ("classifier:\n  kind: jev\n", "classifier.api_key_file: a non-empty string"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  command: [x]\n", "unknown keys ['command']"),
+        ("classifier:\n  kind: cli\n  api_key_file: /k\n", "unknown keys ['api_key_file']"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  threshold: 1\n", "classifier.threshold: a number between"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  threshold: true\n", "classifier.threshold"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  model: ''\n", "classifier.model"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: api.typesafe.ai\n", "classifier.base_url"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: 'https://'\n", "classifier.base_url"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: https://proxy.example:notaport\n", "classifier.base_url"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: http://[bad]\n", "classifier.base_url"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: https://☃.com\n", "classifier.base_url"),
+        ("classifier:\n  kind: openai\n", "classifier.kind: 'openai' is not one of"),
+    ):
+        with pytest.raises(ConfigError, match=where.replace("[", "\\[").replace("]", "\\]")):
+            parse(yaml.safe_load(FULL + text), BASE)
+
+
+def test_a_plain_http_jev_base_url_off_loopback_is_the_gateways_to_say():
+    def classifier(base_url):
+        return parse(yaml.safe_load(FULL + f"classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: {base_url}\n"),
+                     BASE).classifier
+    assert classifier("http://10.0.0.5:8080").plain_off_loopback and classifier("http://proxy.example").plain_off_loopback
+    for quiet in ("http://127.0.0.1:8080/jev", "http://localhost:8080", "http://[::1]:8080", "https://10.0.0.5"):
+        assert not classifier(quiet).plain_off_loopback, quiet
+    assert not parse(yaml.safe_load(FULL), BASE).classifier.plain_off_loopback  # cli: nothing travels
+
+
+@pytest.mark.parametrize("base_url", [
+    "https://api.typesafe.ai", "https://proxy.example:8443/jev/", "https://proxy.example/jev?tenant=x",
+    "http://127.0.0.1:8080", "http://[::1]:8080/jev", "https://[2001:db8::1]:8443", "https://bücher.example",
+])
+def test_a_jev_base_url_is_whatever_the_http_client_accepts(base_url):
+    # the client is the judge: a scheme, a host, and nothing of our own — a query string a proxy might
+    # want, a path, an IDNA host all pass; whether the endpoint answers there is for the call to find out
+    c = parse(yaml.safe_load(FULL + f"classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: '{base_url}'\n"),
+              BASE).classifier
+    assert c.base_url == base_url.rstrip("/")
