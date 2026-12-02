@@ -22,8 +22,8 @@ from coop.config import parse
 from coop.connectors.base import Credential, Membership, Posted
 from coop.connectors.mattermost.connector import MattermostConnector, insecure_context
 from coop.connectors.mattermost.normalize import normalize
-from coop.connectors.mattermost.rest import MattermostREST
-from coop.connectors.mattermost.websocket import MattermostWebSocket
+from coop.connectors.mattermost.rest import MattermostREST, PasswordRefused
+from coop.connectors.mattermost.websocket import AuthenticationRefused, MattermostWebSocket
 from coop.doorbell.tls import server_context
 from coop.room.attachments import AttachmentRefused
 from coop.room.model import Upload
@@ -240,8 +240,8 @@ class FakeSocket:
         self.typed: list[tuple[str, str | None]] = []
         self.stopped = False
 
-    def __call__(self, url, token, on_frame, on_reconnect=None, tls=None):
-        self.token, self.tls = token, tls  # ``token`` is the provider the connector hands over
+    def __call__(self, url, token, on_frame, on_reconnect=None, tls=None, refresh=None):
+        self.token, self.tls, self.refresh = token, tls, refresh  # ``token`` is the provider the connector hands over
         self.user_id = self._server.tokens[token()]
         self.on_frame, self.on_reconnect = on_frame, on_reconnect
         self._server.sockets.append(self)
@@ -595,7 +595,7 @@ async def test_a_password_logs_in_and_the_socket_authenticates_with_the_session_
 async def test_a_wrong_password_fails_the_bot_at_add_bot(mm):
     mm.passwords["laomei_bot"] = "hunter2"
     connector, _ = _connector(mm)
-    with pytest.raises(httpx.HTTPStatusError, match="401"):
+    with pytest.raises(PasswordRefused, match="401"):
         await connector.add_bot("laomei_bot", Credential(password="nope"))
     assert mm.logins == 0 and connector._bots == {}
 
@@ -726,5 +726,136 @@ async def test_an_upload_on_an_expired_session_fails_once_and_renews_the_session
 async def test_a_refused_login_says_what_the_server_said(mm):
     mm.passwords["laomei_bot"] = "hunter2"
     connector, _ = _connector(mm)
-    with pytest.raises(httpx.HTTPStatusError, match="POST /users/login: 401: .*Enter a valid email"):
+    with pytest.raises(PasswordRefused, match="POST /users/login: 401: .*Enter a valid email"):
         await connector.add_bot("laomei_bot", Credential(password="nope"))
+
+
+# ── #226 / #227: the session across reconnects, and a refused password ─────────
+
+async def test_the_socket_refreshes_the_session_before_it_reconnects_so_the_challenge_carries_a_live_token(mm):
+    mm.passwords["laomei_bot"] = "hunter2"
+    connector, socket = _connector(mm)
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    mm.expire_sessions()  # the server forgot the session; nothing has called REST since
+    await socket.refresh()  # what ``_reconnect`` runs before the challenge
+    assert socket.token() == "sess-2" and mm.logins == 2
+    await connector.stop()
+
+
+async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_without_a_request(mm, caplog):
+    mm.passwords["laomei_bot"] = "hunter2"
+    connector, socket = _connector(mm)
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    connector.watch("c01", ROSTER)
+    mm.passwords["laomei_bot"] = "rotated"  # changed on the server, not in the file
+    mm.expire_sessions()
+    with caplog.at_level(logging.ERROR, logger="coop.connectors.mattermost.rest"):
+        with pytest.raises(PasswordRefused, match="POST /users/login: 401"):
+            await connector.members("c01")
+        assert mm.login_attempts == 2  # the first login, then the one refusal
+        for _ in range(3):  # a REST call, the socket's refresh: none of them a login attempt
+            with pytest.raises(PasswordRefused):
+                await connector.members("c01")
+            with pytest.raises(PasswordRefused):
+                await socket.refresh()
+    assert mm.login_attempts == 2
+    said = [r for r in caplog.records if "not logging in again" in r.getMessage()]
+    assert len(said) == 1 and "Fix password_file and restart" in said[0].getMessage()
+    await connector.stop()
+
+
+async def test_a_login_that_failed_for_the_servers_reasons_is_tried_again(mm):
+    mm.passwords["laomei_bot"] = "hunter2"
+    connector, _ = _connector(mm)
+    mm.failure = httpx.ConnectError("down")
+    with pytest.raises(httpx.ConnectError):
+        await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    mm.failure = None
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))  # not held against the password
+    assert mm.logins == 1
+    await connector.stop()
+
+
+def _ack_server(record: list, close_after: set[int] = frozenset(), refuse: set[str] = frozenset()):
+    """A Mattermost-shaped websocket end: ``hello``, then the challenge's ack (``OK``, or
+    a drop for a dead token, as 11.7.0 does); connections numbered in ``close_after``
+    are closed by the server a moment after the ack."""
+    async def handler(connection):
+        n = len(record)
+        challenge = json.loads(await connection.recv())
+        record.append(("challenge", challenge["data"]["token"]))
+        if challenge["data"]["token"] in refuse:
+            connection.transport.close()  # dropped, no close frame: what 11.7.0 does
+            return
+        await connection.send(json.dumps({"event": "hello", "data": {"server_version": "11.7.0"}, "broadcast": {}, "seq": 0}))
+        await connection.send(json.dumps({"status": "OK", "seq_reply": challenge["seq"]}))
+        if n in close_after:
+            await asyncio.sleep(0.05)
+            await connection.close()
+            return
+        await connection.wait_closed()  # until the client hangs up
+    return handler
+
+
+async def test_a_good_challenge_is_acknowledged_and_a_dead_token_is_refused_loudly():
+    record: list = []
+    frames: list = []
+
+    async def on_frame(frame):
+        frames.append(frame.get("event"))
+
+    async with websockets.serve(_ack_server(record, refuse={"dead"}), "127.0.0.1", 0) as server:
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        dead = MattermostWebSocket(url, lambda: "dead", on_frame)
+        with pytest.raises(AuthenticationRefused, match="dropped the connection"):
+            await dead.start()
+        good = MattermostWebSocket(url, lambda: "good", on_frame)
+        await good.start()
+        await good.stop()
+    assert record == [("challenge", "dead"), ("challenge", "good")] and frames == ["hello"]
+
+
+async def test_a_reconnect_refreshes_the_session_before_its_challenge_and_says_a_repeated_failure_once(caplog):
+    record: list = []
+    tokens = ["t1"]
+
+    async def refresh():
+        record.append(("refresh", tokens[-1]))
+        if len(tokens) == 1:
+            tokens.append("t2")  # the login the refresh made: what the next challenge must carry
+
+    async def nothing(frame):
+        pass
+
+    async with websockets.serve(_ack_server(record, close_after={0}), "127.0.0.1", 0) as server:
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        ws = MattermostWebSocket(url, lambda: tokens[-1], nothing, refresh=refresh)
+        ws.reconnect_delay = 0.01
+        await ws.start()
+        for _ in range(100):
+            if len(record) >= 3:
+                break
+            await asyncio.sleep(0.02)
+        await ws.stop()
+    assert record == [("challenge", "t1"), ("refresh", "t1"), ("challenge", "t2")]
+
+    failures = 0
+
+    async def refusing():
+        nonlocal failures
+        failures += 1
+        raise PasswordRefused("POST /users/login: 401")
+
+    async with websockets.serve(_ack_server(record, close_after={3}), "127.0.0.1", 0) as server:
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        ws = MattermostWebSocket(url, lambda: "t3", nothing, refresh=refusing, max_backoff=0.02)
+        ws.reconnect_delay = 0.01
+        with caplog.at_level(logging.DEBUG, logger="coop.connectors.mattermost.websocket"):
+            await ws.start()
+            for _ in range(100):
+                if failures >= 3:
+                    break
+                await asyncio.sleep(0.02)
+            await ws.stop()
+    said = [r for r in caplog.records if "reconnect failed: PasswordRefused" in r.getMessage()]
+    assert failures >= 3 and [r.levelno for r in said][:3] == [logging.WARNING, logging.DEBUG, logging.DEBUG]

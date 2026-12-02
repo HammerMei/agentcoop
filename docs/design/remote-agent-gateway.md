@@ -645,7 +645,10 @@ rooms:                           # keys are patterns over the room's handle (bel
 A bot's `token_file` holds a bearer token (a bot access token or a personal access
 token); `password_file` holds the account's password instead, for a server that
 gives out no tokens: the connector logs in with it and logs in again when the
-session's token is refused. A server's `verify_tls: false` turns certificate checking
+session's token is refused, and before the websocket reconnects, so the challenge
+carries a live token (the server drops a connection challenged with a dead one). A
+login the server refuses is the last one tried — each failed login counts toward the
+account's lockout — and the fix is the file and a restart. A server's `verify_tls: false` turns certificate checking
 off, for a lab behind a self-signed certificate; `coop start` and `coop status` say
 so. The daemon writes every trace event of the room core (`coop/room/trace.py`) to
 its log, one line each, so measure mode's `rule` events are read from `coop.log`.

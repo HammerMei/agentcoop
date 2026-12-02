@@ -92,10 +92,11 @@ class MattermostConnector:
             bot.rooms = {c["id"] for c in listed if c.get("id")}
             channels = [c for c in listed if c.get("type") in ("D", "G") or c.get("team_id") == team_id]
             rooms = [await self._room_info(rest, c, bot.user_id) for c in channels]
-            # the token is read at each (re)connect: a session token a login replaced is picked up
+            # the token is read at each (re)connect, after ``check_session`` has renewed it
+            # if the server forgot the session: the challenge carries a live one (#226)
             context = insecure_context() if self.server.url.startswith("https") and not verify else None
             bot.ws = self._websocket(self.server.url, lambda: rest.token, self._frame_handler(bot),
-                                     self._resync_handler(bot), tls=context)
+                                     self._resync_handler(bot), tls=context, refresh=rest.check_session)
             await bot.ws.start()
         except Exception:
             await rest.close()
