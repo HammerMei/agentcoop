@@ -16,7 +16,9 @@ SCENARIOS = Path("tools/roomsim/scenarios")
 # Trace kinds both sides emit with the same meaning, and the fields compared. The
 # simulator's post seqs become ``p<seq>`` ids here; ``invalid`` events differ by
 # construction (no second attempt) and are left out; ``rule`` events are compared minus
-# the hinted-thread counter, which is new.
+# the hinted-thread counter, which is new, and minus the ``must_reply`` count on a
+# catch-up's starting thread, which the core no longer owes (design §5.8: that thread is
+# optional, so the simulator counts a rule there and the core counts none).
 PARITY = {
     "post": ("thread", "author", "post_kind"),
     "turn_start": ("bot", "source", "thread", "exempt", "delivered"),
@@ -59,12 +61,22 @@ def _normalise_roomsim(event) -> dict:
 
 def _comparable(events, normalise):
     found = []
+    catch_up: dict[str, str] = {}  # bot -> the starting thread of its current turn, when a catch-up
     for e in events:
-        if e.kind not in PARITY or (e.kind == "rule" and e.fields.get("mechanism") == "hinted_thread"):
+        if e.kind == "turn_start":
+            catch_up.pop(e.fields.get("bot"), None)
+            if e.fields.get("source") == "catch-up":
+                catch_up[e.fields["bot"]] = e.fields["thread"]
+        if e.kind not in PARITY or (e.kind == "rule" and _not_compared(e, catch_up)):
             continue
         fields = normalise(e)
         found.append((e.time, e.kind, tuple((k, fields.get(k)) for k in PARITY[e.kind])))
     return found
+
+
+def _not_compared(rule, catch_up: dict[str, str]) -> bool:
+    mechanism, bot, thread = rule.fields.get("mechanism"), rule.fields.get("bot"), rule.fields.get("thread")
+    return mechanism == "hinted_thread" or (mechanism == "must_reply" and catch_up.get(bot) == thread)
 
 
 def _no_jobs(path: Path) -> bool:

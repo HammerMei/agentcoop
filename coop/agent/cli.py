@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import ipaddress
 import mimetypes
 import os
 import secrets
@@ -144,9 +145,6 @@ async def run(argv: list[str] | None = None) -> int:
     if not args.gateway or not args.token:
         parser().error("--gateway and --token (or COOP_GATEWAY and COOP_TOKEN) are required")
     try:
-        if plain_http(args.gateway):
-            print(f"[WARNING] {args.gateway} is plain http: the token travels in clear; keep it on loopback "
-                  "or a tunnel to loopback", file=sys.stderr)
         async with HttpDoorbell(args.gateway, args.token, fingerprint=args.fingerprint,
                                 transfer_timeout=args.transfer_timeout) as doorbell:
             return await COMMANDS[args.command](doorbell, args)
@@ -154,12 +152,6 @@ async def run(argv: list[str] | None = None) -> int:
             LostResponse, CertificateMismatch, httpx.HTTPError, OSError, ValueError) as exc:  # ValueError: a malformed address
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1
-
-
-def plain_http(address: str) -> bool:
-    """Design §3.2: a plain ``http://`` address is accepted for loopback, a tunnel to
-    loopback and test deployments, and the utility warns when it connects to one."""
-    return urlsplit(address).scheme == "http"
 
 
 # ── commands ────────────────────────────────────────────────────────────────
@@ -273,6 +265,24 @@ def default_state(kind: str, gateway: str, token: str) -> Path:
     return Path.home() / ".coop" / "agents" / f"{kind}-{digest}"
 
 
+def plain_http_off_loopback(address: str) -> bool:
+    """A plain ``http://`` gateway address other than loopback: the token travels in
+    clear on the wire. The gateway warns about its own listener; this is the address
+    the agent was given, which a proxy or tunnel in front can make a different one.
+    Said once, by ``coop agent run`` at start, where the operator is — never by
+    ``read``/``send``/``done``, whose output is the agent's context."""
+    parts = urlsplit(address)
+    host = (parts.hostname or "").lower()
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        loopback = host == "localhost"
+    else:
+        mapped = ip.ipv4_mapped if ip.version == 6 else None  # ::ffff:127.0.0.1: False on 3.12.0-3.12.3
+        loopback = ip.is_loopback or (mapped is not None and mapped.is_loopback)
+    return parts.scheme == "http" and not loopback
+
+
 async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
     """``coop agent run``: the utility's loop until SIGTERM/SIGINT."""
     from .adapters import DEFAULT_PROGRAM
@@ -298,6 +308,10 @@ async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
         loop.add_signal_handler(sig, runner.stop)
     print(f"coop agent run: {adapter.kind} ({adapter.program}) in {runner.workdir}, state in {runner.state_dir}",
           file=sys.stderr)
+    if plain_http_off_loopback(args.gateway):
+        print(f"[WARNING] {args.gateway} is plain http off loopback: the token travels in clear on the wire. "
+              "A trusted network may accept that; the internet does not. Give the gateway TLS "
+              "(`coop config tls`) or reach it through a tunnel to loopback.", file=sys.stderr)
     return await runner.serve(args.wait)
 
 

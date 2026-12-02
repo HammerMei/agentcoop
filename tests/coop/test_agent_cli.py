@@ -37,7 +37,7 @@ async def test_read_prints_the_reminder_the_hint_and_the_posts(sb, coop, capsys)
     w = await wake_id(sb)
     assert await coop("read", "--wake", w) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == f"you are a in team, rules v4, reply with `send --wake {w}` or `done`"
+    assert out[0] == f"you are a in team, rules v5, reply with `send --wake {w}` or `done`"
     assert out[1] == "Turn source: addressed. Starting thread: t1."
     assert out[-2:] == ["[t1] #p1 b (agent): a bot speaks", "[t1] #p2 H (owner, trigger): @a hello"]
 
@@ -260,10 +260,10 @@ async def test_an_attachment_name_cannot_forge_a_header_line(sb, coop, capsys):
     assert not any(line.startswith("[main] #p9") for line in lines)
 
 
-async def test_plain_http_is_warned_about_once(coop, capsys):
+async def test_the_agent_cli_prints_nothing_about_a_plain_http_gateway(coop, capsys):
+    # the operator configured the address; a warning here would land in the agent's context
     await coop("read", "--room", "team")
-    err = capsys.readouterr().err.splitlines()
-    assert len(err) == 1 and err[0].startswith("[WARNING]") and "plain http" in err[0]
+    assert capsys.readouterr().err == ""
 
 
 async def test_read_room_after_a_post_id(sb, coop, capsys):

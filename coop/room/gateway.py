@@ -33,7 +33,7 @@ Listener = Callable[[Wake], Awaitable[None]]
 # The version of the room-rules document (``coop/rules.md``) every wake carries
 # (design §3.3): an agent refetches the document when a wake carries a newer one.
 # Bumped with every change to the document; a test pins the pair.
-RULES_VERSION = 4
+RULES_VERSION = 5
 
 
 @dataclass

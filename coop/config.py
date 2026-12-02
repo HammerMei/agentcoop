@@ -51,6 +51,7 @@ in a normal install is the runtime directory (``coop/paths.py``).
 
 from __future__ import annotations
 
+import ipaddress
 import math
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -136,6 +137,24 @@ class RoomRule:
 class Listen:
     address: str = "127.0.0.1:7474"
     tls: tuple[Path, Path] | None = None  # (cert, key)
+
+    @property
+    def plain_off_loopback(self) -> bool:
+        """Plain http on an address other than loopback: the agents' tokens travel in
+        clear unless a proxy in front terminates TLS (design §3.2). Said by the gateway
+        at start and reload and by ``config add agent``; ``read``/``send``/``done`` say
+        nothing, the operator configured the address and a line in the agent's context
+        would change nothing. ``coop agent run`` says it once at start for the address
+        it was given, which a proxy in front can make a different one."""
+        host = self.address.rpartition(":")[0].strip("[]").lower()
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            loopback = host == "localhost"
+        else:
+            mapped = ip.ipv4_mapped if ip.version == 6 else None  # ::ffff:127.0.0.1: False on 3.12.0-3.12.3
+            loopback = ip.is_loopback or (mapped is not None and mapped.is_loopback)
+        return self.tls is None and not loopback
     attachments: Limits = Limits()  # applied on reload, but the drain of a refused send's body is sized at start
 
 

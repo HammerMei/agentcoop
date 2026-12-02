@@ -6,10 +6,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from coop.room.model import Decision, Hint, ThreadGroup
 from coop.room.prompt import render_hint
 from tests.coop.helpers import FAST, Sandbox, Script, ScriptedClassifier, reply
-from tools.fakeagent.agent import fail
+from tools.fakeagent.agent import Behaviour, fail
 
 IDLE = replace(FAST, catch_up_idle_seconds=30, sweep_interval_seconds=10)
 
@@ -130,6 +132,38 @@ async def test_the_hint_asks_for_additions_or_revisions_on_a_catch_up_turn_only(
     assert "Catch-up in main: you were not addressed" in text and "otherwise reply done" in text
     assert "Catch-up" not in render_hint(Hint("addressed", "main", (ThreadGroup("main", "must-reply"),)))
 
+
+
+@pytest.mark.parametrize("enforce", [True, False])
+async def test_a_catch_up_with_nothing_to_add_closes_with_done_and_owes_no_reply(enforce):
+    """The starting thread of a catch-up asked the bot nothing: it is ``optional`` in the
+    hint, a bare ``done`` is the compliant answer, and the ledger counts no must_reply
+    for it — where enforced the turn is not failed either."""
+    seen: list[Hint] = []
+    script = Script().on(lambda turn: seen.append(turn.hint) or Behaviour(), source="catch-up")  # a bare done
+    sb = Sandbox(params=replace(IDLE, enforce=enforce), script=script)
+    await sb.human("news for the room")
+    await sb.run(40)
+    assert len(seen) == 3 and all(h.threads == (ThreadGroup("main", "optional", (), 4, 400),) for h in seen)
+    assert all(h.must_reply == () for h in seen)
+    ends = sb.trace.of("turn_end")
+    assert len(ends) == 3 and all(e.outcome == "normal" and e.answered == [] for e in ends)
+    assert sb.trace.count("rule", mechanism="must_reply") == 0 and sb.trace.count("backoff") == 0
+
+
+async def test_a_catch_up_thread_stays_must_reply_when_a_post_there_addresses_the_bot_or_it_is_unfinished():
+    # the grouping, branch by branch: only a catch-up's own starting thread is excused
+    sb = Sandbox(params=IDLE)
+    hello = await sb.human("@a hello")
+    group = sb.gw._group
+    assert group("a", "main", "main", "catch-up", [], ()).group == "optional"
+    assert group("a", "main", "main", "catch-up", [hello], ()).group == "must-reply"  # addressed there
+    sb.gw.persisted["a"].unfinished.add("main")
+    assert group("a", "main", "main", "catch-up", [], ()).group == "must-reply"  # unfinished
+    sb.gw.persisted["a"].unfinished.clear()
+    for source in ("addressed", "picked", "unfinished"):
+        assert group("a", "main", "main", source, [], ()).group == "must-reply", source
+    assert group("a", "t2", "main", "catch-up", [], ()).group == "optional"  # another thread, as before
 
 
 def test_the_hint_states_only_the_limits_that_are_enabled():
