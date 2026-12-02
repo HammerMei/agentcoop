@@ -94,11 +94,14 @@ def default_classifier(config: Config, room: str) -> Classifier:
 
 
 def check_classifier_key(config: Config) -> None:
-    """At start and reload, before anything is switched: a missing or empty key file
-    refuses the whole reload, as a missing token file does, rather than surfacing per
-    post once a room needs the classifier."""
+    """At start and reload, before anything is switched: a missing, empty or malformed
+    key file refuses the whole reload, as a missing token file does, rather than
+    surfacing per post once a room needs the classifier. One line of printable ASCII:
+    a second line would make an illegal header whose error text carries the key."""
     if config.classifier.kind == "jev" and config.classifier.api_key_file is not None:
-        read_secret(config.classifier.api_key_file)
+        key = read_secret(config.classifier.api_key_file)
+        if len(key.splitlines()) != 1 or not key.isascii() or not key.isprintable():
+            raise ConfigError(f"classifier.api_key_file: {config.classifier.api_key_file}: one line of printable ASCII")
 
 
 @dataclass
@@ -158,8 +161,8 @@ class Service:
     async def start(self, listen: bool = True) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self._load_agents()
-        self._set_tokens(self.config)
         check_classifier_key(self.config)
+        self._set_tokens(self.config)
         self._note_unverified(self.config)
         for server in self.config.servers.values():
             connector = self._connector_factory(server, self._event_handler(server.name))
@@ -261,7 +264,7 @@ class Service:
         if run is None:
             try:
                 run = await self._open_room(server, handle, info, rule)
-            except (ConfigError, PlatformError) as exc:
+            except (ConfigError, PlatformError, OSError) as exc:  # OSError: the classifier's key file, gone
                 self._note(f"[ERROR] {handle}: not opened: {exc}")
                 return
         if self._hosted(run, agent):
@@ -473,8 +476,9 @@ class Service:
         altered server needs a restart, and the call refuses before touching anything.
         Returns the notes for the operator."""
         self._refuse_server_changes(config)
-        self._set_tokens(config)  # read before the switch: a missing token file refuses the whole reload
+        # read before the switch: a missing token or key file refuses the whole reload
         check_classifier_key(config)
+        self._set_tokens(config)
         notes: list[str] = []
         self.notes = notes
         self._note_listener_changes(config, notes)
@@ -507,6 +511,9 @@ class Service:
         if config.gateway.plain_off_loopback:
             self._note(f"[WARNING] gateway.listen {config.gateway.address} is plain http off loopback: the agents' "
                        "tokens travel in clear unless a proxy in front terminates TLS")
+        if config.classifier.plain_off_loopback:
+            self._note(f"[WARNING] classifier.base_url {config.classifier.base_url} is plain http off loopback: "
+                       "the API key travels in clear")
 
     def _note_listener_changes(self, config: Config, notes: list[str]) -> None:
         """The listener is bound once: a changed address or certificate is said, not applied."""

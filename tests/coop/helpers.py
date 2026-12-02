@@ -26,6 +26,7 @@ from coop.client import InProcessDoorbell
 from coop.connectors.base import Credential, MemberInfo, Membership, Posted, RoomInfo, RoomKind
 from coop.connectors.normalize import mentions_in
 from coop.doorbell.api import build_app
+from coop.room.classifier import ClassifierRequest
 from coop.room.clock import Clock
 from coop.room.controls import parse_controls
 from coop.room.core import RoomCore
@@ -370,6 +371,18 @@ class FakeConnector:
 
     async def typing(self, username: str, room_id: str, thread: str | None) -> None:
         self.typed.append((username, room_id, thread))
+
+
+def classifier_request(text="who can look at the flaky deploy?", addressed=(), history=(), omitted=0, author="H",
+                       agents=None) -> ClassifierRequest:
+    """What a model-backed classifier is asked: one human post in ``main`` after ``history``,
+    offered three bots — two with bios, one with the display name and nickname set."""
+    seq = len(history) + 1
+    post = Post(id=f"p{seq}", position=seq, time=0.0, thread="main", author=author, text=text, kind="human")
+    if agents is None:
+        agents = (Member("a", "bot", "Alice", "al", "backend engineer"), Member("b", "bot", profile="frontend engineer"),
+                  Member("c", "bot"))
+    return ClassifierRequest(post, tuple(addressed), tuple(history), omitted, tuple(agents))
 
 
 class JevStub:

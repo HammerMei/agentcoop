@@ -2,15 +2,18 @@
 yes/no question per offered bot, calibrated probabilities back (design §5.1). Jev
 never generates text, so there is no answer to parse for names: a bot is added when
 its probability of having something to add reaches ``threshold``, and the probability
-is the reason the trace shows. The state is :func:`render_classifier_state` — what the
-CLI classifier sees in its prompt is what leaves the machine here: the post, the
-thread's recent history and the bots' bios go to ``base_url``.
+is the reason the trace shows; nobody is removed, where the CLI contract may remove.
+The state is :func:`render_classifier_state` — what the CLI classifier sees in its
+prompt is what leaves the machine here: the room's name, the post with its author, the
+thread's recent history, and the bots' usernames, display names, nicknames and bios
+go to ``base_url``.
 
 Verified against the live API on 2026-12-02 (``jev eval --raw``): the body is
 ``{"state", "model", "questions"}`` with every field sent; the answer is
 ``{"model": "jev-1.14.0", "answers": {<id>: {"type": "noul", "noul": 0.3}}, "usage": {…}}``;
 a question id may contain ``.`` and ``-``, so usernames serve as ids. The error bodies
-are ``[unverified]``: only the status code is read.
+are ``[unverified]``: only the status code and reason are read, and nothing the server
+or the transport says is reported with the key in it.
 """
 
 from __future__ import annotations
@@ -38,14 +41,16 @@ QUESTION = ("Does bot {username} ({profile}) have something to add or revise on 
 class JevClassifier:
     def __init__(self, api_key: str, room: str = "", model: str = DEFAULT_MODEL,
                  threshold: float = DEFAULT_THRESHOLD, base_url: str = DEFAULT_BASE_URL,
-                 transport: httpx.AsyncBaseTransport | None = None, timeout: float = 30.0) -> None:
+                 transport: httpx.AsyncBaseTransport | None = None, timeout: float | None = None) -> None:
         self._api_key = api_key
         self.room = room
         self.model = model
         self.threshold = threshold
         self.base_url = base_url
         self._transport = transport
-        self.timeout = timeout  # the core's ``classifier_timeout_seconds`` cancels the call first
+        # no bound of its own: the room's ``classifier_timeout_seconds`` cancels the call,
+        # and 0 there means unbounded, as for ``kind: cli``
+        self.timeout = timeout
         self._refusal_said = False
 
     def request_body(self, request: ClassifierRequest) -> dict:
@@ -68,7 +73,7 @@ class JevClassifier:
                                          headers={"Authorization": f"Bearer {self._api_key}"}) as client:
                 response = await client.post("/v1/systemone", json=body)
         except httpx.HTTPError as exc:
-            return ClassifierResult(error=f"jev: {type(exc).__name__}: {exc}")
+            return ClassifierResult(error=f"jev: {type(exc).__name__}: {self._redacted(str(exc))}")
         if response.status_code in (401, 403):
             # said once at WARNING, then at DEBUG: a refused key would otherwise read as a
             # quiet room, the fallback taking every post
@@ -77,17 +82,21 @@ class JevClassifier:
                        "fixed", self.room, response.status_code)
             self._refusal_said = True
             return ClassifierResult(error=f"jev: HTTP {response.status_code}: the API key was refused")
-        if response.status_code != 200:
-            return ClassifierResult(error=f"jev: HTTP {response.status_code}: {response.text[:200]}")
+        if response.status_code != 200:  # the body is not reported: unverified, and a proxy may echo headers
+            return ClassifierResult(error=f"jev: HTTP {response.status_code} {response.reason_phrase}".rstrip())
         try:
             answers = response.json()["answers"]
             probabilities = {name[len("speak_"):]: float(answers[name]["noul"]) for name in body["questions"]}
         except (ValueError, KeyError, TypeError) as exc:
-            return ClassifierResult(error=f"jev: unparseable answer: {type(exc).__name__}: {exc}")
+            return ClassifierResult(error=f"jev: unparseable answer: {type(exc).__name__}: {self._redacted(str(exc))}")
         logger.debug("%s: jev answered in %.1fs", self.room, time.monotonic() - started)
         # ``latency`` stays 0: the wall-clock time has passed, and the core delays the
         # result by what is reported (a scripted classifier's simulated seconds)
         return ClassifierResult(decision=decision_from_probabilities(probabilities, self.threshold))
+
+    def _redacted(self, text: str) -> str:
+        """An error's text with the key cut out, before it reaches a trace or a log."""
+        return text.replace(self._api_key, "<key>")
 
 
 def decision_from_probabilities(probabilities: dict[str, float], threshold: float) -> Decision:

@@ -9,17 +9,13 @@ import logging
 import httpx
 import pytest
 
-from coop.room.classifier import ClassifierRequest
 from coop.room.classifier_jev import JevClassifier, decision_from_probabilities
-from coop.room.model import Decision, Post
-from tests.coop.helpers import JevStub, Sandbox, members
+from coop.room.model import Decision
+from tests.coop.helpers import JevStub, Sandbox, classifier_request, members
 
 
-def request(addressed=(), author="H", agents=None) -> ClassifierRequest:
-    post = Post(id="p1", position=1, time=0.0, thread="main", author=author, text="anyone seen the build break?",
-                kind="human")
-    bots = tuple(m for m in (agents if agents is not None else members()) if m.role == "bot")
-    return ClassifierRequest(post=post, addressed=tuple(addressed), history=(), omitted=0, agents=bots)
+def request(addressed=(), author="H"):
+    return classifier_request(addressed=addressed, author=author, agents=[m for m in members() if m.role == "bot"])
 
 
 async def test_one_yes_no_question_per_unaddressed_bot_with_the_state_and_the_model_and_the_key_in_the_header():
@@ -55,9 +51,17 @@ async def test_a_refused_key_is_an_error_said_once_at_warning_then_at_debug(capl
     assert [r.levelno for r in said] == [logging.WARNING, logging.DEBUG] and "team" in said[0].message
 
 
+async def test_a_base_url_with_a_path_prefix_keeps_it_and_a_forbidden_key_is_refused_like_a_bad_one():
+    stub = JevStub({"b": 0.9})
+    await JevClassifier("k", base_url="https://proxy.example/jev/", transport=stub.transport).classify(request())
+    assert stub.urls == ["https://proxy.example/jev/v1/systemone"]
+    result = await JevClassifier("k", transport=JevStub(status=403).transport).classify(request())
+    assert result.failed and "the API key was refused" in result.error
+
+
 @pytest.mark.parametrize("stub, expected", [
-    (JevStub(status=500), "HTTP 500"),
-    (JevStub(status=429), "HTTP 429"),
+    (JevStub(status=500), "HTTP 500 Internal Server Error"),
+    (JevStub(status=429), "HTTP 429 Too Many Requests"),
     (JevStub(body=b"not json"), "unparseable answer"),
     (JevStub(body=b'{"answers": {"speak_a": {"type": "noul"}}}'), "unparseable answer"),
 ])
@@ -66,11 +70,13 @@ async def test_other_failures_are_errors_the_core_falls_back_on(stub, expected):
     assert result.failed and expected in result.error
 
 
-async def test_a_network_failure_is_an_error_not_an_exception():
+async def test_a_network_failure_is_an_error_not_an_exception_and_never_carries_the_key():
     def down(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("connection refused")
-    result = await JevClassifier("k", transport=httpx.MockTransport(down)).classify(request())
-    assert result.failed and "ConnectError" in result.error
+        raise httpx.ConnectError(f"refused: {request.headers['authorization']}")  # a transport echoing the header
+    result = await JevClassifier("secret-7", transport=httpx.MockTransport(down)).classify(request())
+    assert result.failed and result.error == "jev: ConnectError: refused: Bearer <key>"
+    result = await JevClassifier("secret-7", transport=JevStub(status=500, body=b"secret-7 leaked").transport).classify(request())
+    assert "secret-7" not in result.error  # an error body is not reported at all
 
 
 def test_the_threshold_is_inclusive_and_the_probability_is_the_reason():

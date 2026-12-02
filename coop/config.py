@@ -56,6 +56,7 @@ import math
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, get_type_hints
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -137,6 +138,17 @@ class RoomRule:
     params: Params
 
 
+def is_loopback_host(host: str) -> bool:
+    """``127.0.0.0/8``, ``::1``, the mapped ``::ffff:127.x`` and the name ``localhost``."""
+    host = host.lower()
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host == "localhost"
+    mapped = ip.ipv4_mapped if ip.version == 6 else None  # ::ffff:127.0.0.1: False on 3.12.0-3.12.3
+    return ip.is_loopback or (mapped is not None and mapped.is_loopback)
+
+
 @dataclass(frozen=True)
 class Listen:
     address: str = "127.0.0.1:7474"
@@ -150,15 +162,7 @@ class Listen:
         nothing, the operator configured the address and a line in the agent's context
         would change nothing. ``coop agent run`` says it once at start for the address
         it was given, which a proxy in front can make a different one."""
-        host = self.address.rpartition(":")[0].strip("[]").lower()
-        try:
-            ip = ipaddress.ip_address(host)
-        except ValueError:
-            loopback = host == "localhost"
-        else:
-            mapped = ip.ipv4_mapped if ip.version == 6 else None  # ::ffff:127.0.0.1: False on 3.12.0-3.12.3
-            loopback = ip.is_loopback or (mapped is not None and mapped.is_loopback)
-        return self.tls is None and not loopback
+        return self.tls is None and not is_loopback_host(self.address.rpartition(":")[0].strip("[]"))
     attachments: Limits = Limits()  # applied on reload, but the drain of a refused send's body is sized at start
 
 
@@ -166,9 +170,10 @@ class Listen:
 class ClassifierConfig:
     """``kind: cli`` (the default) runs one command per post with the prompt on stdin
     (:mod:`coop.room.classifier_cli`); ``kind: jev`` asks TypeSafe's Jev over HTTPS
-    with the key in ``api_key_file`` (:mod:`coop.room.classifier_jev`), and the post,
-    the thread's recent history and the bots' bios leave the machine for ``base_url``.
-    Rooms with ``classifier_enabled: false`` never run either."""
+    with the key in ``api_key_file`` (:mod:`coop.room.classifier_jev`), and the
+    classifier state — the room's name, the post with its author, the thread's recent
+    history, and the bots' usernames, display names, nicknames and bios — leaves the
+    machine for ``base_url``. Rooms with ``classifier_enabled: false`` never run either."""
 
     kind: str = "cli"
     command: tuple[str, ...] = DEFAULT_CLASSIFIER_COMMAND  # cli
@@ -177,6 +182,13 @@ class ClassifierConfig:
     model: str = DEFAULT_JEV_MODEL  # jev
     threshold: float = DEFAULT_JEV_THRESHOLD  # jev: a bot is added at this probability of having something to add
     base_url: str = DEFAULT_JEV_BASE_URL  # jev
+
+    @property
+    def plain_off_loopback(self) -> bool:
+        """A ``base_url`` that sends the key in clear to another host (a plain-http
+        proxy); said by the gateway at start and reload, as for its own listener."""
+        parts = urlsplit(self.base_url)
+        return self.kind == "jev" and parts.scheme == "http" and not is_loopback_host(parts.hostname or "")
 
 
 @dataclass(frozen=True)
@@ -396,8 +408,9 @@ def _jev_classifier(entry: dict, base: Path, where: str) -> ClassifierConfig:
     if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 < threshold < 1:
         raise ConfigError(f"{where}.threshold: a number between 0 and 1, exclusive")
     base_url = entry.get("base_url", DEFAULT_JEV_BASE_URL)
-    if not isinstance(base_url, str) or not base_url.startswith(("https://", "http://")):
-        raise ConfigError(f"{where}.base_url: an http(s):// URL")
+    if not isinstance(base_url, str) or urlsplit(base_url).scheme not in ("https", "http") \
+            or not urlsplit(base_url).hostname:
+        raise ConfigError(f"{where}.base_url: an http(s):// URL with a host")
     return ClassifierConfig("jev", api_key_file=api_key_file, model=model, threshold=float(threshold),
                             base_url=base_url.rstrip("/"))
 

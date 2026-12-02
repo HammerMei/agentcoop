@@ -8,9 +8,17 @@ from dataclasses import replace
 
 import pytest
 
-from coop.room.classifier import ClassifierRequest, parse_decision
-from coop.room.model import Decision, Member, Params, Post
-from tests.coop.helpers import FAST, InjectedFailures, Sandbox, Script, ScriptedClassifier, reply
+from coop.room.classifier import parse_decision
+from coop.room.model import Decision, Params
+from tests.coop.helpers import (
+    FAST,
+    InjectedFailures,
+    Sandbox,
+    Script,
+    ScriptedClassifier,
+    classifier_request,
+    reply,
+)
 
 
 def test_a_misspelt_classifier_fallback_is_rejected_at_construction():
@@ -191,12 +199,7 @@ async def test_replayed_posts_are_classified_with_the_history_that_preceded_them
 
 # ── the answer of a model-backed classifier ───────────────────────────────────
 
-def _request(text="who can look at the flaky deploy?", addressed=(), history=(), omitted=0, author="H"):
-    seq = len(history) + 1
-    post = Post(id=f"p{seq}", position=seq, time=0.0, thread="main", author=author, text=text, kind="human")
-    agents = (Member("a", "bot", "Alice", "al", "backend engineer"), Member("b", "bot", profile="frontend engineer"),
-              Member("c", "bot"))
-    return ClassifierRequest(post, tuple(addressed), tuple(history), omitted, agents)
+_request = classifier_request  # the shared builder (helpers); the name the tests below were written with
 
 
 

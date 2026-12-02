@@ -222,7 +222,18 @@ def test_the_jev_classifier_takes_a_key_file_and_its_own_keys_only():
         ("classifier:\n  kind: jev\n  api_key_file: /k\n  threshold: true\n", "classifier.threshold"),
         ("classifier:\n  kind: jev\n  api_key_file: /k\n  model: ''\n", "classifier.model"),
         ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: api.typesafe.ai\n", "classifier.base_url"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: 'https://'\n", "classifier.base_url"),
         ("classifier:\n  kind: openai\n", "classifier.kind: 'openai' is not one of"),
     ):
         with pytest.raises(ConfigError, match=where.replace("[", "\\[").replace("]", "\\]")):
             parse(yaml.safe_load(FULL + text), BASE)
+
+
+def test_a_plain_http_jev_base_url_off_loopback_is_the_gateways_to_say():
+    def classifier(base_url):
+        return parse(yaml.safe_load(FULL + f"classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: {base_url}\n"),
+                     BASE).classifier
+    assert classifier("http://10.0.0.5:8080").plain_off_loopback and classifier("http://proxy.example").plain_off_loopback
+    for quiet in ("http://127.0.0.1:8080/jev", "http://localhost:8080", "http://[::1]:8080", "https://10.0.0.5"):
+        assert not classifier(quiet).plain_off_loopback, quiet
+    assert not parse(yaml.safe_load(FULL), BASE).classifier.plain_off_loopback  # cli: nothing travels
