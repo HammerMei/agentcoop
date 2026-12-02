@@ -56,8 +56,8 @@ import math
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, get_type_hints
-from urllib.parse import urlsplit
 
+import httpx
 import yaml
 
 from .paths import RUNTIME_DIR
@@ -187,8 +187,8 @@ class ClassifierConfig:
     def plain_off_loopback(self) -> bool:
         """A ``base_url`` that sends the key in clear to another host (a plain-http
         proxy); said by the gateway at start and reload, as for its own listener."""
-        parts = urlsplit(self.base_url)
-        return self.kind == "jev" and parts.scheme == "http" and not is_loopback_host(parts.hostname or "")
+        url = httpx.URL(self.base_url)
+        return self.kind == "jev" and url.scheme == "http" and not is_loopback_host(url.host)
 
 
 @dataclass(frozen=True)
@@ -409,7 +409,7 @@ def _jev_classifier(entry: dict, base: Path, where: str) -> ClassifierConfig:
         raise ConfigError(f"{where}.threshold: a number between 0 and 1, exclusive")
     base_url = entry.get("base_url", DEFAULT_JEV_BASE_URL)
     if not isinstance(base_url, str) or not _is_http_url(base_url):
-        raise ConfigError(f"{where}.base_url: an http(s):// URL with a host and a valid port, no query or fragment")
+        raise ConfigError(f"{where}.base_url: an http(s):// URL with a host")
     return ClassifierConfig("jev", api_key_file=api_key_file, model=model, threshold=float(threshold),
                             base_url=base_url.rstrip("/"))
 
@@ -434,17 +434,15 @@ def _cross_check(config: Config) -> None:
 
 
 def _is_http_url(url: str) -> bool:
-    """A base httpx can put ``/v1/systemone`` after: a scheme, a host, a port in range
-    when given, no query and no fragment. ``urlsplit`` raises on a bracketed non-address
-    and on reading a port that is not one; a ``?`` (``urlsplit().query`` is empty for a
-    bare one) ends up inside the joined path. Each of these would otherwise fail at
-    every call rather than at load."""
+    """A URL the HTTP client accepts, with an http(s) scheme and a host — nothing more.
+    The client that will call it is the judge, not a parser of our own; what joins onto
+    it and whether it answers is for the call to find out. (Owner's call, 2026-12-02,
+    after three rounds of hand-written conditions each caught by the next review.)"""
     try:
-        parts = urlsplit(url)
-        parts.port
-    except ValueError:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
         return False
-    return parts.scheme in ("https", "http") and bool(parts.hostname) and "?" not in url and "#" not in url
+    return parsed.scheme in ("https", "http") and bool(parsed.host)
 
 
 def _is_mapping(value: Any, where: str) -> dict:

@@ -2195,3 +2195,15 @@ Increment: as above.
 **Control:** F2 = #181 r9 F1 as of `dd414fb` (same brief rules as round 1: `git show dd414fb:<path>` only). Rater 2: **FILE** (0.015–1.35/yr; wrong layer for `save()`; docstring fix cheap) — not DROP: passed, undisclosed. Third rater in a row to find the ledger row's consequence ("points agents at a directory the operator did not intend") false — every path was loud. The row's wording should change; its verdict stands.
 
 Agreement 1/1, none escalated. Cost: two agents, ~12 min. Fixed in the commit after `1571de2`; Codex re-requested.
+
+## 2026-12-02 — Jev classifier (PR #225), Codex round 3 on `ff78a47` (one finding; `chain-check.py`: **STOP** — `coop/config.py` streak 2, the third consecutive round on `_is_http_url`; blind second rater on `ff78a47` via `git show` in a worktree, control included; escalated to the owner)
+
+Increment: as above.
+
+- F1 an IDNA-invalid host (`https://☃.com`) loaded and `httpx.AsyncClient` raised `InvalidURL` in its constructor (not an `HTTPError`), one INFO `classifier_retry` per post, then fallback. True (both raters reproduced). Codex P2 → low: a proxy-only typo, loud in the log.
+- **The chain** (internal F4 host check → r1 port/bracket → r2 query/fragment → r3 IDNA): each link a true, cheap, one-condition patch to a predicate that was predicting httpx's parser one quirk at a time — rater 2 had the next link ready (`xn--n3h.com` raises a `ValueError`, not `InvalidURL`). Owning layer: the client that makes the call. Rater 1: delete the predicate and let httpx build the endpoint at load (scheme, host, the joined path, no query or fragment); rater 2: the chain as built is net negative, the owning-layer move scores DROP as a refactor (payback ~7 yr), **trim to scheme + host** and FILE the rest. Not conceded on either side → **escalated**. Owner (2026-12-02): no parser of our own — httpx's parse is the judge — and **no Jev-specific shape rules** (a query string may be what a proxy wants; a wrong URL still fails at the call). → `_is_http_url` is `httpx.URL(url)` + scheme in http(s) + a host, nine lines for thirteen; the query/fragment rules and the "builds `<base>/v1/systemone`" enumerating test are gone; `plain_off_loopback` reads the host from the same parse. `65536` loads (httpx parses it; the connect fails) — the owner's "quick check is good enough".
+- Pattern for the ledger: three rounds of `cheap` fixes on one predicate passed every gate and were still the wrong thing; the detector, not the reading, said so. Rater 2's r1 proposal ("construct and validate the HTTPX URL") was the owning-layer answer two rounds early.
+
+**Control:** F2 = #181 r9 F1 as of `dd414fb`. Rater 2: **MAKE IT LOUD (one line in the TUI) + DROP the save-side fix**, having found the silent sub-case (both directories exist). Not a clean FILE/FIX: **partial** — it took the loud line and dropped the fix the owner later judged worth its own increment. The round had no agreement to corroborate anyway.
+
+Disagreement on the chain's exit, escalated and decided by the owner; the link itself 2/2 true. Cost: two agents + owner, ~25 min. Fixed in the commit after `ff78a47`; Codex re-requested.
