@@ -887,3 +887,25 @@ async def test_a_password_bot_connects_with_its_password_and_an_unverified_serve
         assert fc.bots["a_bot"] == Credential(password="pw-a")  # the refused reload touched nothing
     finally:
         await svc.stop()
+
+
+async def test_a_jev_classifier_needs_its_key_file_at_start_and_reload_and_every_room_gets_one(tmp_path):
+    from coop.room.classifier_jev import JevClassifier
+
+    jev = CONFIG.replace("classifier_enabled: false", "classifier_enabled: true") + \
+        "classifier:\n  kind: jev\n  api_key_file: jev.key\n"
+    svc = service(tmp_path, connector(), jev)
+    with pytest.raises(OSError):
+        await svc.start(listen=False)  # read first, like a token file: nothing was started
+    assert not svc.connectors
+    (tmp_path / "jev.key").write_text("tsk-1\n")
+    svc = service(tmp_path, connector(), jev)
+    await svc.start(listen=False)
+    try:
+        assert all(isinstance(run.core.classifier, JevClassifier) for run in svc.rooms.values()) and svc.rooms
+        (tmp_path / "jev.key").write_text("")
+        with pytest.raises(ConfigError, match="the file is empty"):
+            await svc.reload(config(tmp_path, jev))
+        assert svc.config.classifier.kind == "jev"  # the reload refused before switching anything
+    finally:
+        await svc.stop()

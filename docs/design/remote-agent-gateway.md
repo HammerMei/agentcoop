@@ -621,8 +621,13 @@ gateway:
   listen: 127.0.0.1:7474         # the doorbell API; set per deployment
   tls: {cert: gateway/cert.pem, key: gateway/key.pem}   # required off loopback, unless a proxy terminates TLS
   attachments: {max_size_mb: 0, max_per_post: 0, transfer_timeout_seconds: 120}   # 0 = the platform's own limit
-classifier:
-  command: [claude, -p, --output-format, text]   # one fresh process per call, the prompt on stdin
+classifier:                      # kind: cli (the default) or jev
+  command: [claude, -p, --output-format, text]   # cli: one fresh process per call, the prompt on stdin
+  # kind: jev                    # TypeSafe's Jev over HTTPS: one call per post, one yes/no question per
+  # api_key_file: classifier/jev.key   # unaddressed bot, a bot added at `threshold` (0.5); the post, the
+  # model: jev-latest            # thread's recent history and the bots' bios leave the machine for
+  # threshold: 0.5               # `base_url` (https://api.typesafe.ai). The key file is read at start
+  # base_url: https://api.typesafe.ai  # and reload, like a token file. Pin a versioned model once tuned.
 rooms:                           # keys are patterns over the room's handle (below);
   "mm-lab:team":                 # a discovered room takes the first entry that matches it
     agents: [a, b, c]

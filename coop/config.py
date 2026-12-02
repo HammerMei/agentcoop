@@ -62,12 +62,16 @@ import yaml
 from .paths import RUNTIME_DIR
 from .room.attachments import Limits
 from .room.classifier_cli import DEFAULT_COMMAND as DEFAULT_CLASSIFIER_COMMAND
+from .room.classifier_jev import DEFAULT_BASE_URL as DEFAULT_JEV_BASE_URL
+from .room.classifier_jev import DEFAULT_MODEL as DEFAULT_JEV_MODEL
+from .room.classifier_jev import DEFAULT_THRESHOLD as DEFAULT_JEV_THRESHOLD
 from .room.model import Params
 from .room.roster import Roster
 from .room_pattern import InvalidRoomPattern, RoomPattern
 
 DESIGN = "docs/design/remote-agent-gateway.md"
 SERVER_TYPES = ("mattermost", "rocketchat")
+CLASSIFIER_KINDS = ("cli", "jev")
 # Fields of the frozen gateway's ``agents:`` entries that have no meaning here: the
 # agent runs on its own host, under its own permissions (design §3.4, §4).
 REJECTED_AGENT_FIELDS = ("permissions", "owner_allowed_tools", "guest_allowed_tools", "tool_presets",
@@ -160,12 +164,19 @@ class Listen:
 
 @dataclass(frozen=True)
 class ClassifierConfig:
-    """The one-shot command that answers the classifier prompt on stdin
-    (:mod:`coop.room.classifier_cli`); rooms with ``classifier_enabled: false``
-    never run it."""
+    """``kind: cli`` (the default) runs one command per post with the prompt on stdin
+    (:mod:`coop.room.classifier_cli`); ``kind: jev`` asks TypeSafe's Jev over HTTPS
+    with the key in ``api_key_file`` (:mod:`coop.room.classifier_jev`), and the post,
+    the thread's recent history and the bots' bios leave the machine for ``base_url``.
+    Rooms with ``classifier_enabled: false`` never run either."""
 
-    command: tuple[str, ...] = DEFAULT_CLASSIFIER_COMMAND
-    working_directory: Path | None = None
+    kind: str = "cli"
+    command: tuple[str, ...] = DEFAULT_CLASSIFIER_COMMAND  # cli
+    working_directory: Path | None = None  # cli
+    api_key_file: Path | None = None  # jev: read at start and reload, like a token file
+    model: str = DEFAULT_JEV_MODEL  # jev
+    threshold: float = DEFAULT_JEV_THRESHOLD  # jev: a bot is added at this probability of having something to add
+    base_url: str = DEFAULT_JEV_BASE_URL  # jev
 
 
 @dataclass(frozen=True)
@@ -360,14 +371,35 @@ def _attachments(entry: Any, where: str) -> Limits:
 def _classifier(entry: Any, base: Path) -> ClassifierConfig:
     where = "classifier"
     entry = _is_mapping(entry, where)
-    _only_keys(entry, ("command", "working_directory"), where)
+    kind = entry.get("kind", "cli")
+    if kind not in CLASSIFIER_KINDS:
+        raise ConfigError(f"{where}.kind: {kind!r} is not one of {CLASSIFIER_KINDS}")
+    if kind == "jev":
+        return _jev_classifier(entry, base, where)
+    _only_keys(entry, ("kind", "command", "working_directory"), where)
     command = entry.get("command", list(DEFAULT_CLASSIFIER_COMMAND))
     if not isinstance(command, list) or not command or not all(isinstance(c, str) and c for c in command):
         raise ConfigError(f"{where}.command: a non-empty list of strings")
     cwd = entry.get("working_directory")
     if cwd is not None and not isinstance(cwd, str):
         raise ConfigError(f"{where}.working_directory: not a string")
-    return ClassifierConfig(tuple(command), None if cwd is None else _path(cwd, base))
+    return ClassifierConfig("cli", tuple(command), None if cwd is None else _path(cwd, base))
+
+
+def _jev_classifier(entry: dict, base: Path, where: str) -> ClassifierConfig:
+    _only_keys(entry, ("kind", "api_key_file", "model", "threshold", "base_url"), where)
+    api_key_file = _path(_string(entry, "api_key_file", where), base)
+    model = entry.get("model", DEFAULT_JEV_MODEL)
+    if not isinstance(model, str) or not model:
+        raise ConfigError(f"{where}.model: a non-empty string")
+    threshold = entry.get("threshold", DEFAULT_JEV_THRESHOLD)
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 < threshold < 1:
+        raise ConfigError(f"{where}.threshold: a number between 0 and 1, exclusive")
+    base_url = entry.get("base_url", DEFAULT_JEV_BASE_URL)
+    if not isinstance(base_url, str) or not base_url.startswith(("https://", "http://")):
+        raise ConfigError(f"{where}.base_url: an http(s):// URL")
+    return ClassifierConfig("jev", api_key_file=api_key_file, model=model, threshold=float(threshold),
+                            base_url=base_url.rstrip("/"))
 
 
 def _cross_check(config: Config) -> None:

@@ -14,10 +14,12 @@ The simulated environment (clock, room, scripted classifier) is the fake agent's
 
 from __future__ import annotations
 
+import json
 import ssl
 import time
 from collections.abc import AsyncIterator, Callable
 
+import httpx
 from aiohttp.test_utils import TestServer
 
 from coop.client import InProcessDoorbell
@@ -368,3 +370,35 @@ class FakeConnector:
 
     async def typing(self, username: str, room_id: str, thread: str | None) -> None:
         self.typed.append((username, room_id, thread))
+
+
+class JevStub:
+    """TypeSafe's ``POST /v1/systemone`` as an httpx transport: records every request
+    (body and headers) and answers each ``speak_<bot>`` question with the probability
+    given for that bot (0 when none), or fails with ``status`` and ``body``."""
+
+    def __init__(self, probabilities: dict[str, float] | None = None, status: int = 200,
+                 body: bytes | None = None) -> None:
+        self.probabilities = probabilities or {}
+        self.status = status
+        self.body = body
+        self.requests: list[dict] = []
+        self.headers: list[dict] = []
+        self.urls: list[str] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.urls.append(str(request.url))
+        self.headers.append(dict(request.headers))
+        self.requests.append(json.loads(request.content))
+        if self.body is not None:
+            return httpx.Response(self.status, content=self.body)
+        if self.status != 200:
+            return httpx.Response(self.status, json={"error": {"message": f"stub {self.status}"}})
+        answers = {q: {"type": "noul", "noul": self.probabilities.get(q[len("speak_"):], 0.0)}
+                   for q in self.requests[-1]["questions"]}
+        return httpx.Response(200, json={"model": "jev-1.14.0", "answers": answers,
+                                         "usage": {"input_tokens": 300, "output_tokens": 9}})
+
+    @property
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)

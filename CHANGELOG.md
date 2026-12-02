@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **coop** — `classifier: {kind: jev, api_key_file: …}`: the speaker classifier on TypeSafe's Jev over HTTPS (`POST /v1/systemone`, one call per post, one yes/no question per unaddressed bot, a bot added at `threshold`), beside the default `kind: cli`. The key file is read at start and reload like a token file; a refused key is said once in the log; the post, the thread's recent history and the bots' bios go to `base_url`.
+
 ### Changed
 - **coop** — the starting thread of a `catch-up` wake is `optional` in the hint, not `must-reply`: a bot that read a catch-up and had nothing to add closed it with `done` as the rules say, and the ledger counted a `must_reply` violation for every such turn. Unless a delivered post addresses the bot there or the thread is unfinished, nothing is owed. Rules v5: the catch-up bullet governs that thread; `--to a,b` is shown comma-separated; `done` runs on its own after the sends succeeded. The agent CLI's per-command plain-http warning is gone: the gateway notes a plain listener off loopback at start, reload and `config add agent`, and `coop agent run` says it once at start for the address it was given. `done_stale` is traced at DEBUG: the utility's own `done` after the agent's is one per turn.
 - **The `coop` binary is the remote-agent daemon's** (`coop.entry:main`). Its first

@@ -198,3 +198,31 @@ agents:
     assert not lab.bots["c"].hosted and lab.bots["c"].password_file is None
     doc["servers"]["lab"].pop("verify_tls")
     assert parse(doc, BASE).servers["lab"].verify_tls is True
+
+
+def test_the_classifier_defaults_to_the_cli_kind_and_the_old_form_still_loads():
+    config = parse(yaml.safe_load(FULL + "classifier:\n  command: [my-classifier]\n"), BASE)
+    assert config.classifier.kind == "cli" and config.classifier.command == ("my-classifier",)
+    assert parse(yaml.safe_load(FULL), BASE).classifier.kind == "cli"
+
+
+def test_the_jev_classifier_takes_a_key_file_and_its_own_keys_only():
+    config = parse(yaml.safe_load(FULL + "classifier:\n  kind: jev\n  api_key_file: classifier/jev.key\n"), BASE)
+    c = config.classifier
+    assert (c.kind, c.api_key_file, c.model, c.threshold, c.base_url) == (
+        "jev", BASE / "classifier/jev.key", "jev-latest", 0.5, "https://api.typesafe.ai")
+    c = parse(yaml.safe_load(FULL + "classifier:\n  kind: jev\n  api_key_file: /k\n  model: jev-1.14.0\n"
+                             "  threshold: 0.7\n  base_url: https://proxy.example/\n"), BASE).classifier
+    assert (c.model, c.threshold, c.base_url) == ("jev-1.14.0", 0.7, "https://proxy.example")
+    for text, where in (
+        ("classifier:\n  kind: jev\n", "classifier.api_key_file: a non-empty string"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  command: [x]\n", "unknown keys ['command']"),
+        ("classifier:\n  kind: cli\n  api_key_file: /k\n", "unknown keys ['api_key_file']"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  threshold: 1\n", "classifier.threshold: a number between"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  threshold: true\n", "classifier.threshold"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  model: ''\n", "classifier.model"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: api.typesafe.ai\n", "classifier.base_url"),
+        ("classifier:\n  kind: openai\n", "classifier.kind: 'openai' is not one of"),
+    ):
+        with pytest.raises(ConfigError, match=where.replace("[", "\\[").replace("]", "\\]")):
+            parse(yaml.safe_load(FULL + text), BASE)

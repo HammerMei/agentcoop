@@ -49,6 +49,7 @@ from .doorbell.api import build_app
 from .doorbell.tls import server_context
 from .room.classifier import Classifier
 from .room.classifier_cli import SubprocessClassifier
+from .room.classifier_jev import JevClassifier
 from .room.clock import AsyncioClock, Clock
 from .room.core import RoomCore
 from .room.gateway import RULES_VERSION, Gateway
@@ -83,8 +84,21 @@ def credential_of(bot: Bot) -> Credential:
 
 
 def default_classifier(config: Config, room: str) -> Classifier:
-    cwd = config.classifier.working_directory
-    return SubprocessClassifier(config.classifier.command, room, None if cwd is None else str(cwd))
+    c = config.classifier
+    if c.kind == "jev":
+        assert c.api_key_file is not None  # the loader requires it for this kind
+        return JevClassifier(read_secret(c.api_key_file), room, model=c.model, threshold=c.threshold,
+                             base_url=c.base_url)
+    cwd = c.working_directory
+    return SubprocessClassifier(c.command, room, None if cwd is None else str(cwd))
+
+
+def check_classifier_key(config: Config) -> None:
+    """At start and reload, before anything is switched: a missing or empty key file
+    refuses the whole reload, as a missing token file does, rather than surfacing per
+    post once a room needs the classifier."""
+    if config.classifier.kind == "jev" and config.classifier.api_key_file is not None:
+        read_secret(config.classifier.api_key_file)
 
 
 @dataclass
@@ -145,6 +159,7 @@ class Service:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self._load_agents()
         self._set_tokens(self.config)
+        check_classifier_key(self.config)
         self._note_unverified(self.config)
         for server in self.config.servers.values():
             connector = self._connector_factory(server, self._event_handler(server.name))
@@ -459,6 +474,7 @@ class Service:
         Returns the notes for the operator."""
         self._refuse_server_changes(config)
         self._set_tokens(config)  # read before the switch: a missing token file refuses the whole reload
+        check_classifier_key(config)
         notes: list[str] = []
         self.notes = notes
         self._note_listener_changes(config, notes)
