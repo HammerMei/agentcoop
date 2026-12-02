@@ -226,6 +226,9 @@ def test_the_jev_classifier_takes_a_key_file_and_its_own_keys_only():
         ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: https://proxy.example:notaport\n", "classifier.base_url"),
         ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: https://proxy.example:65536\n", "classifier.base_url"),
         ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: http://[bad]\n", "classifier.base_url"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: https://proxy.example/jev?tenant=x\n", "classifier.base_url"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: 'https://proxy.example/jev?'\n", "classifier.base_url"),
+        ("classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: 'https://proxy.example/jev#x'\n", "classifier.base_url"),
         ("classifier:\n  kind: openai\n", "classifier.kind: 'openai' is not one of"),
     ):
         with pytest.raises(ConfigError, match=where.replace("[", "\\[").replace("]", "\\]")):
@@ -240,3 +243,17 @@ def test_a_plain_http_jev_base_url_off_loopback_is_the_gateways_to_say():
     for quiet in ("http://127.0.0.1:8080/jev", "http://localhost:8080", "http://[::1]:8080", "https://10.0.0.5"):
         assert not classifier(quiet).plain_off_loopback, quiet
     assert not parse(yaml.safe_load(FULL), BASE).classifier.plain_off_loopback  # cli: nothing travels
+
+
+@pytest.mark.parametrize("base_url", [
+    "https://api.typesafe.ai", "https://api.typesafe.ai/", "https://proxy.example:8443/jev", "https://proxy.example/jev/",
+    "http://127.0.0.1:8080", "http://[::1]:8080/jev", "https://[2001:db8::1]:8443", "https://proxy.example:65535",
+])
+def test_every_accepted_jev_base_url_puts_the_endpoint_after_it(base_url):
+    # the class the validator closes: a base_url that loads must be one httpx joins the endpoint onto —
+    # whatever else a URL can carry (a query, a fragment, a bad port) is refused at load, not at every call
+    import httpx
+    c = parse(yaml.safe_load(FULL + f"classifier:\n  kind: jev\n  api_key_file: /k\n  base_url: '{base_url}'\n"),
+              BASE).classifier
+    built = httpx.AsyncClient(base_url=c.base_url).build_request("POST", "/v1/systemone").url
+    assert str(built) == base_url.rstrip("/") + "/v1/systemone"

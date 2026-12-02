@@ -2185,3 +2185,13 @@ Increment: as above.
 **Control:** F5 = #181 r9 F1 (`settled: implemented`), described as of `dd414fb` (the parent of #186's merge); the brief named only `git show dd414fb:<path>`, barred `git log` and any other commit, and did not say which finding was the control. Rater 2: **FIX if in scope, else FILE** (0.12–4.5/yr) — not DROP: passed, and this time undisclosed (the rater said "no control identified"). Same note as the 2026-12-01 round: the ledger row's consequence ("resolves against the wrong directory", silent) is not what that code did — every path was loud (a refused save, or a start that raised); the verdict stands, the row's wording is wrong.
 
 Agreement 4/4, none escalated. Cost: two agents, ~15 min. Fixed in the commit after `17e0d09`; Codex re-requested.
+
+## 2026-12-02 — Jev classifier (PR #225), Codex round 2 on `1571de2` (one finding; `chain-check.py`: round 3 on `coop/config.py`, streak 1 — on round 1's `_is_http_url`; blind second rater on `1571de2` via `git show` in a worktree, control included)
+
+Increment: as above.
+
+- F1 `base_url` with a query (`…/jev?tenant=x`) loads and httpx builds `…/jev?tenant=x/v1/systemone`: 404 per post, retry, fallback, one INFO line that never shows the built URL. Both raters reproduced it; rater 2 added that a bare trailing `?` leaves `urlsplit().query` empty, so the check is `"?" not in url` (fragment harmless, refused too). Both `cheap` → **FIX**. Rater 2 named the pattern: the previous round fixed the same class (accepted at load, broken at the call), so the fix carries an **enumerating test** — every accepted `base_url` must build `<base>/v1/systemone` — rather than one more row; that is this PR's answer to the streak. P2 → low: loud, degraded not broken, a proxy-only typo.
+
+**Control:** F2 = #181 r9 F1 as of `dd414fb` (same brief rules as round 1: `git show dd414fb:<path>` only). Rater 2: **FILE** (0.015–1.35/yr; wrong layer for `save()`; docstring fix cheap) — not DROP: passed, undisclosed. Third rater in a row to find the ledger row's consequence ("points agents at a directory the operator did not intend") false — every path was loud. The row's wording should change; its verdict stands.
+
+Agreement 1/1, none escalated. Cost: two agents, ~12 min. Fixed in the commit after `1571de2`; Codex re-requested.
