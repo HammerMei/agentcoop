@@ -2207,3 +2207,5 @@ Increment: as above.
 **Control:** F2 = #181 r9 F1 as of `dd414fb`. Rater 2: **MAKE IT LOUD (one line in the TUI) + DROP the save-side fix**, having found the silent sub-case (both directories exist). Not a clean FILE/FIX: **partial** — it took the loud line and dropped the fix the owner later judged worth its own increment. The round had no agreement to corroborate anyway.
 
 Disagreement on the chain's exit, escalated and decided by the owner; the link itself 2/2 true. Cost: two agents + owner, ~25 min. Fixed in the commit after `ff78a47`; Codex re-requested.
+
+**Round 4 (`421e8df`) did not run:** Codex answered the request with "You have reached your Codex usage limits for code reviews" (after one "couldn't complete this review" on the same commit). The commit is the chain's deletion — nine lines for thirteen, decided by the owner and read by the round-3 rater. Owner (2026-12-02): merge without it; nothing Codex found on this PR was major (the P3 hygiene set and the URL chain), and the heavier findings were the internal round's.
