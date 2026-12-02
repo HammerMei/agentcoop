@@ -204,9 +204,12 @@ terminates TLS, in the gateway (`gateway.tls`, §4: a self-signed certificate wh
 fingerprint the utility pins) or in a proxy in front of it. A plain `http://`
 address is accepted for loopback, an SSH tunnel to loopback, and test
 deployments; the gateway notes at start and reload, and `config add agent` when it
-hands the address over, when its listener is plain http off loopback. The agent CLI
-says nothing about it: the operator configured the address, and a line in the agent's
-context would change nothing. The gateway
+hands the address over, when its listener is plain http off loopback. `read`, `send`
+and `done` say nothing about it: the operator configured the address, and a line in
+the agent's context would change nothing. `coop agent run` says it once at start, for
+the address the agent was given — a proxy in front of a loopback listener can make
+that a plain address the gateway never sees; on a trusted network the operator may
+accept that, across the internet not. The gateway
 listens on a configured address. Today the
 gateway exposes only a local control socket (`gateway/control.py`). The listener is
 new. Its reachability from each agent's host (the same machine, a LAN, a

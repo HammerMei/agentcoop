@@ -142,9 +142,10 @@ class Listen:
     def plain_off_loopback(self) -> bool:
         """Plain http on an address other than loopback: the agents' tokens travel in
         clear unless a proxy in front terminates TLS (design §3.2). Said by the gateway
-        at start and reload and by ``config add agent``; the agent CLI says nothing, the
-        operator configured the address and a line in the agent's context would change
-        nothing."""
+        at start and reload and by ``config add agent``; ``read``/``send``/``done`` say
+        nothing, the operator configured the address and a line in the agent's context
+        would change nothing. ``coop agent run`` says it once at start for the address
+        it was given, which a proxy in front can make a different one."""
         host = self.address.rpartition(":")[0].strip("[]").lower()
         try:
             ip = ipaddress.ip_address(host)

@@ -16,6 +16,7 @@ import pytest
 
 from coop.agent import run as run_module
 from coop.agent.adapters import ADAPTERS, Turn
+from coop.agent.cli import plain_http_off_loopback, run
 from coop.agent.client import HttpDoorbell
 from coop.agent.run import Runner, wake_text
 from coop.errors import DoorbellError
@@ -391,3 +392,30 @@ def test_the_connection_defaults_come_from_agent_toml_under_the_environment(tmp_
     assert cli.defaults()["token"] == "from-env"
     args = cli.parser().parse_args(["read", "--room", "r"])
     assert (args.gateway, args.token, args.transfer_timeout) == ("http://g:1", "from-env", 300.0)
+
+
+def test_a_plain_http_gateway_off_loopback_is_the_utilitys_to_say_once():
+    assert plain_http_off_loopback("http://10.0.0.5:7474") and plain_http_off_loopback("http://lab.example:7474")
+    assert plain_http_off_loopback("http://[::]:7474")
+    for loopback in ("http://127.0.0.1:7474", "http://127.0.0.2:7474", "http://localhost:7474", "http://LOCALHOST:7474",
+                     "http://[::1]:7474", "http://[::ffff:127.0.0.1]:7474"):
+        assert not plain_http_off_loopback(loopback), loopback
+    assert not plain_http_off_loopback("https://10.0.0.5:7474")
+
+
+async def test_agent_run_says_a_plain_http_gateway_off_loopback_once_at_start_and_loopback_not_at_all(
+        tmp_path, monkeypatch, capsys):
+    served = []
+
+    async def serve(self, wait):
+        served.append(wait)
+        return 0
+
+    monkeypatch.setattr(Runner, "serve", serve)
+    for gateway, said in (("http://10.255.255.1:7474", 1), ("http://127.0.0.1:7474", 0)):
+        assert await run(["--gateway", gateway, "--token", "t", "agent", "run", "--kind", "claude",
+                          "--workdir", str(tmp_path), "--state", str(tmp_path / "state")]) == 0
+        err = capsys.readouterr().err.splitlines()
+        assert err[0].startswith("coop agent run: claude")
+        assert sum("plain http off loopback" in line for line in err) == said, gateway
+    assert served == [30.0, 30.0]
