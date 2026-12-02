@@ -30,8 +30,10 @@ from ..base import Credential
 logger = logging.getLogger(__name__)
 
 
-class PasswordRefused(RuntimeError):
-    """The server refused the password once; no login is tried again until a restart."""
+class PasswordRefused(httpx.HTTPError):
+    """The server refused the password once; no login is tried again until a restart.
+    An ``HTTPError``, so every seam that turns the client's failures into
+    :class:`PlatformError` turns this one too."""
 
 
 class MattermostREST:
@@ -100,6 +102,8 @@ class MattermostREST:
         await self.me()
 
     async def _json(self, method: str, path: str, **kw) -> Any:
+        if self._refused:  # before any request: the dead session's token would only draw a 401
+            raise PasswordRefused(self._refused)
         if self._credential.password and not self._token:
             await self._login_unless_replaced("")
         sent = self._token
@@ -190,6 +194,8 @@ class MattermostREST:
         long to wait for the server between two chunks and for its answer after the
         last; the client's default otherwise."""
         headers = {"Content-Type": content_type or "application/octet-stream", "Content-Length": str(size)}
+        if self._refused:  # before the body is streamed: it could not be sent again
+            raise PasswordRefused(self._refused)
         sent = self._token
         r = await self._client.post("/files", params={"channel_id": channel_id, "filename": name},
                                     content=chunks, headers=headers, timeout=self._transfer(timeout))

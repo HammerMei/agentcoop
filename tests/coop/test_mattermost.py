@@ -60,6 +60,8 @@ class FakeMattermost:
         self.sessions: list[str] = []  # the session tokens logins handed out
         self.logins = 0  # successful
         self.login_attempts = 0
+        self.requests = 0  # every request the server saw, logins included
+        self.login_failure: int | None = None  # a status ``POST /users/login`` answers with instead
         self.channels: dict[str, dict] = {}
         self.members: dict[str, list[str]] = {}
         self.posts: dict[str, list[dict]] = {}
@@ -127,6 +129,7 @@ class FakeMattermost:
         return None
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests += 1
         await asyncio.sleep(0)  # concurrent requests interleave, as on a network
         canned = self._canned()
         if canned is not None:
@@ -154,6 +157,8 @@ class FakeMattermost:
     def _login(self, request: httpx.Request) -> httpx.Response:
         """The session token comes back in the ``Token`` header, as Mattermost's does."""
         self.login_attempts += 1
+        if self.login_failure is not None:
+            return httpx.Response(self.login_failure, json={"message": "the server's own trouble"})
         body = json.loads(request.content)
         uid = next((u for u, d in self.users.items() if d["username"] == body.get("login_id")), None)
         if uid is None or self.passwords.get(body["login_id"]) != body.get("password"):
@@ -750,44 +755,76 @@ async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_witho
     mm.passwords["laomei_bot"] = "rotated"  # changed on the server, not in the file
     mm.expire_sessions()
     with caplog.at_level(logging.ERROR, logger="coop.connectors.mattermost.rest"):
-        with pytest.raises(PasswordRefused, match="POST /users/login: 401"):
+        with pytest.raises(PlatformError, match="POST /users/login: 401"):  # the seam maps it, as any HTTPError
             await connector.members("c01")
         assert mm.login_attempts == 2  # the first login, then the one refusal
-        for _ in range(3):  # a REST call, the socket's refresh: none of them a login attempt
-            with pytest.raises(PasswordRefused):
+        seen = mm.requests
+        for _ in range(3):  # a REST call, a post with a file, the socket's refresh: no request at all
+            with pytest.raises(PlatformError, match="POST /users/login: 401"):
                 await connector.members("c01")
+            with pytest.raises(PlatformError, match="post: POST /users/login: 401"):  # not a RefusedPost: no status
+                await connector.post("laomei_bot", "c01", "x", None)
             with pytest.raises(PasswordRefused):
                 await socket.refresh()
-    assert mm.login_attempts == 2
+        assert mm.requests == seen and mm.login_attempts == 2
     said = [r for r in caplog.records if "not logging in again" in r.getMessage()]
     assert len(said) == 1 and "Fix password_file and restart" in said[0].getMessage()
     await connector.stop()
 
 
-async def test_a_login_that_failed_for_the_servers_reasons_is_tried_again(mm):
+@pytest.mark.parametrize("trouble", ["connection", 500, 503])
+async def test_a_login_that_failed_for_the_servers_reasons_is_tried_again(mm, trouble):
     mm.passwords["laomei_bot"] = "hunter2"
     connector, _ = _connector(mm)
-    mm.failure = httpx.ConnectError("down")
-    with pytest.raises(httpx.ConnectError):
+    if trouble == "connection":
+        mm.failure = httpx.ConnectError("down")
+        expected = httpx.ConnectError
+    else:
+        mm.login_failure = trouble
+        expected = httpx.HTTPStatusError
+    with pytest.raises(expected):
         await connector.add_bot("laomei_bot", Credential(password="hunter2"))
-    mm.failure = None
+    mm.failure, mm.login_failure = None, None
     await connector.add_bot("laomei_bot", Credential(password="hunter2"))  # not held against the password
     assert mm.logins == 1
     await connector.stop()
 
 
-def _ack_server(record: list, close_after: set[int] = frozenset(), refuse: set[str] = frozenset()):
-    """A Mattermost-shaped websocket end: ``hello``, then the challenge's ack (``OK``, or
-    a drop for a dead token, as 11.7.0 does); connections numbered in ``close_after``
-    are closed by the server a moment after the ack."""
+async def test_a_token_credentials_dead_token_is_found_by_the_session_check_with_no_login(mm):
+    connector, socket = _connector(mm)
+    await connector.add_bot("laomei_bot", Credential(token="tok-laomei"))
+    del mm.tokens["tok-laomei"]  # revoked
+    with pytest.raises(httpx.HTTPStatusError, match="401"):
+        await socket.refresh()
+    assert mm.login_attempts == 0
+    await connector.stop()
+
+
+def _ack_server(record: list, close_after: set[int] = frozenset(), refuse: set[str] = frozenset(),
+                fail: set[str] = frozenset(), silent: bool = False):
+    """A Mattermost-shaped websocket end: ``hello``, then the challenge's ack (``OK``; a
+    ``FAIL`` for a token in ``fail``; a drop for one in ``refuse``, as 11.7.0 does for a
+    dead one; nothing at all when ``silent``). Connections are numbered from 0 in the
+    order they arrive; those in ``close_after`` are closed by the server after the ack."""
+    connections = 0
+
     async def handler(connection):
-        n = len(record)
+        nonlocal connections
+        n, connections = connections, connections + 1
         challenge = json.loads(await connection.recv())
         record.append(("challenge", challenge["data"]["token"]))
         if challenge["data"]["token"] in refuse:
             connection.transport.close()  # dropped, no close frame: what 11.7.0 does
             return
+        if silent:
+            await connection.wait_closed()
+            return
         await connection.send(json.dumps({"event": "hello", "data": {"server_version": "11.7.0"}, "broadcast": {}, "seq": 0}))
+        if challenge["data"]["token"] in fail:
+            await connection.send(json.dumps({"status": "FAIL", "seq_reply": challenge["seq"],
+                                              "error": {"id": "api.web_socket.invalid_token", "message": "no"}}))
+            await connection.wait_closed()
+            return
         await connection.send(json.dumps({"status": "OK", "seq_reply": challenge["seq"]}))
         if n in close_after:
             await asyncio.sleep(0.05)
@@ -804,15 +841,44 @@ async def test_a_good_challenge_is_acknowledged_and_a_dead_token_is_refused_loud
     async def on_frame(frame):
         frames.append(frame.get("event"))
 
-    async with websockets.serve(_ack_server(record, refuse={"dead"}), "127.0.0.1", 0) as server:
+    async with websockets.serve(_ack_server(record, refuse={"dead"}, fail={"bad"}), "127.0.0.1", 0) as server:
         url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
         dead = MattermostWebSocket(url, lambda: "dead", on_frame)
-        with pytest.raises(AuthenticationRefused, match="dropped the connection"):
+        with pytest.raises(AuthenticationRefused, match="dropped after the authentication challenge"):
             await dead.start()
+        bad = MattermostWebSocket(url, lambda: "bad", on_frame)
+        with pytest.raises(AuthenticationRefused, match="authentication refused: .*invalid_token"):
+            await bad.start()
         good = MattermostWebSocket(url, lambda: "good", on_frame)
         await good.start()
         await good.stop()
-    assert record == [("challenge", "dead"), ("challenge", "good")] and frames == ["hello"]
+    assert record == [("challenge", "dead"), ("challenge", "bad"), ("challenge", "good")]
+    assert frames == ["hello", "hello"]  # the events before an ack reach the handler, whatever the ack
+
+
+async def test_a_server_that_never_acks_is_assumed_to_have_accepted_and_said_once(monkeypatch, caplog):
+    from coop.connectors.mattermost import websocket as ws_module
+
+    monkeypatch.setattr(ws_module, "ACK_TIMEOUT", 0.05)
+    record: list = []
+
+    async def nothing(frame):
+        pass
+
+    async with websockets.serve(_ack_server(record, silent=True, close_after={0}), "127.0.0.1", 0) as server:
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        ws = MattermostWebSocket(url, lambda: "t", nothing)
+        ws.reconnect_delay = 0.01
+        with caplog.at_level(logging.WARNING, logger="coop.connectors.mattermost.websocket"):
+            await ws.start()  # no ack: accepted after the timeout
+            await ws._close()  # the server end sees a hangup; the listen loop reconnects, again with no ack
+            for _ in range(100):
+                if len(record) >= 2:
+                    break
+                await asyncio.sleep(0.02)
+            await ws.stop()
+    assert len(record) >= 2
+    assert sum("no answer to the authentication challenge" in r.getMessage() for r in caplog.records) == 1
 
 
 async def test_a_reconnect_refreshes_the_session_before_its_challenge_and_says_a_repeated_failure_once(caplog):
@@ -846,7 +912,7 @@ async def test_a_reconnect_refreshes_the_session_before_its_challenge_and_says_a
         failures += 1
         raise PasswordRefused("POST /users/login: 401")
 
-    async with websockets.serve(_ack_server(record, close_after={3}), "127.0.0.1", 0) as server:
+    async with websockets.serve(_ack_server(record, close_after={0}), "127.0.0.1", 0) as server:  # a new end: numbered from 0
         url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
         ws = MattermostWebSocket(url, lambda: "t3", nothing, refresh=refusing, max_backoff=0.02)
         ws.reconnect_delay = 0.01

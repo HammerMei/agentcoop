@@ -34,9 +34,19 @@ Refresh = Callable[[], Awaitable[None]]
 ACK_TIMEOUT = 5.0  # seconds to wait for the challenge's ack before assuming an older server that sends none
 
 
+def _frame(raw: str | bytes) -> dict | None:
+    """The frame as a dict, or None for what is not one."""
+    try:
+        frame = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return frame if isinstance(frame, dict) else None
+
+
 class AuthenticationRefused(ConnectionError):
-    """The challenge was answered with a failure, or the server dropped the connection
-    after it: the token is dead."""
+    """The challenge was answered with a failure, or the connection was dropped before
+    the ack — a dead token on 11.7.0, or the transport; the reconnect's refresh tells
+    them apart by renewing or re-proving the session before the next challenge."""
 
 
 class MattermostWebSocket:
@@ -59,6 +69,7 @@ class MattermostWebSocket:
         self._refresh = refresh
         self._max_backoff = max_backoff
         self.reconnect_delay = 1.0  # the first wait; doubled up to ``max_backoff``
+        self._no_ack_said = False
         self._ws: Any = None
         self._seq = 1
         self._running = False
@@ -110,17 +121,16 @@ class MattermostWebSocket:
             try:
                 raw = await asyncio.wait_for(self._ws.recv(), timeout=max(deadline - asyncio.get_running_loop().time(), 0))
             except asyncio.TimeoutError:
-                logger.warning("%s: no answer to the authentication challenge in %.0fs; assuming it was accepted",
-                               self.ws_url, ACK_TIMEOUT)
+                if not self._no_ack_said:  # once: a server that sends none sends none at every connect
+                    logger.warning("%s: no answer to the authentication challenge in %.0fs; assuming it was accepted",
+                                   self.ws_url, ACK_TIMEOUT)
+                    self._no_ack_said = True
                 return
             except websockets.exceptions.ConnectionClosed as exc:
-                raise AuthenticationRefused("the server dropped the connection after the authentication challenge: "
-                                            "the token is dead") from exc
-            try:
-                frame = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(frame, dict):
+                raise AuthenticationRefused("the connection was dropped after the authentication challenge "
+                                            "(a dead token on 11.7.0, or the transport)") from exc
+            frame = _frame(raw)
+            if frame is None:
                 continue
             if frame.get("seq_reply") == seq:
                 if frame.get("status") == "OK":
