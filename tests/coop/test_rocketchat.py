@@ -1380,3 +1380,60 @@ async def test_a_frame_of_the_new_connection_waits_for_the_resync_while_pings_ar
         await asyncio.sleep(0.05)
         assert handled == ["stream-room-messages"] * 2  # after the walk
         await ws.stop()
+
+
+async def test_a_room_read_empty_at_open_has_its_whole_outage_read_by_a_resync(connected):
+    connector, rc, seen, _ = connected
+    assert await connector.history("r02") == []  # the daemon's backfill of a room with nothing in it yet
+    connector.watch("r02", ROSTER)
+    missed = [rc.message("r02", rc.ids["glin"], f"missed {i}") for i in range(130)]  # more than two pages
+    await rc.sockets[0].on_reconnect()
+    assert [e.post.text for e in seen] == [m["msg"] for m in missed]
+
+
+async def test_frames_of_a_dropped_connection_are_not_handled_after_the_reconnect():
+    """A frame still queued, or held while the handler waits, when its connection drops
+    would be applied after the relist and undo what it found; the resync and the
+    relist cover what the frame carried."""
+    record: list = []
+    handled: list = []
+    release = asyncio.Event()
+    resyncs: list = []
+
+    async def on_frame(frame):
+        handled.append(frame["fields"]["args"][0]["_id"])
+        if frame["fields"]["args"][0]["_id"] == "first":
+            await release.wait()  # a slow handler: the next frame waits in the queue
+
+    def resync():
+        resyncs.append(1)
+
+        async def walk():
+            pass
+        return walk()
+
+    async def refresh():
+        pass
+
+    def message(mid):
+        return {"msg": "changed", "collection": "stream-room-messages", "id": "id",
+                "fields": {"eventName": "__my_messages__", "args": [{"_id": mid}, {}]}}
+
+    server_side = _DDPServer(record, after_ready=[message("first"), message("second")])
+    async with websockets.serve(server_side, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        ws = RocketChatDDP(f"http://127.0.0.1:{port}", "u1", "laomei_bot", lambda: "tok", on_frame, resync, refresh=refresh)
+        ws.reconnect_delay = 0.01
+        await ws.start()
+        await asyncio.sleep(0.05)
+        assert handled == ["first"]  # in the handler; "second" queued behind it
+        server_side.after_ready = [message("third")]
+        await ws._ws.close()  # the connection drops with "second" still queued
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if resyncs:
+                break
+        release.set()
+        await asyncio.sleep(0.05)
+        assert handled == ["first", "third"]  # "second" belonged to the dropped connection: not handled
+        await ws.stop()

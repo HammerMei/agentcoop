@@ -259,6 +259,7 @@ class RocketChatConnector:
                 rows = [m for m in await bot.rest.history(room_id, kind, latest=latest, count=count)
                         if isinstance(m, dict) and m.get("_id")]
                 if not rows:
+                    self._first_read(room_id, before is None and after is None, (0, ""))  # empty: every post is above
                     return []
                 oldest = min(to_ms(m.get("ts")) for m in rows)
                 page = [m for m in rows if m["_id"] not in seen]  # rows at the boundary millisecond came back
@@ -275,9 +276,7 @@ class RocketChatConnector:
                     posts = [p for p in posts if p.position[0] != oldest]  # a full page's oldest group: next page's
                 if posts:
                     posts.sort(key=lambda p: p.position)  # the server's order of ties is its own
-                    if before is None and after is None:
-                        # the newest page: the mark a resync starts after, until a live post moves it
-                        self._last.setdefault(room_id, posts[-1].position)
+                    self._first_read(room_id, before is None and after is None, posts[-1].position)
                     return posts
                 # a page of nothing but system rows and boundary rows: the next page, not the
                 # end of history — unless it reached the floor. A page whose every row is at
@@ -287,6 +286,13 @@ class RocketChatConnector:
                 latest = oldest - 1 if oldest == latest else oldest
         except (httpx.HTTPError, LookupError) as exc:
             raise PlatformError(f"{self.name}: history of {room_id}: {exc}") from exc
+
+    def _first_read(self, room_id: str, newest: bool, position: Position) -> None:
+        """The newest page's last position is the mark a resync starts after, until a
+        live post moves it; a room read empty at the newest page gets a mark below every
+        post, so a resync reads whatever arrived since, however many pages."""
+        if newest:
+            self._last.setdefault(room_id, position)
 
     async def post(self, username: str, room_id: str, text: str, thread: str | None,
                    files: tuple[Upload, ...] = ()) -> Post:

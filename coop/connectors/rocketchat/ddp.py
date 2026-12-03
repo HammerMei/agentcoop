@@ -9,6 +9,15 @@ REST call under the rate limiter can wait a minute), since the server closes a
 socket that misses a pong — probed on 8.5.1: a ping 30 s after the connect, the
 close 15 s after it goes unanswered.
 
+The reconnect seam, in one place: a frame belongs to the connection that carried
+it. When a connection drops, its frames still queued or held are not handled — the
+resync that follows the reconnect re-reads their posts (the floors, ``_last``, move
+only as frames are handled) and the relist re-derives their memberships — and a
+frame of the new connection is handled only once that resync has emitted the
+outage, so the outage reaches the room before the live posts that followed it.
+One resync at a time: the next reconnect cancels the one still walking (it emits
+nothing before its floor) and starts another from the same floors.
+
 Rocket.Chat 8.5.1 facts this rests on (probed 2026-12-03): ``connect`` is answered
 by ``connected``, then the server pings every 30 s and expects ``pong``; ``login``
 with ``{"resume": <token>}`` takes a session's token or a personal access token and
@@ -71,7 +80,7 @@ class RocketChatDDP:
         self._seq = 0
         self._running = False
         self._task: asyncio.Task | None = None
-        self._frames: asyncio.Queue[dict] = asyncio.Queue()  # what the reader took, for the handler's task
+        self._frames: asyncio.Queue[tuple[Any, dict]] = asyncio.Queue()  # (its connection, frame), for the handler's task
         self._handler: asyncio.Task | None = None
         self._resync: asyncio.Task | None = None  # the last reconnect's, cancelled by the next or by ``stop``
 
@@ -153,7 +162,7 @@ class RocketChatDDP:
             elif frame.get("msg") == "nosub":
                 raise LoginRefused(f"subscription ended by the server during the handshake: {frame.get('error') or frame.get('id')}")
             elif frame.get("msg") == "changed" and frame.get("collection") != "stream-room-messages":
-                self._frames.put_nowait(frame)
+                self._frames.put_nowait((self._ws, frame))
 
     async def _close(self) -> None:
         if self._ws is not None:
@@ -177,11 +186,15 @@ class RocketChatDDP:
         reconnect's resync emits the outage first: a frame of the new connection waits
         for the walk (the reader answers pings meanwhile), since a live post handled
         before the outage would start a turn whose cursor the outage then falls under,
-        and would move the mark a walk cancelled by the next reconnect is retaken from."""
+        and would move the mark a walk cancelled by the next reconnect is retaken from.
+        A frame of a connection that dropped meanwhile is not handled: the resync and
+        the relist cover it, and handled late it would undo what the relist found."""
         while True:
-            frame = await self._frames.get()
+            ws, frame = await self._frames.get()
             while self._resync is not None and not self._resync.done():  # again after a cancel-and-replace
                 await asyncio.wait({self._resync})
+            if ws is not self._ws:
+                continue
             try:
                 await self._on_frame(frame)
             except Exception:  # noqa: BLE001 - one bad frame must not end the connection
@@ -212,7 +225,7 @@ class RocketChatDDP:
         if kind == "ping":
             await self._send({"msg": "pong"})
         elif kind == "changed":
-            self._frames.put_nowait(frame)
+            self._frames.put_nowait((self._ws, frame))
         elif kind == "nosub":
             # the server ended a subscription: the connection would receive nothing for
             # it, so it is remade
