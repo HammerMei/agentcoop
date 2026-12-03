@@ -112,23 +112,28 @@ class RocketChatConnector:
             bot.ws = self._websocket(self.server.url, bot.user_id, username, lambda: rest.token,
                                      self._frame_handler(bot), self._resync_handler(bot), tls=context,
                                      refresh=rest.check_session)
+            await self._list(bot)  # before the stream: a frame's room is known to it
             await bot.ws.start()
-            # listed once the stream is open: a room joined during the handshake is in the
-            # list, where the daemon takes it from (its frame reached nobody: the bot is
-            # not hosted until ``add_bot`` returns)
-            rooms = []
-            for room in await rest.rooms():
-                if room.get("t") not in KINDS or not room.get("_id"):
-                    continue  # a livechat room, or a kind this gateway does not serve
-                bot.rooms.add(room["_id"])
-                self._kinds[room["_id"]] = room["t"]
-                rooms.append(_room_info(room, username))
+            # and again once the stream is open: a room joined during the handshake is in
+            # the list, where the daemon takes it from (its frame reached nobody: the bot
+            # is not hosted until ``add_bot`` returns)
+            rooms = await self._list(bot)
         except Exception:
             if bot.ws is not None:
                 await bot.ws.stop()
             await rest.close()
             raise
         self._bots[username] = bot
+        return rooms
+
+    async def _list(self, bot: _Bot) -> list[RoomInfo]:
+        rooms = []
+        for room in await bot.rest.rooms():
+            if room.get("t") not in KINDS or not room.get("_id"):
+                continue  # a livechat room, or a kind this gateway does not serve
+            bot.rooms.add(room["_id"])
+            self._kinds[room["_id"]] = room["t"]
+            rooms.append(_room_info(room, bot.username))
         return rooms
 
     async def remove_bot(self, username: str) -> None:
@@ -193,10 +198,15 @@ class RocketChatConnector:
         return kind
 
     async def members(self, room_id: str) -> list[MemberInfo]:
+        """The platform's bot hint (``type``) is asked for the members the configuration
+        has no word on, one ``users.info`` each, cached across rooms."""
         bot = self._any_bot(room_id)
+        roster = self._rosters.get(room_id)
         try:
             rows = await bot.rest.members(room_id, await self._kind(bot, room_id))
-            users = {u["_id"]: u for u in await bot.rest.users([r["_id"] for r in rows])}
+            undecided = [r["_id"] for r in rows if roster is None or not (r.get("username") in roster.bots
+                                                                             or roster.is_person(r.get("username", "")))]
+            users = {u["_id"]: u for u in await bot.rest.users(undecided)}
         except (httpx.HTTPError, LookupError) as exc:
             raise PlatformError(f"{self.name}: members of {room_id}: {exc}") from exc
         found = []
@@ -340,6 +350,8 @@ class RocketChatConnector:
             raise PlatformError(f"{self.name}: file {file_id}: {exc}") from exc
 
     async def typing(self, username: str, room_id: str, thread: str | None) -> None:
+        """The thread goes with it as the method's ``extras`` (the server takes it; where
+        the client shows it is not probed)."""
         bot = self._bots.get(username)
         if bot is None or bot.ws is None:
             return

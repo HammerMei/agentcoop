@@ -45,7 +45,6 @@ RATE_WAIT_TOTAL = 300.0  # seconds one call waits on the limiter in all before i
 
 HISTORY = {"c": "channels.history", "p": "groups.history", "d": "im.history"}
 MEMBERS = {"c": "channels.members", "p": "groups.members", "d": "im.members"}
-USER_FIELDS = '{"username": 1, "name": 1, "nickname": 1, "type": 1, "roles": 1}'
 
 # the test seam for the limiter's waits: a unit test cannot sleep a minute
 _sleep = asyncio.sleep
@@ -189,19 +188,21 @@ class RocketChatREST:
     # ── users ───────────────────────────────────────────────────────────────
 
     async def users(self, user_ids: list[str]) -> list[dict]:
-        """The user documents, with ``type`` and ``roles`` (the bot hint), cached: one
-        ``users.list`` for the ids not seen yet. An id the server does not return (a
-        deleted account whose messages were kept) is remembered as a miss, asked once."""
-        missing = sorted({u for u in user_ids if u and u not in self._users})
-        if missing:
-            query = '{"_id": {"$in": [' + ", ".join(f'"{u}"' for u in missing) + "]}}"
-            found = await self._json("GET", "/users.list", params={"query": query, "fields": USER_FIELDS,
-                                                                     "count": len(missing)})
-            for uid in missing:
-                self._users[uid] = {}
-            for user in found.get("users") or []:
-                if isinstance(user, dict) and user.get("_id"):
-                    self._users[user["_id"]] = user
+        """The user documents, with ``type`` (the bot hint: ``rocket.cat`` is ``type:
+        bot``), cached, one ``users.info`` per id not seen yet. ``users.list`` is not
+        used: for an account without the admin's permissions 8.5.1 ignores its
+        ``query`` and ``fields`` and answers the whole directory (probed). An id the
+        server does not know (``400 User not found``: a deleted account whose messages
+        were kept) is remembered as a miss, asked once."""
+        for uid in sorted({u for u in user_ids if u and u not in self._users}):
+            try:
+                found = await self._json("GET", "/users.info", params={"userId": uid})
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in (400, 404):
+                    raise
+                found = {}
+            user = found.get("user")
+            self._users[uid] = user if isinstance(user, dict) and user.get("_id") else {}
         return [self._users[u] for u in user_ids if self._users.get(u)]
 
     async def user(self, user_id: str) -> dict:

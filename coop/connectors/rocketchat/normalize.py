@@ -46,7 +46,9 @@ def to_iso(ms: int) -> str:
 
 def is_bot(user: dict) -> bool:
     """The platform's hint: ``rocket.cat`` is ``type: bot``; an account made with the
-    ``bot`` role is ``type: user`` with ``bot`` among its roles (probed on 8.5.1)."""
+    ``bot`` role is ``type: user`` with ``bot`` among its roles — which the server
+    shows only to an admin or the account itself (probed on 8.5.1), so such a bot is
+    known here through the roster, as every hosted bot is."""
     return user.get("type") == "bot" or "bot" in (user.get("roles") or [])
 
 

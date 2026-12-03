@@ -4,7 +4,9 @@ frames to. The server's shapes are the ones the docker probe recorded on 8.5.1:
 newest-first history pages that ``latest`` bounds inclusively and ``oldest`` does
 not page, ISO ``ts`` over REST and ``{"$date": ms}`` on the stream, a 400 from the
 wrong kind's history endpoint, the parent message sent again on a thread reply, a
-per-endpoint limiter of ten calls a minute, ``type: bot`` only on real bot accounts.
+per-endpoint limiter of ten calls a minute, ``type: bot`` only on real bot accounts
+and ``roles`` shown to nobody but an admin, ``users.list`` answering the whole
+directory whatever its ``query``.
 
 The fake is local to this suite (CLAUDE.md's exception): it is this platform's
 wire shapes, which no other suite shares, as ``test_mattermost`` keeps its own.
@@ -224,6 +226,11 @@ class FakeRocketChat:
                               "x-ratelimit-reset": str(reset)}
         return None
 
+    @staticmethod
+    def _public(user: dict) -> dict:
+        """What another account sees of a user: no ``roles`` (8.5.1)."""
+        return {k: v for k, v in user.items() if k != "roles"}
+
     def _ok(self, payload: dict) -> httpx.Response:
         headers = getattr(self, "_rate_headers", None) if self.limit is not None and self.limit_headers else None
         return httpx.Response(200, json={**payload, "success": True}, headers=headers or {})
@@ -290,10 +297,14 @@ class FakeRocketChat:
             rows = [{"_id": u, "username": self.users[u]["username"], "name": self.users[u]["name"], "status": "offline"}
                     for u in self.members[rid]]
             return self._ok({"members": rows[offset:offset + count], "count": count, "offset": offset, "total": len(rows)})
-        if endpoint == "users.list":
-            wanted = json.loads(query["query"][0])["_id"]["$in"]
-            return self._ok({"users": [self.users[u] for u in wanted if u in self.users], "count": len(wanted), "offset": 0,
-                             "total": len(wanted)})
+        if endpoint == "users.list":  # ``query`` and ``fields`` ignored for a non-admin: the whole directory, no roles
+            return self._ok({"users": [self._public(u) for u in self.users.values()][:int(query.get("count", ["50"])[0])],
+                             "count": len(self.users), "offset": 0, "total": len(self.users)})
+        if endpoint == "users.info":
+            uid = query.get("userId", [""])[0]
+            if uid not in self.users:
+                return httpx.Response(400, json={"success": False, "error": "User not found."})
+            return self._ok({"user": self.users[uid] if uid == me else self._public(self.users[uid])})
         if endpoint in ("channels.history", "groups.history", "im.history"):
             return self._history(endpoint, query)
         if endpoint == "chat.postMessage":
@@ -489,15 +500,20 @@ def rooms_info(rid, name, kind, archived):
     return RoomInfo(rid, name, kind, archived=archived)
 
 
-async def test_members_use_the_kinds_endpoint_and_one_user_lookup_for_the_bot_hint(connected):
+async def test_members_use_the_kinds_endpoint_and_ask_the_platform_about_the_undecided_only(connected):
     connector, rc, seen, _ = connected
     rc.calls.clear()
     members = {m.username: m for m in await connector.members("r01")}
-    assert rc.calls == ["channels.members"]  # the users were looked up at the fixture's call and are cached
-    assert members["rocket.cat"].is_bot and members["laomei_bot"].is_bot and not members["muse"].is_bot
+    assert rc.calls == ["channels.members"]  # the undecided were looked up at the fixture's call and are cached
+    assert members["rocket.cat"].is_bot and not members["muse"].is_bot and not members["glin"].is_bot
+    assert not members["laomei_bot"].is_bot  # made with the bot role, which the server shows nobody: the roster's bot
     assert members["glin"].display_name == "Glin"
+    connector._bots["laomei_bot"].rest._users.clear()
+    rc.calls.clear()
+    await connector.members("r01")
+    assert rc.calls == ["channels.members", "users.info"]  # rocket.cat: the one member the configuration has no word on
     assert [m.username for m in await connector.members("r03")] == ["glin", "laomei_bot"]
-    assert rc.calls[-1] == "im.members"
+    assert "im.members" in rc.calls  # the DM's endpoint; its members, unwatched, are all looked up
     rc.members["r01"] = [rc.user(f"person{i}") for i in range(250)]
     assert len(await connector.members("r01")) == 250  # paged by offset
 
@@ -540,7 +556,7 @@ async def test_kinds_come_from_the_roster_first_and_the_platform_last(connected)
     for who in ("muse", "cat", "laomei", "glin"):
         await rc.deliver(rc.message("r01", rc.ids[who], "hi"))
     assert {e.post.author: e.post.kind for e in seen} == {"muse": "bot", "rocket.cat": "bot", "laomei_bot": "bot", "glin": "human"}
-    assert rc.calls.count("users.list") == 1  # rocket.cat only: the configuration decided the other three
+    assert rc.calls.count("users.info") == 1  # rocket.cat only: the configuration decided the other three
 
 
 async def test_a_message_sent_again_long_after_is_dropped_and_a_recent_or_reordered_one_goes_through(connected):
@@ -932,9 +948,9 @@ async def test_a_429_on_a_post_is_a_platform_error_not_a_refusal_when_the_wait_r
         pass
 
     monkeypatch.setattr(rest_module, "_sleep", sleep)
-    rc.limit = 1
     connector, _ = _connector(rc)
     await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    rc.limit = 1
     await connector.post("laomei_bot", "r01", "one", None)
     with pytest.raises(PlatformError, match="429"):
         await connector.post("laomei_bot", "r01", "two", None)
@@ -956,7 +972,7 @@ def test_normalize_is_pure_and_a_system_message_is_none():
     assert normalize(msg, {"type": "bot"}, roster, set()).kind == "human"  # the configuration's word first
     stranger = {**msg, "u": {"_id": "u2", "username": "stranger"}}
     assert normalize(stranger, {"type": "bot"}, roster, set()).kind == "bot"
-    assert normalize(stranger, {"type": "user", "roles": ["bot"]}, roster, set()).kind == "bot"
+    assert normalize(stranger, {"type": "user", "roles": ["bot"]}, roster, set()).kind == "bot"  # an admin's view
     assert normalize(stranger, {"type": "user", "roles": ["user"]}, roster, set()).kind == "human"
 
 
@@ -1243,7 +1259,7 @@ async def test_a_user_the_server_does_not_return_is_asked_for_once(connected):
         msg = rc.message("r01", rc.ids["glin"], f"from a deleted account {i}")
         msg["u"] = {"_id": ghost, "username": "ghost"}
         await rc.deliver(msg)
-    assert [e.post.author for e in seen] == ["ghost"] * 3 and rc.calls.count("users.list") == 1
+    assert [e.post.author for e in seen] == ["ghost"] * 3 and rc.calls.count("users.info") == 1
 
 
 async def test_a_direct_room_with_the_bot_alone_is_named_for_the_bot_both_ways(rc):
