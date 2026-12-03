@@ -264,6 +264,8 @@ def _files_typed(body: dict) -> str | None:
             return f"file {entry['name']}: a size in bytes"
         if entry.get("content_type") is not None and not isinstance(entry["content_type"], str):
             return f"file {entry['name']}: content_type must be a string"
+        if any(c in (entry.get("content_type") or "") for c in "\r\n"):  # a header line on either platform's upload
+            return f"file {entry['name']}: content_type must not contain a line break"
     return None
 
 

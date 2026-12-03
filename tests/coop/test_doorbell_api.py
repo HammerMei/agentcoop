@@ -346,6 +346,26 @@ async def test_a_file_over_the_limits_is_413_and_nothing_is_posted(api, sb):
     assert r.status_code == 400 and "multipart" in r.json()["error"]
 
 
+async def test_a_files_document_is_checked_before_a_byte_is_read(api, sb):
+    """The ``files`` entries of a send: a name, a size, a content type that is a string
+    with no line break — on either platform the type becomes a header line of the
+    upload (Mattermost's request, Rocket.Chat's multipart part), where a line break
+    would end it early."""
+    await sb.human("@a hello", "t1")
+    wake = await wake_for(api, "a")
+    reply = {"thread": "t1", "to": ["H"], "text": "x", "wake_id": wake["wake_id"]}
+    for files, problem in (([{"name": "", "size": 1}], "each file needs a name"),
+                           ([{"name": "a", "size": -1}], "file a: a size in bytes"),
+                           ([{"name": "a", "size": 1, "content_type": 7}], "file a: content_type must be a string"),
+                           ([{"name": "a", "size": 1, "content_type": "text/plain\r\nX-Injected: 1"}],
+                            "file a: content_type must not contain a line break"),
+                           ("notalist", "files must be a list")):
+        r = await api.post("/v1/agents/me/posts", headers=as_("a"), data={"reply": json.dumps({**reply, "files": files})},
+                           files=[("file", ("a", b"x", "text/plain"))])
+        assert r.status_code == 400 and problem in r.json()["error"], (files, r.json())
+    assert sb.room.files == {} and sb.gw.status()["threads"]["t1"]["recent_posts"] == 0
+
+
 async def test_a_multipart_send_with_no_boundary_is_400_not_500(api, sb):
     r = await api.post("/v1/agents/me/posts", headers={**as_("a"), "Content-Type": "multipart/form-data"}, content=b"x")
     assert r.status_code == 400 and "JSON reply" in r.json()["error"]
