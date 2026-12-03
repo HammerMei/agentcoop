@@ -127,14 +127,29 @@ class RocketChatConnector:
         return rooms
 
     async def _list(self, bot: _Bot) -> list[RoomInfo]:
+        """The account's rooms as the server lists them now; ``bot.rooms`` becomes that set."""
         rooms = []
-        for room in await bot.rest.rooms():
-            if room.get("t") not in KINDS or not room.get("_id"):
-                continue  # a livechat room, or a kind this gateway does not serve
-            bot.rooms.add(room["_id"])
+        listed = [r for r in await bot.rest.rooms() if r.get("t") in KINDS and r.get("_id")]  # not a livechat room
+        for room in listed:
             self._kinds[room["_id"]] = room["t"]
             rooms.append(_room_info(room, bot.username))
+        bot.rooms = {r["_id"] for r in listed}
         return rooms
+
+    async def _relist(self, bot: _Bot) -> None:
+        """After a reconnect, before the outage is read: the memberships the stream did
+        not replay — a join or a leave during the outage — as events, from the list."""
+        before = set(bot.rooms)
+        try:
+            await self._list(bot)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("%s: %r: rooms not listed after the reconnect (%s); a join or a leave during the outage "
+                           "is not known until the next one", self.name, bot.username, exc)
+            return
+        for room_id in sorted(before - bot.rooms):
+            await self.on_event(Membership(room_id, bot.username, False))
+        for room_id in sorted(bot.rooms - before):
+            await self.on_event(Membership(room_id, bot.username, True, created=self._kinds.get(room_id) == "d"))
 
     async def remove_bot(self, username: str) -> None:
         bot = self._bots.pop(username, None)
@@ -256,7 +271,7 @@ class RocketChatConnector:
                             or (after is not None and not post.position > after):
                         continue
                     posts.append(post)
-                if len(rows) >= count and any(p.position[0] != oldest for p in posts):
+                if _spills(rows, posts, oldest, count, room_id):
                     posts = [p for p in posts if p.position[0] != oldest]  # a full page's oldest group: next page's
                 if posts:
                     posts.sort(key=lambda p: p.position)  # the server's order of ties is its own
@@ -436,6 +451,7 @@ class RocketChatConnector:
             floors = dict(self._last)
 
             async def walk() -> None:
+                await self._relist(bot)
                 for room_id in list(bot.rooms):
                     if room_id not in self._rosters:
                         continue
@@ -490,6 +506,22 @@ def _room_info(room: dict, me: str) -> RoomInfo:
             return RoomInfo(room["_id"], room.get("fname") or ", ".join(others), "group", archived=archived)
         return RoomInfo(room["_id"], others[0] if others else me, "dm", archived=archived)  # alone: the bot's own
     return RoomInfo(room["_id"], room.get("name") or room.get("fname") or "", archived=archived)
+
+
+def _spills(rows: list[dict], posts: list[Post], oldest: int, count: int, room_id: str) -> bool:
+    """Whether a full page's posts at its oldest millisecond are to be left to the next
+    page (which starts there and holds the whole group). A full page whose every post is
+    at that millisecond cannot be: more than a page of messages in one millisecond, and
+    the next page would be the same rows — the rest of the millisecond is not read, and
+    said so."""
+    if len(rows) < count:
+        return False
+    if any(p.position[0] != oldest for p in posts):
+        return True
+    if posts:
+        logger.warning("room %s: %d messages or more in one millisecond (%d); the rest of that millisecond is not "
+                       "read", room_id, len(posts), oldest)
+    return False
 
 
 async def _chunks(r: httpx.Response, file_id: str) -> AsyncIterator[bytes]:

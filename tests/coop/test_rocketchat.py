@@ -1269,3 +1269,76 @@ async def test_a_direct_room_with_the_bot_alone_is_named_for_the_bot_both_ways(r
     assert [(r.name, r.kind) for r in rooms if r.id == alone] == [("laomei_bot", "dm")]
     assert (await connector.room(alone)).name == "laomei_bot"
     await connector.stop()
+
+
+async def test_a_resync_lists_the_rooms_again_so_a_join_or_a_leave_during_the_outage_is_an_event(connected, caplog):
+    """The stream does not replay ``subscriptions-changed`` for an outage: the list is
+    the truth at reconnect, and the outage of a room joined meanwhile is read too."""
+    connector, rc, seen, _ = connected
+    glin, laomei = rc.ids["glin"], rc.ids["laomei"]
+    joined = rc.room("joined-meanwhile", members=[glin, laomei])
+    rc.members["r02"].remove(laomei)  # kicked from the private group while the socket was down
+    connector.watch(joined, ROSTER)
+    first = rc.message(joined, glin, "@laomei_bot are you there")
+    await rc.sockets[0].on_reconnect()
+    assert seen[:2] == [Membership("r02", "laomei_bot", False), Membership(joined, "laomei_bot", True, created=False)]
+    assert [e.post.id for e in seen[2:]] == [first["_id"]]  # the new room's newest page, walked after the events
+    assert "r02" not in connector._bots["laomei_bot"].rooms and joined in connector._bots["laomei_bot"].rooms
+    dm = rc.room("", kind="d", members=[glin, laomei])
+    await rc.sockets[0].on_reconnect()
+    assert seen[-1] == Membership(dm, "laomei_bot", True, created=True)  # a direct room made around the bot
+    seen.clear()
+    rc.failure = httpx.ConnectError("down")
+    with caplog.at_level(logging.WARNING):
+        await rc.sockets[0].on_reconnect()
+    assert seen == [] and "rooms not listed after the reconnect" in caplog.text
+    assert dm in connector._bots["laomei_bot"].rooms  # the set as it was
+
+
+async def test_a_full_page_of_one_millisecond_is_said_to_be_cut(connected, caplog):
+    connector, rc, seen, _ = connected
+    burst = rc._ms + 500
+    for i in range(8):
+        rc.message("r01", rc.ids["glin"], f"burst {i}", ms=burst)
+    with caplog.at_level(logging.WARNING):
+        page = await connector.history("r01", limit=5)
+    assert len(page) == 6 and "messages or more in one millisecond" in caplog.text  # the server's cut, said
+
+
+async def test_stop_cancels_a_running_resync_and_a_reconnect_cancels_the_last_one():
+    record: list = []
+    started: list = []
+    cancelled: list = []
+    release = asyncio.Event()
+
+    async def on_frame(frame):
+        pass
+
+    def resync():
+        started.append(1)
+
+        async def walk():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.append(1)
+                raise
+        return walk()
+
+    async def refresh():
+        pass
+
+    async with websockets.serve(_DDPServer(record), "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        ws = RocketChatDDP(f"http://127.0.0.1:{port}", "u1", "laomei_bot", lambda: "tok", on_frame, resync, refresh=refresh)
+        ws.reconnect_delay = 0.01
+        await ws.start()
+        for drop in (1, 2):  # two drops: the first walk, still waiting, is cancelled by the second reconnect
+            await ws._ws.close()
+            for _ in range(200):
+                await asyncio.sleep(0.01)
+                if len(started) == drop and len(cancelled) == drop - 1:
+                    break
+        assert started == [1, 1] and cancelled == [1]
+        await ws.stop()  # the walk still waiting is cancelled with the connection
+        assert cancelled == [1, 1] and ws._resync is None

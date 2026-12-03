@@ -378,6 +378,7 @@ class RCClient:
             timeout=timeout,
             interval=interval,
             room_type=room_type,
+            threads=threads,
         )
 
     def extract_permission_id(self, msg: dict[str, Any]) -> str | None:

@@ -73,6 +73,7 @@ class RocketChatDDP:
         self._task: asyncio.Task | None = None
         self._frames: asyncio.Queue[dict] = asyncio.Queue()  # what the reader took, for the handler's task
         self._handler: asyncio.Task | None = None
+        self._resync: asyncio.Task | None = None  # the last reconnect's, cancelled by the next or by ``stop``
 
     async def start(self) -> None:
         """Connect and log in now (so a dead token fails the bot's ``add_bot``), then
@@ -84,7 +85,7 @@ class RocketChatDDP:
 
     async def stop(self) -> None:
         self._running = False
-        for name in ("_task", "_handler"):
+        for name in ("_task", "_handler", "_resync"):
             task = getattr(self, name)
             if task is not None:
                 task.cancel()
@@ -237,8 +238,12 @@ class RocketChatDDP:
             logger.info("reconnected to %s", self.ws_url)
             if self._on_reconnect is not None:
                 # called here, before the reader takes a frame of the new connection, and
-                # not awaited on this task: a long resync must not stall the frames
-                asyncio.create_task(self._on_reconnect(), name="rocketchat ddp resync")
+                # not awaited on this task: a long resync must not stall the frames. One
+                # at a time: the walk a flapping connection left running is cancelled
+                # (it emits nothing before its floor), the new one reads from its floors
+                if self._resync is not None and not self._resync.done():
+                    self._resync.cancel()
+                self._resync = asyncio.create_task(self._on_reconnect(), name="rocketchat ddp resync")
             return
 
 
