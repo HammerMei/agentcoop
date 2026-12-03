@@ -1271,9 +1271,11 @@ async def test_a_direct_room_with_the_bot_alone_is_named_for_the_bot_both_ways(r
     await connector.stop()
 
 
-async def test_a_resync_lists_the_rooms_again_so_a_join_or_a_leave_during_the_outage_is_an_event(connected, caplog):
+async def test_a_resync_lists_the_rooms_again_so_a_join_or_a_leave_during_the_outage_is_an_event(connected, caplog,
+                                                                                                 monkeypatch):
     """The stream does not replay ``subscriptions-changed`` for an outage: the list is
     the truth at reconnect, and the outage of a room joined meanwhile is read too."""
+    monkeypatch.setattr(connector_module, "RESYNC_BACKOFF", 0.001)  # the last reconnect's walks fail three times
     connector, rc, seen, _ = connected
     glin, laomei = rc.ids["glin"], rc.ids["laomei"]
     joined = rc.room("joined-meanwhile", members=[glin, laomei])
