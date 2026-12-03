@@ -15,11 +15,13 @@ The server's rate limiter (on by default: 10 calls per endpoint, per user, per
 minute, probed) answers a 429 with ``x-ratelimit-reset``, the epoch millisecond the
 endpoint's window ends. A call so answered waits for that and is made again, and a
 200 whose ``x-ratelimit-remaining`` is 0 schedules the same wait before the
-endpoint's next call, so concurrent callers queue on the clock instead of drawing
-429s in a herd. A startup that describes many rooms is slow under the limiter, not
-broken; the operator raises the endpoint's limit or turns the limiter off. An upload
-(``rooms.media``) is not made again: its chunks are spent. ``verify=False`` skips
-the certificate check (``verify_tls`` in the configuration).
+endpoint's next call: a caller that arrives after a spent window waits for it
+rather than drawing a 429; callers already waiting wake together, and those beyond
+the next window's calls draw a 429 each and wait again. A startup that describes
+many rooms is slow under the limiter, not broken; the operator raises the
+endpoint's limit or turns the limiter off. An upload (``rooms.media``) is not made
+again: its chunks are spent. ``verify=False`` skips the certificate check
+(``verify_tls`` in the configuration).
 """
 
 from __future__ import annotations
@@ -134,7 +136,7 @@ class RocketChatREST:
     async def _request(self, method: str, path: str, again: bool = True, **kw) -> httpx.Response:
         """One request, paced by the limiter: a wait the endpoint already owes is taken
         first; a 429 is waited out and the request made again while ``again``."""
-        endpoint = path.strip("/").split("/", 1)[0]
+        endpoint = str(httpx.URL(path).path).strip("/").split("/", 1)[0]  # ``rooms.media`` of ``/rooms.media/{rid}``
         loop = asyncio.get_running_loop()
         waited = 0.0
         while True:
@@ -188,16 +190,19 @@ class RocketChatREST:
 
     async def users(self, user_ids: list[str]) -> list[dict]:
         """The user documents, with ``type`` and ``roles`` (the bot hint), cached: one
-        ``users.list`` for the ids not seen yet."""
+        ``users.list`` for the ids not seen yet. An id the server does not return (a
+        deleted account whose messages were kept) is remembered as a miss, asked once."""
         missing = sorted({u for u in user_ids if u and u not in self._users})
         if missing:
             query = '{"_id": {"$in": [' + ", ".join(f'"{u}"' for u in missing) + "]}}"
             found = await self._json("GET", "/users.list", params={"query": query, "fields": USER_FIELDS,
                                                                      "count": len(missing)})
+            for uid in missing:
+                self._users[uid] = {}
             for user in found.get("users") or []:
                 if isinstance(user, dict) and user.get("_id"):
                     self._users[user["_id"]] = user
-        return [self._users[u] for u in user_ids if u in self._users]
+        return [self._users[u] for u in user_ids if self._users.get(u)]
 
     async def user(self, user_id: str) -> dict:
         found = await self.users([user_id])
@@ -314,6 +319,7 @@ def _multipart(name: str, content_type: str, size: int, chunks: AsyncIterator[by
     known length: the header, the chunks as they come, the closing boundary."""
     boundary = secrets.token_hex(16)
     filename = name.replace("\\", "\\\\").replace('"', "%22").replace("\r", "").replace("\n", "")
+    content_type = content_type.replace("\r", "").replace("\n", "")  # a line break here would end the part's headers
     head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
             f"Content-Type: {content_type}\r\n\r\n").encode()
     tail = f"\r\n--{boundary}--\r\n".encode()

@@ -26,6 +26,8 @@ import yaml
 
 from coop.config import parse
 from coop.connectors.base import Credential, Membership, PasswordRefused, Posted
+from coop.connectors.rocketchat import connector as connector_module
+from coop.connectors.rocketchat import ddp as ddp_module
 from coop.connectors.rocketchat import rest as rest_module
 from coop.connectors.rocketchat.connector import RocketChatConnector
 from coop.connectors.rocketchat.ddp import LoginRefused, RocketChatDDP
@@ -75,10 +77,12 @@ class FakeRocketChat:
         self.files: dict[str, bytes] = {}
         self.uploads: list[dict] = []  # what ``rooms.media`` received
         self.refuse_posts = False
+        self.refuse_after: int | None = None  # confirms after this many answer 503
         self.refuse_files = False
         self.failure: Exception | None = None
         self.html = False
         self.limit: int | None = None  # the limiter: calls per endpoint per user per window
+        self.limit_headers = True  # the ``x-ratelimit-*`` headers on a 200; off, only the 429 says anything
         self._hits: dict[tuple[str, str], list[float]] = {}
         self._ms = 1_700_000_000_000
         self._n = 0
@@ -113,6 +117,8 @@ class FakeRocketChat:
         if ms is None:
             self._ms += 7
             ms = self._ms
+        else:
+            self._ms = max(self._ms, ms)
         user = self.users[user_id]
         msg = {"_id": f"m{self._n:03d}", "rid": room_id, "msg": text, "ts": to_iso(ms),
                "u": {"_id": user_id, "username": user["username"], "name": user["name"]}, "_updatedAt": to_iso(ms + 20),
@@ -219,7 +225,7 @@ class FakeRocketChat:
         return None
 
     def _ok(self, payload: dict) -> httpx.Response:
-        headers = getattr(self, "_rate_headers", None) if self.limit is not None else None
+        headers = getattr(self, "_rate_headers", None) if self.limit is not None and self.limit_headers else None
         return httpx.Response(200, json={**payload, "success": True}, headers=headers or {})
 
     def _login(self, request: httpx.Request) -> httpx.Response:
@@ -296,6 +302,8 @@ class FakeRocketChat:
             return self._upload(request, path.rsplit("/", 1)[-1])
         if endpoint == "rooms.mediaConfirm":
             rid, fid = path.split("/")[-2:]
+            if self.refuse_after is not None and self.calls.count("rooms.mediaConfirm") > self.refuse_after:
+                return httpx.Response(503, json={"success": False, "error": "later"})
             if fid not in self.files:
                 return httpx.Response(400, json={"success": False, "error": "file not found"})
             return self._post(me, rid, body.get("msg", ""), body.get("tmid"), files=[{"_id": fid, "name": self._names[fid],
@@ -357,8 +365,9 @@ class FakeDDP:
     def __init__(self, server: FakeRocketChat):
         self._server = server
         self.user_id = ""
-        self.typed: list[str] = []
+        self.typed: list[tuple[str, str | None]] = []
         self.stopped = False
+        self.on_start: list[dict] = []  # frames the handshake hands over before ``start`` returns
 
     def __call__(self, url, user_id, username, token, on_frame, on_reconnect=None, tls=None, refresh=None):
         self.url, self.user_id, self.username = url, user_id, username
@@ -368,13 +377,14 @@ class FakeDDP:
         return self
 
     async def start(self) -> None:
-        pass
+        for frame in self.on_start:
+            await self.on_frame(frame)
 
     async def stop(self) -> None:
         self.stopped = True
 
-    async def typing(self, room_id: str) -> None:
-        self.typed.append(room_id)
+    async def typing(self, room_id: str, thread: str | None = None) -> None:
+        self.typed.append((room_id, thread))
 
     async def feed(self, frame: dict) -> None:
         await self.on_frame(frame)
@@ -525,26 +535,35 @@ async def test_the_streams_copy_and_the_historys_copy_normalise_to_the_same_post
 
 async def test_kinds_come_from_the_roster_first_and_the_platform_last(connected):
     connector, rc, seen, _ = connected
+    connector._bots["laomei_bot"].rest._users.clear()  # the fixture's ``members`` cached everyone: forget them
+    rc.calls.clear()
     for who in ("muse", "cat", "laomei", "glin"):
         await rc.deliver(rc.message("r01", rc.ids[who], "hi"))
     assert {e.post.author: e.post.kind for e in seen} == {"muse": "bot", "rocket.cat": "bot", "laomei_bot": "bot", "glin": "human"}
-    # the platform was asked about nobody the configuration had decided
-    assert rc.calls.count("users.list") == 1  # the fixture's ``members``; rocket.cat was cached by it
+    assert rc.calls.count("users.list") == 1  # rocket.cat only: the configuration decided the other three
 
 
-async def test_a_message_sent_again_is_dropped_and_an_edit_of_the_newest_reaches_the_log(connected):
+async def test_a_message_sent_again_long_after_is_dropped_and_a_recent_or_reordered_one_goes_through(connected):
     """8.5.1 streams the parent again on every thread reply, and the edited or reacted-to
-    message again with its original ``ts``: a copy older than the newest the stream
-    delivered goes no further (the log holds it); one as new as the newest does, for
-    the log to drop by id."""
+    message again with its original ``ts``. A copy older than the newest the stream
+    delivered by more than a minute goes no further: the log holds the recent ones by
+    id, and an old one would reach the core as new. Within the minute every frame goes
+    through: two concurrent posts can be committed and streamed out of ``ts`` order,
+    and the newer-stamped one must not hide the other."""
     connector, rc, seen, _ = connected
-    parent = rc.message("r01", rc.ids["glin"], "@laomei_bot look")
-    await rc.deliver(parent)
-    await rc.deliver(rc.message("r01", rc.ids["glin"], "later"))
-    reply = await rc.reply("r01", rc.ids["glin"], "in thread", parent["_id"])
-    assert [e.post.id for e in seen] == [parent["_id"], "m002", reply["_id"]]  # the parent once
-    await rc.deliver({**reply, "msg": "in thread, edited", "editedAt": reply["ts"]})
-    assert [e.post.text for e in seen][-1] == "in thread, edited"  # as new as the newest: handed over
+    old = rc.message("r01", rc.ids["glin"], "@laomei_bot look")
+    await rc.deliver(old)
+    later = rc.message("r01", rc.ids["glin"], "later", ms=to_ms(old["ts"]) + 120_000)
+    await rc.deliver(later)
+    reply = await rc.reply("r01", rc.ids["glin"], "in thread", old["_id"])  # the parent again, two minutes old
+    assert [e.post.id for e in seen] == [old["_id"], later["_id"], reply["_id"]]
+    recent = await rc.reply("r01", rc.ids["glin"], "again", later["_id"])  # the parent again, recent: the log's to drop
+    assert [e.post.id for e in seen][-2:] == [later["_id"], recent["_id"]]
+    await rc.deliver({**recent, "msg": "again, edited", "editedAt": recent["ts"]})
+    assert [e.post.text for e in seen][-1] == "again, edited"
+    reordered = rc.message("r01", rc.ids["glin"], "@laomei_bot please", ms=to_ms(recent["ts"]) - 1)
+    await rc.deliver(reordered)  # stamped before the newest, streamed after it: new
+    assert seen[-1].post.id == reordered["_id"]
 
 
 async def test_a_message_in_a_room_the_bot_can_read_but_is_not_in_is_ignored(connected, caplog):
@@ -642,28 +661,38 @@ async def test_a_resync_of_a_room_never_read_takes_the_newest_page_only(connecte
     assert [e.post.text for e in seen] == [f"n{i}" for i in range(10, 70)]
 
 
-async def test_a_resync_that_fails_before_the_floor_emits_nothing_and_keeps_the_floor(connected):
+async def test_a_resync_page_that_fails_is_tried_again_and_a_persistent_failure_emits_nothing_and_says_so(
+        connected, monkeypatch, caplog):
+    monkeypatch.setattr(connector_module, "RESYNC_BACKOFF", 0.001)
     connector, rc, seen, _ = connected
     await rc.deliver(rc.message("r01", rc.ids["glin"], "before"))
     floor = connector._last["r01"]
     for i in range(100):
         rc.message("r01", rc.ids["glin"], f"missed {i}")
-    calls = 0
+    failing = {"calls": 0, "every": False}
     original = rc.handle
 
     async def flaky(request):
-        nonlocal calls
         if "history" in request.url.path:
-            calls += 1
-            if calls == 2:
+            failing["calls"] += 1
+            if failing["every"] or failing["calls"] == 2:
                 raise httpx.ConnectError("gone")
         return await original(request)
 
     connector._bots["laomei_bot"].rest._client._transport = httpx.MockTransport(flaky)
+    await rc.sockets[0].on_reconnect()  # page two fails once: the second attempt reads the whole outage
+    assert len(seen) == 101 and [e.post.text for e in seen][1] == "missed 0"
+    seen.clear()
+    for i in range(5):
+        rc.message("r01", rc.ids["glin"], f"later {i}")
+    failing["every"] = True
+    with caplog.at_level(logging.ERROR):
+        await rc.sockets[0].on_reconnect()
+    assert seen == [] and connector._last["r01"] > floor
+    assert "resync of r01 failed 3 times; its posts after" in caplog.text
+    failing["every"] = False
     await rc.sockets[0].on_reconnect()
-    assert [e.post.text for e in seen] == ["before"] and connector._last["r01"] == floor
-    await rc.sockets[0].on_reconnect()
-    assert len(seen) == 101
+    assert [e.post.text for e in seen] == [f"later {i}" for i in range(5)]
 
 
 async def test_a_live_post_during_the_resync_does_not_move_the_floor_the_outage_is_read_from(connected, monkeypatch):
@@ -745,7 +774,15 @@ async def test_a_refused_file_posts_nothing_and_a_later_failure_says_what_stays_
     rc.refuse_posts = True
     with caplog.at_level(logging.WARNING), pytest.raises(RefusedPost):
         await connector.post("laomei_bot", "r01", "text", None, (Upload.of("a.txt", b"a"), Upload.of("b.txt", b"b")))
-    assert "files f01, f02 uploaded for a post that was not made" in caplog.text
+    assert "0 of 2 files posted; files f01, f02 uploaded for messages that were not made" in caplog.text
+    rc.messages["r01"].clear()
+    rc.calls.clear()
+    rc.refuse_posts = False
+    rc.refuse_after = 1  # the second confirm fails: the first message is in the room
+    with caplog.at_level(logging.WARNING), pytest.raises(PlatformError):
+        await connector.post("laomei_bot", "r01", "text", None, (Upload.of("a.txt", b"a"), Upload.of("b.txt", b"b")))
+    assert [m["msg"] for m in rc.messages["r01"]] == ["text"]
+    assert "1 of 2 files posted; files f04 uploaded for messages that were not made" in caplog.text
 
 
 async def test_files_are_fetched_through_the_named_path_and_a_missing_one_is_a_key_error(connected):
@@ -776,11 +813,12 @@ async def test_transport_failures_are_platform_errors(connected):
         await connector.history("r01")
 
 
-async def test_typing_is_the_user_activity_method_on_the_room(connected):
+async def test_typing_is_the_user_activity_method_on_the_room_and_in_the_thread(connected):
     connector, rc, seen, _ = connected
     await connector.typing("laomei_bot", "r01", None)
+    await connector.typing("laomei_bot", "r01", "m007")
     await connector.typing("nobody", "r01", None)
-    assert rc.sockets[0].typed == ["r01"]
+    assert rc.sockets[0].typed == [("r01", None), ("r01", "m007")]
 
 
 # ── sessions and the limiter ────────────────────────────────────────────────
@@ -854,7 +892,7 @@ async def test_a_dead_token_is_found_by_the_session_check_with_no_login(rc):
     await connector.stop()
 
 
-async def test_the_limiters_429_is_waited_out_and_a_spent_window_is_waited_for_before_the_next_call(rc, monkeypatch):
+async def test_the_limiters_429_is_waited_out_and_a_spent_window_is_waited_for_before_the_next_call(rc, monkeypatch, caplog):
     slept: list[float] = []
 
     async def sleep(seconds):
@@ -871,11 +909,19 @@ async def test_the_limiters_429_is_waited_out_and_a_spent_window_is_waited_for_b
     for _ in range(3):
         assert len(await connector.history("r01")) == 3  # the window's three calls
     assert slept == []
-    assert len(await connector.history("r01")) == 3  # the fourth: waited for the window, not refused
+    assert len(await connector.history("r01")) == 3  # the fourth: waited for the spent window, not refused
     assert len(slept) == 1 and 1 <= slept[0] <= 61
-    rc.calls.clear()
     await connector.post("laomei_bot", "r01", "other endpoint", None)  # another endpoint: its own window
     assert len(slept) == 1
+    rc._hits.clear()
+    rc.limit_headers = False  # a server that says nothing on a 200: the fourth call draws the 429 itself
+    connector._bots["laomei_bot"].rest._not_before.clear()
+    rc.calls.clear()
+    with caplog.at_level(logging.WARNING):
+        for _ in range(4):
+            assert len(await connector.history("r01")) == 4  # the three and the post above
+    assert rc.calls.count("channels.history") == 5  # three, the 429, the one made again after the wait
+    assert len(slept) == 2 and caplog.text.count("channels.history is rate limited by the server") == 1
     await connector.stop()
 
 
@@ -922,13 +968,20 @@ class _DDPServer:
     login's ``result``, ``ready`` per sub; the switches make it misbehave."""
 
     def __init__(self, record: list, close_during: str | None = None, nosub: bool = False,
-                 message_before_ready: bool = False) -> None:
+                 message_before_ready: bool = False, nosub_first: bool = False, after_ready: list | None = None,
+                 withhold_login: bool = False) -> None:
         self.record = record
         self.close_during = close_during
         self.nosub = nosub
+        self.nosub_first = nosub_first  # a ``nosub`` for the first sub while the second's ``ready`` is awaited
         self.message_before_ready = message_before_ready
+        self.after_ready = after_ready or []  # frames sent once both subs are ready, on every connection
+        self.withhold_login = withhold_login
+        self.connections = 0
+        self.pongs: list[float] = []
 
     async def __call__(self, ws) -> None:
+        self.connections += 1
         async for raw in ws:
             frame = json.loads(raw)
             self.record.append(frame)
@@ -939,9 +992,13 @@ class _DDPServer:
                 if self.close_during == "login":
                     await ws.close()
                     return
+                if self.withhold_login:
+                    continue
                 await self.login(ws, frame)
             elif frame.get("msg") == "sub":
                 await self.subscribe(ws, frame)
+            elif frame.get("msg") == "pong":
+                self.pongs.append(time.monotonic())
 
     async def login(self, ws, frame) -> None:
         if frame["params"][0].get("resume") != "tok":
@@ -959,7 +1016,12 @@ class _DDPServer:
                                       "fields": {"eventName": "__my_messages__", "args": [{"_id": "early"}, {}]}}))
             await ws.send(json.dumps({"msg": "changed", "collection": "stream-notify-user", "id": "id",
                                       "fields": {"eventName": "u1/subscriptions-changed", "args": ["inserted", {}]}}))
+        if self.nosub_first and frame["name"] == "stream-notify-user":
+            await ws.send(json.dumps({"msg": "nosub", "id": str(int(frame["id"]) - 1), "error": {"error": 500}}))
         await ws.send(json.dumps({"msg": "ready", "subs": [frame["id"]]}))
+        if frame["name"] == "stream-notify-user":
+            for extra in self.after_ready:
+                await ws.send(json.dumps(extra))
 
 
 async def test_the_handshake_resumes_subscribes_answers_pings_and_a_dead_token_is_refused_loudly():
@@ -996,6 +1058,21 @@ async def test_the_handshake_resumes_subscribes_answers_pings_and_a_dead_token_i
         ws = RocketChatDDP(f"http://127.0.0.1:{port}", "u1", "laomei_bot", lambda: "tok", on_frame)
         with pytest.raises(LoginRefused, match="subscription stream-notify-user refused"):
             await ws.start()
+    async with websockets.serve(_DDPServer(record, nosub_first=True), "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]  # the first sub ended while the second's ready is awaited
+        ws = RocketChatDDP(f"http://127.0.0.1:{port}", "u1", "laomei_bot", lambda: "tok", on_frame)
+        with pytest.raises(LoginRefused, match="subscription ended by the server during the handshake"):
+            await ws.start()
+    async with websockets.serve(_DDPServer(record, withhold_login=True), "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch_timeout = ddp_module.HANDSHAKE_TIMEOUT
+        ddp_module.HANDSHAKE_TIMEOUT = 0.2
+        try:
+            ws = RocketChatDDP(f"http://127.0.0.1:{port}", "u1", "laomei_bot", lambda: "tok", on_frame)
+            with pytest.raises(LoginRefused, match="no the login's result within 0s"):
+                await ws.start()
+        finally:
+            ddp_module.HANDSHAKE_TIMEOUT = monkeypatch_timeout
 
 
 async def test_a_message_during_the_handshake_is_not_handed_over_but_a_membership_is():
@@ -1027,16 +1104,24 @@ async def test_a_reconnect_refreshes_the_session_first_resyncs_before_listening_
         events.append(("refresh", None))
         token["value"] = next(tokens, "tok")
 
-    async def resync():
+    def resync():  # as the connector's: the floors taken at the call, the walk a coroutine
         events.append(("resync", None))
 
-    async with websockets.serve(_DDPServer(record), "127.0.0.1", 0) as server:
+        async def walk():
+            pass
+        return walk()
+
+    message = {"msg": "changed", "collection": "stream-room-messages", "id": "id",
+               "fields": {"eventName": "__my_messages__", "args": [{"_id": "after-ready"}, {}]}}
+    async with websockets.serve(_DDPServer(record, after_ready=[message]), "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
         ws = RocketChatDDP(f"http://127.0.0.1:{port}", "u1", "laomei_bot", lambda: token["value"], on_frame, resync,
                            refresh=refresh)
         ws.reconnect_delay = 0.01
         await ws.start()
-        assert events == []
+        await asyncio.sleep(0.05)
+        assert events == [("frame", "stream-room-messages")]  # the first connection's, after its handshake
+        events.clear()
         with caplog.at_level(logging.DEBUG):
             await ws._ws.close()  # the connection drops
             for _ in range(100):
@@ -1045,6 +1130,126 @@ async def test_a_reconnect_refreshes_the_session_first_resyncs_before_listening_
                     break
         await asyncio.sleep(0.05)
         await ws.stop()
-    assert events[:4] == [("refresh", None)] * 3 + [("resync", None)]
+    assert events == [("refresh", None)] * 3 + [("resync", None), ("frame", "stream-room-messages")]
+    # the first connection's message frame (sent after its readies) was handled before the drop
     failures = [r for r in caplog.records if "reconnect failed" in r.message]
     assert [r.levelno for r in failures] == [logging.WARNING, logging.DEBUG]  # the same refusal twice: said once
+
+
+async def test_pings_are_answered_while_the_handler_waits_and_a_nosub_after_the_handshake_remakes_the_connection():
+    """The reader answers pings whatever the handler is doing (the server closes a
+    socket that misses one, 15 s after the ping on 8.5.1); a ``nosub`` later on is a
+    dead stream, so the connection is remade and the resync runs."""
+    record: list = []
+    release = asyncio.Event()
+    handled: list = []
+    resyncs: list = []
+
+    async def on_frame(frame):
+        handled.append(frame["collection"])
+        await release.wait()  # a REST call under the limiter
+
+    def resync():
+        resyncs.append(1)
+
+        async def walk():
+            pass
+        return walk()
+
+    message = {"msg": "changed", "collection": "stream-room-messages", "id": "id",
+               "fields": {"eventName": "__my_messages__", "args": [{"_id": "m"}, {}]}}
+    server_side = _DDPServer(record, after_ready=[message, {"msg": "ping"}])
+    async with websockets.serve(server_side, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        ws = RocketChatDDP(f"http://127.0.0.1:{port}", "u1", "laomei_bot", lambda: "tok", on_frame, resync)
+        ws.reconnect_delay = 0.01
+        await ws.start()
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if len(server_side.pongs) >= 2:
+                break
+        assert handled == ["stream-room-messages"] and len(server_side.pongs) == 2  # the handler is still waiting
+        release.set()
+        await asyncio.sleep(0.02)
+        await ws._ws.send(json.dumps({"msg": "pong"}))  # keep the socket in use; then the server ends the stream
+        server_side.after_ready = []
+        await asyncio.sleep(0.01)
+        await ws._dispatch(json.dumps({"msg": "nosub", "id": "2", "error": {"error": 500}}))
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if resyncs:
+                break
+        assert server_side.connections == 2 and resyncs == [1]
+        await ws.stop()
+
+
+async def test_a_file_fetched_on_a_forgotten_session_renews_it_and_a_dead_token_is_a_platform_error(rc):
+    connector, socket = _connector(rc)
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    rc.files["f7"] = b"hello"
+    rc.expire_sessions()  # the server forgot the session: the download answers 403, as for no auth at all
+    assert b"".join([c async for c in connector.fetch_file("laomei_bot", "f7")]) == b"hello"
+    assert rc.logins == 2  # renewed once, then the file
+    with pytest.raises(KeyError):
+        await anext(connector.fetch_file("laomei_bot", "f-none"))  # a live session: 404 is a missing file
+    await connector.stop()
+    connector, socket = _connector(rc)
+    await connector.add_bot("wavebro_bot", Credential(token="pat-wavebro"))
+    del rc.pats["pat-wavebro"]
+    with pytest.raises(PlatformError, match="401"):
+        await anext(connector.fetch_file("wavebro_bot", "f7"))  # the session check finds the token dead
+    await connector.stop()
+
+
+async def test_a_room_joined_during_the_handshake_is_in_add_bots_list(rc):
+    connector, socket = _connector(rc)
+    glin, laomei = rc.ids["glin"], rc.ids["laomei"]
+    fresh = rc.room("fresh", members=[glin])
+    sub = {"_id": "s", "rid": fresh, "t": "c", "name": "fresh", "fname": "fresh", "open": True, "u": {"_id": laomei}}
+    socket.on_start = [{"msg": "changed", "collection": "stream-notify-user", "id": "id",
+                        "fields": {"eventName": f"{laomei}/subscriptions-changed", "args": ["inserted", sub]}}]
+    rc.members[fresh].append(laomei)  # the join the frame announces
+    rooms = await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    assert fresh in [r.id for r in rooms]  # listed after the stream opened, so the daemon hosts it from the list
+    await connector.stop()
+
+
+async def test_a_page_cut_inside_one_millisecond_loses_nothing_and_a_page_of_one_millisecond_is_paged_past(connected):
+    connector, rc, seen, _ = connected
+    base = rc._ms + 1000
+    msgs = [rc.message("r01", rc.ids["glin"], f"n{i}", ms=base + (i // 3)) for i in range(10)]  # groups of three
+    walked = []
+    before = None
+    while True:
+        page = await connector.history("r01", before=before, limit=4)
+        if not page:
+            break
+        walked = page + walked
+        before = page[0].position
+    assert [p.text for p in walked] == [m["msg"] for m in msgs]
+    rc.messages["r01"].clear()
+    rc.message("r01", rc.ids["glin"], "old")
+    burst = rc._ms + 100
+    for _ in range(6):
+        rc.message("r01", rc.ids["glin"], "", kind="uj", ms=burst)  # a page's worth of joins in one millisecond
+    assert [p.text for p in await connector.history("r01", limit=5)] == ["old"]
+
+
+async def test_a_user_the_server_does_not_return_is_asked_for_once(connected):
+    connector, rc, seen, _ = connected
+    ghost = "u-deleted"
+    rc.calls.clear()
+    for i in range(3):
+        msg = rc.message("r01", rc.ids["glin"], f"from a deleted account {i}")
+        msg["u"] = {"_id": ghost, "username": "ghost"}
+        await rc.deliver(msg)
+    assert [e.post.author for e in seen] == ["ghost"] * 3 and rc.calls.count("users.list") == 1
+
+
+async def test_a_direct_room_with_the_bot_alone_is_named_for_the_bot_both_ways(rc):
+    connector, _ = _connector(rc)
+    alone = rc.room("", kind="d", members=[rc.ids["laomei"]])
+    rooms = await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    assert [(r.name, r.kind) for r in rooms if r.id == alone] == [("laomei_bot", "dm")]
+    assert (await connector.room(alone)).name == "laomei_bot"
+    await connector.stop()

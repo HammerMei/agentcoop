@@ -17,6 +17,7 @@ message each.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import ssl
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -37,6 +38,13 @@ logger = logging.getLogger(__name__)
 
 REQUIRED_MAJOR = 8
 KINDS = ("c", "p", "d")  # a public channel, a private group, a direct room (1:1 or a group message)
+# A live message older than the newest the stream delivered by more than this is one the
+# server sent again (an edit, a reaction, a thread's parent on a reply); within it, a post
+# the server committed out of ``ts`` order (two concurrent posts) is new and goes through —
+# the log drops a re-sent copy it holds by id
+RESENT_AFTER_MS = 60_000
+RESYNC_ATTEMPTS = 3
+RESYNC_BACKOFF = 2.0  # seconds between attempts, times the attempt
 
 
 @dataclass
@@ -98,13 +106,6 @@ class RocketChatConnector:
             bot.user_id = rest.user_id
             if me.get("username") != username:
                 raise ValueError(f"the credential belongs to {me.get('username')!r}, not {username!r}")
-            rooms = []
-            for room in await rest.rooms():
-                if room.get("t") not in KINDS or not room.get("_id"):
-                    continue  # a livechat room, or a kind this gateway does not serve
-                bot.rooms.add(room["_id"])
-                self._kinds[room["_id"]] = room["t"]
-                rooms.append(_room_info(room, username))
             # the token is read at each (re)connect, after ``check_session`` has renewed it
             # if the server forgot the session: the resume carries a live one (#226)
             context = insecure_context() if self.server.url.startswith("https") and not verify else None
@@ -112,7 +113,19 @@ class RocketChatConnector:
                                      self._frame_handler(bot), self._resync_handler(bot), tls=context,
                                      refresh=rest.check_session)
             await bot.ws.start()
+            # listed once the stream is open: a room joined during the handshake is in the
+            # list, where the daemon takes it from (its frame reached nobody: the bot is
+            # not hosted until ``add_bot`` returns)
+            rooms = []
+            for room in await rest.rooms():
+                if room.get("t") not in KINDS or not room.get("_id"):
+                    continue  # a livechat room, or a kind this gateway does not serve
+                bot.rooms.add(room["_id"])
+                self._kinds[room["_id"]] = room["t"]
+                rooms.append(_room_info(room, username))
         except Exception:
+            if bot.ws is not None:
+                await bot.ws.stop()
             await rest.close()
             raise
         self._bots[username] = bot
@@ -203,21 +216,27 @@ class RocketChatConnector:
 
     async def history(self, room_id: str, after: Position | None = None, before: Position | None = None,
                       limit: int = 60) -> list[Post]:
-        """The platform pages by ``latest``, a timestamp, inclusive: the boundary row
+        """The platform pages by ``latest``, a millisecond, inclusive: the boundary row
         comes back and is filtered here, as is anything outside ``(after, before)``.
-        Ties are ordered by id, as the log orders them; a page of more than ``limit``
-        messages in one millisecond would be cut arbitrarily, and is not expected."""
+        Ties are ordered by id, as the log orders them. A full page is cut by the
+        server wherever its count runs out, inside a millisecond's group of messages
+        as readily as between two; the group's rows at a full page's oldest
+        millisecond are left for the next page, which starts at that millisecond and
+        holds the whole group, so none of them falls between two pages."""
         bot = self._any_bot(room_id)
         latest = None if before is None else before[0]
-        count = limit if before is None else limit + 1  # the boundary row takes one place of a bounded page
+        # one row more than the page for the group left to the next page, one for the boundary row
+        count = limit + 1 + (0 if before is None else 1)
         seen: set[str] = set()
         try:
             kind = await self._kind(bot, room_id)
             while True:
-                page = [m for m in await bot.rest.history(room_id, kind, latest=latest, count=count)
-                        if isinstance(m, dict) and m.get("_id") and m["_id"] not in seen]
-                if not page:
+                rows = [m for m in await bot.rest.history(room_id, kind, latest=latest, count=count)
+                        if isinstance(m, dict) and m.get("_id")]
+                if not rows:
                     return []
+                oldest = min(to_ms(m.get("ts")) for m in rows)
+                page = [m for m in rows if m["_id"] not in seen]  # rows at the boundary millisecond came back
                 seen.update(m["_id"] for m in page)
                 await self._authors(bot, room_id, page)
                 posts = []
@@ -227,6 +246,8 @@ class RocketChatConnector:
                             or (after is not None and not post.position > after):
                         continue
                     posts.append(post)
+                if len(rows) >= count and any(p.position[0] != oldest for p in posts):
+                    posts = [p for p in posts if p.position[0] != oldest]  # a full page's oldest group: next page's
                 if posts:
                     posts.sort(key=lambda p: p.position)  # the server's order of ties is its own
                     if before is None and after is None:
@@ -234,11 +255,11 @@ class RocketChatConnector:
                         self._last.setdefault(room_id, posts[-1].position)
                     return posts
                 # a page of nothing but system rows and boundary rows: the next page, not the
-                # end of history — unless it reached the floor
-                oldest = min(to_ms(m.get("ts")) for m in page)
+                # end of history — unless it reached the floor. A page whose every row is at
+                # the boundary millisecond (a burst of joins) is paged past
                 if after is not None and oldest <= after[0]:
                     return []
-                latest = oldest
+                latest = oldest - 1 if oldest == latest else oldest
         except (httpx.HTTPError, LookupError) as exc:
             raise PlatformError(f"{self.name}: history of {room_id}: {exc}") from exc
 
@@ -252,20 +273,18 @@ class RocketChatConnector:
         if not files:
             return await self._message(bot, room_id, thread, bot.rest.post_message(room_id, text, thread))
         file_ids: list[str] = []
+        posted: list[Post] = []
         try:
             for upload in files:  # in order, each streamed
                 file_ids.append(await self._upload(bot, room_id, upload))
-            first = None
             for i, file_id in enumerate(file_ids):
-                post = await self._message(bot, room_id, thread, bot.rest.confirm(room_id, file_id, text if i == 0 else "", thread))
-                if first is None:
-                    first = post
-            assert first is not None
-            return first
+                posted.append(await self._message(bot, room_id, thread,
+                                                  bot.rest.confirm(room_id, file_id, text if i == 0 else "", thread)))
+            return posted[0]
         except BaseException:
-            if file_ids:
-                logger.warning("%s: files %s uploaded for a post that was not made stay on the server unposted",
-                               self.name, ", ".join(file_ids))
+            if len(posted) < len(file_ids):
+                logger.warning("%s: %d of %d files posted; files %s uploaded for messages that were not made stay on "
+                               "the server unposted", self.name, len(posted), len(files), ", ".join(file_ids[len(posted):]))
             raise
 
     async def _message(self, bot: _Bot, room_id: str, thread: str | None, call: Awaitable[dict]) -> Post:
@@ -303,13 +322,19 @@ class RocketChatConnector:
             raise PlatformError(f"{self.name}: upload {upload.name}: {exc}") from exc
 
     async def fetch_file(self, username: str, file_id: str) -> AsyncIterator[bytes]:
+        """A 403 is the answer for a session the server forgot as well as for a file the
+        account may not read (probed on 8.5.1), so the session is checked once — renewed
+        for a password, found dead for a token — and the file asked for again."""
         rest = self._bots[username].rest
         try:
             async with rest.stream_file(file_id, timeout=self.transfer_timeout) as r:
-                if r.status_code in (403, 404):
-                    raise KeyError(file_id)
-                r.raise_for_status()
-                async for chunk in r.aiter_bytes():
+                if r.status_code != 403:
+                    async for chunk in _chunks(r, file_id):
+                        yield chunk
+                    return
+            await rest.check_session()
+            async with rest.stream_file(file_id, timeout=self.transfer_timeout) as r:
+                async for chunk in _chunks(r, file_id):
                     yield chunk
         except httpx.HTTPError as exc:
             raise PlatformError(f"{self.name}: file {file_id}: {exc}") from exc
@@ -319,7 +344,7 @@ class RocketChatConnector:
         if bot is None or bot.ws is None:
             return
         try:
-            await bot.ws.typing(room_id)
+            await bot.ws.typing(room_id, thread)
         except Exception as exc:  # noqa: BLE001 - best effort by contract
             logger.debug("%s: typing not sent: %s", self.name, exc)
 
@@ -370,7 +395,7 @@ class RocketChatConnector:
                 if post is None:
                     return
                 last = self._last.get(room_id)
-                if last is not None and post.position < last:
+                if last is not None and post.position[0] < last[0] - RESENT_AFTER_MS:
                     return  # sent again: an edit, a reaction, a thread's parent — the log holds it
                 self._seen_live(room_id, post)
                 await self.on_event(Posted(room_id, post, seen_by=bot.username))
@@ -402,21 +427,33 @@ class RocketChatConnector:
                 for room_id in list(bot.rooms):
                     if room_id not in self._rosters:
                         continue
-                    try:
-                        for post in await self._outage(room_id, floors.get(room_id)):
-                            self._seen_live(room_id, post)
-                            await self.on_event(Posted(room_id, post, seen_by=bot.username))
-                    except Exception:  # noqa: BLE001
-                        logger.exception("%s: resync of %s failed", self.name, room_id)
+                    for post in await self._resynced(room_id, floors.get(room_id)):
+                        self._seen_live(room_id, post)
+                        await self.on_event(Posted(room_id, post, seen_by=bot.username))
             return walk()
         return resync
+
+    async def _resynced(self, room_id: str, floor: Position | None) -> list[Post]:
+        """The room's outage, read in up to ``RESYNC_ATTEMPTS`` tries: the flap that
+        dropped the socket is the likeliest reason a page fails. After the last, the
+        outage is given up and said so — the next live post moves the mark the next
+        resync starts from, so nothing reads it later."""
+        for attempt in range(1, RESYNC_ATTEMPTS + 1):
+            try:
+                return await self._outage(room_id, floor)
+            except Exception:  # noqa: BLE001
+                if attempt == RESYNC_ATTEMPTS:
+                    logger.exception("%s: resync of %s failed %d times; its posts after %s are not read",
+                                     self.name, room_id, attempt, floor)
+                else:
+                    await asyncio.sleep(RESYNC_BACKOFF * attempt)
+        return []
 
     async def _outage(self, room_id: str, floor: Position | None) -> list[Post]:
         """Every post above ``floor``, oldest first. The platform pages from the newest
         end, so the outage is read top-down to the floor and held until the floor is
-        reached: a page that fails leaves the floor where it was for the next
-        reconnect. A room with no floor (never read) gets its newest page, as a first
-        read would."""
+        reached: a page that fails emits nothing. A room with no floor (never read)
+        gets its newest page, as a first read would."""
         pages: list[list[Post]] = []
         before: Position | None = None
         while True:
@@ -439,5 +476,15 @@ def _room_info(room: dict, me: str) -> RoomInfo:
         others = [u for u in room.get("usernames") or [] if u != me]
         if len(others) > 1:
             return RoomInfo(room["_id"], room.get("fname") or ", ".join(others), "group", archived=archived)
-        return RoomInfo(room["_id"], others[0] if others else (room.get("name") or ""), "dm", archived=archived)
+        return RoomInfo(room["_id"], others[0] if others else me, "dm", archived=archived)  # alone: the bot's own
     return RoomInfo(room["_id"], room.get("name") or room.get("fname") or "", archived=archived)
+
+
+async def _chunks(r: httpx.Response, file_id: str) -> AsyncIterator[bytes]:
+    """The response's body, or ``KeyError`` for a file the platform does not have (404)
+    or the account may not read (403)."""
+    if r.status_code in (403, 404):
+        raise KeyError(file_id)
+    r.raise_for_status()
+    async for chunk in r.aiter_bytes():
+        yield chunk

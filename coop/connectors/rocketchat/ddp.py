@@ -3,8 +3,14 @@ resumes the REST client's token, the two subscriptions, the listen loop with
 reconnect backoff, and the typing method. Ordering is the service's job (one queue
 per room); this layer hands every ``changed`` frame over.
 
+The connection is read by one task and its frames are handled by another: the
+reader answers the server's pings at once, whatever the handler is waiting on (a
+REST call under the rate limiter can wait a minute), since the server closes a
+socket that misses a pong — probed on 8.5.1: a ping 30 s after the connect, the
+close 15 s after it goes unanswered.
+
 Rocket.Chat 8.5.1 facts this rests on (probed 2026-12-03): ``connect`` is answered
-by ``connected``, then the server pings every ~25 s and expects ``pong``; ``login``
+by ``connected``, then the server pings every 30 s and expects ``pong``; ``login``
 with ``{"resume": <token>}`` takes a session's token or a personal access token and
 answers a ``result`` whose ``id`` is the user id, a dead token an ``error`` result;
 a ``sub`` is answered by ``ready``, a refused one by ``nosub``. Messages come as
@@ -65,6 +71,8 @@ class RocketChatDDP:
         self._seq = 0
         self._running = False
         self._task: asyncio.Task | None = None
+        self._frames: asyncio.Queue[dict] = asyncio.Queue()  # what the reader took, for the handler's task
+        self._handler: asyncio.Task | None = None
 
     async def start(self) -> None:
         """Connect and log in now (so a dead token fails the bot's ``add_bot``), then
@@ -72,22 +80,28 @@ class RocketChatDDP:
         await self._connect()
         self._running = True
         self._task = asyncio.create_task(self._listen(), name=f"rocketchat ddp {self.ws_url}")
+        self._handler = asyncio.create_task(self._dispatch_frames(), name=f"rocketchat ddp frames {self.ws_url}")
 
     async def stop(self) -> None:
         self._running = False
-        if self._task is not None:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-            self._task = None
+        for name in ("_task", "_handler"):
+            task = getattr(self, name)
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                setattr(self, name, None)
         await self._close()
 
-    async def typing(self, room_id: str) -> None:
-        """The ``user-typing`` activity on the room; the result is not awaited."""
-        await self._send({"msg": "method", "method": "stream-notify-room", "id": self._next_id(),
-                          "params": [f"{room_id}/user-activity", self._username, ["user-typing"]]})
+    async def typing(self, room_id: str, thread: str | None = None) -> None:
+        """The ``user-typing`` activity on the room, in ``thread`` when given (the
+        method's ``extras``); the result is not awaited."""
+        params: list[Any] = [f"{room_id}/user-activity", self._username, ["user-typing"]]
+        if thread:
+            params.append({"tmid": thread})
+        await self._send({"msg": "method", "method": "stream-notify-room", "id": self._next_id(), "params": params})
 
     # ── the connection ──────────────────────────────────────────────────────
 
@@ -115,9 +129,11 @@ class RocketChatDDP:
 
     async def _answer(self, done: Callable[[dict], bool], what: str) -> dict:
         """The handshake's next awaited frame, within ``HANDSHAKE_TIMEOUT``. Pings are
-        answered meanwhile and membership frames handed over; a message frame is not:
-        the resync that follows a reconnect starts after the newest message the handler
-        has seen, and one delivered here would put it after the outage."""
+        answered meanwhile and membership frames queued for the handler; a message
+        frame is not: the resync that follows a reconnect starts after the newest
+        message the handler has seen, and one delivered here would put it after the
+        outage. A ``nosub`` for any subscription ends the handshake: a connection
+        whose message stream the server ended would receive nothing, silently."""
         deadline = asyncio.get_running_loop().time() + HANDSHAKE_TIMEOUT
         while True:
             try:
@@ -133,8 +149,10 @@ class RocketChatDDP:
                 return frame
             if frame.get("msg") == "ping":
                 await self._send({"msg": "pong"})
+            elif frame.get("msg") == "nosub":
+                raise LoginRefused(f"subscription ended by the server during the handshake: {frame.get('error') or frame.get('id')}")
             elif frame.get("msg") == "changed" and frame.get("collection") != "stream-room-messages":
-                await self._handle(frame)
+                self._frames.put_nowait(frame)
 
     async def _close(self) -> None:
         if self._ws is not None:
@@ -153,11 +171,14 @@ class RocketChatDDP:
             raise ConnectionError("websocket is not connected")
         await self._ws.send(json.dumps(message))
 
-    async def _handle(self, frame: dict) -> None:
-        try:
-            await self._on_frame(frame)
-        except Exception:  # noqa: BLE001 - one bad frame must not end the connection
-            logger.exception("websocket frame not handled: %r", frame.get("collection"))
+    async def _dispatch_frames(self) -> None:
+        """The handler's task: every ``changed`` frame the reader queued, in order."""
+        while True:
+            frame = await self._frames.get()
+            try:
+                await self._on_frame(frame)
+            except Exception:  # noqa: BLE001 - one bad frame must not end the connection
+                logger.exception("websocket frame not handled: %r", frame.get("collection"))
 
     async def _listen(self) -> None:
         while self._running:
@@ -184,7 +205,7 @@ class RocketChatDDP:
         if kind == "ping":
             await self._send({"msg": "pong"})
         elif kind == "changed":
-            await self._handle(frame)
+            self._frames.put_nowait(frame)
         elif kind == "nosub":
             # the server ended a subscription: the connection would receive nothing for
             # it, so it is remade
@@ -215,8 +236,8 @@ class RocketChatDDP:
                 continue
             logger.info("reconnected to %s", self.ws_url)
             if self._on_reconnect is not None:
-                # called here, before the listen loop takes a frame of the new connection,
-                # and not awaited on this task: a long resync must not stall the frames
+                # called here, before the reader takes a frame of the new connection, and
+                # not awaited on this task: a long resync must not stall the frames
                 asyncio.create_task(self._on_reconnect(), name="rocketchat ddp resync")
             return
 
