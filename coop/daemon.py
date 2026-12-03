@@ -112,6 +112,10 @@ def make_connector(server: Server, on_event: OnEvent) -> Connector:
         from .connectors.mattermost.connector import MattermostConnector
 
         return MattermostConnector(server, on_event)
+    if server.type == "rocketchat":
+        from .connectors.rocketchat.connector import RocketChatConnector
+
+        return RocketChatConnector(server, on_event)
     raise ConfigError(f"servers.{server.name}: no connector for type {server.type!r} in this increment")
 
 

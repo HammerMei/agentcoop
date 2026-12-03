@@ -255,13 +255,17 @@ class RCClient:
         room_id: str,
         oldest_ts_ms: int | None = None,
         count: int = 50,
+        threads: bool = False,
     ) -> list[dict[str, Any]]:
         """Get messages from a public channel using channels.history.
 
-        channels.history supports the 'oldest' date filter.
+        channels.history supports the 'oldest' date filter. Thread replies are left out
+        unless ``threads`` (the endpoint's ``showThreadMessages``; 8.5.1 hides them).
         Returns list sorted oldest-first.
         """
         params: dict[str, Any] = {"roomId": room_id, "count": count, "inclusive": True}
+        if threads:
+            params["showThreadMessages"] = True
         if oldest_ts_ms is not None:
             params["oldest"] = self._to_iso(oldest_ts_ms)
         resp = self._client.get("/api/v1/channels.history", params=params)
@@ -277,13 +281,17 @@ class RCClient:
         room_id: str,
         oldest_ts_ms: int | None = None,
         count: int = 50,
+        threads: bool = False,
     ) -> list[dict[str, Any]]:
         """Get messages from a DM room using im.history.
 
-        im.history supports the 'oldest' date filter.
+        im.history supports the 'oldest' date filter. Thread replies are left out
+        unless ``threads`` (the endpoint's ``showThreadMessages``; 8.5.1 hides them).
         Returns list sorted oldest-first.
         """
         params: dict[str, Any] = {"roomId": room_id, "count": count, "inclusive": True}
+        if threads:
+            params["showThreadMessages"] = True
         if oldest_ts_ms is not None:
             params["oldest"] = self._to_iso(oldest_ts_ms)
         resp = self._client.get("/api/v1/im.history", params=params)
@@ -315,6 +323,7 @@ class RCClient:
         timeout: float = 120.0,
         interval: float = 2.0,
         room_type: str = "channel",
+        threads: bool = False,
     ) -> dict[str, Any]:
         """Poll for a message satisfying predicate, posted after after_ts_ms.
 
@@ -335,9 +344,9 @@ class RCClient:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if room_type == "dm":
-                msgs = self.get_dm_messages(room_id, oldest_ts_ms=after_ts_ms)
+                msgs = self.get_dm_messages(room_id, oldest_ts_ms=after_ts_ms, threads=threads)
             else:
-                msgs = self.get_messages(room_id, oldest_ts_ms=after_ts_ms)
+                msgs = self.get_messages(room_id, oldest_ts_ms=after_ts_ms, threads=threads)
             for msg in msgs:
                 if predicate(msg):
                     return msg
@@ -355,6 +364,7 @@ class RCClient:
         timeout: float = 180.0,
         interval: float = 2.0,
         room_type: str = "channel",
+        threads: bool = False,
     ) -> dict[str, Any]:
         """Poll for any message containing a file attachment."""
 
@@ -368,6 +378,7 @@ class RCClient:
             timeout=timeout,
             interval=interval,
             room_type=room_type,
+            threads=threads,
         )
 
     def extract_permission_id(self, msg: dict[str, Any]) -> str | None:
