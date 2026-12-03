@@ -114,8 +114,10 @@ class MattermostWebSocket:
     async def _acknowledged(self, seq: int) -> None:
         """The challenge's ack, so a dead token fails here, loudly, instead of showing as
         a connection that receives nothing. Events sent before the ack (``hello``) go to
-        the handler as any other. No ack within ``ACK_TIMEOUT`` is taken as an older
-        server that sends none, with a warning."""
+        the handler as any other, except a ``posted``: the resync that follows a reconnect
+        starts after the newest post the handler has seen, and one delivered here would
+        put it after the outage. The resync reads it instead. No ack within ``ACK_TIMEOUT``
+        is taken as an older server that sends none, with a warning."""
         deadline = asyncio.get_running_loop().time() + ACK_TIMEOUT
         while True:
             try:
@@ -136,7 +138,7 @@ class MattermostWebSocket:
                 if frame.get("status") == "OK":
                     return
                 raise AuthenticationRefused(f"authentication refused: {frame.get('error') or frame}")
-            if "event" in frame:
+            if "event" in frame and frame["event"] != "posted":
                 try:
                     await self._on_frame(frame)
                 except Exception:  # noqa: BLE001 - as in the listen loop
@@ -201,6 +203,7 @@ class MattermostWebSocket:
                 continue
             logger.info("reconnected to %s", self.ws_url)
             if self._on_reconnect is not None:
-                # not awaited on this task: a long resync must not stall the frames
+                # called here, before the listen loop takes a frame of the new connection,
+                # and not awaited on this task: a long resync must not stall the frames
                 asyncio.create_task(self._on_reconnect(), name="mattermost ws resync")
             return

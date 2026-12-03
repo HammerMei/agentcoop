@@ -541,6 +541,28 @@ async def test_transport_failures_are_platform_errors_and_a_missing_file_a_key_e
         await anext(connector.fetch_file("laomei_bot", "f1"))
 
 
+async def test_a_live_post_during_the_resync_does_not_move_the_floor_the_outage_is_read_from(connected, monkeypatch):
+    # the socket is live again while the resync still walks the outage: a post it delivers
+    # now is newer than everything missed, and must not become where the next page starts
+    connector, mm, seen, _ = connected
+    await mm.deliver(mm.post("c01", mm.ids["glin"], "last seen"))
+    for i in range(130):
+        mm.post("c01", mm.ids["glin"], f"missed {i}")
+    original, delivered = connector.on_event, False
+
+    async def on_event(event):
+        nonlocal delivered
+        await original(event)
+        if not delivered and getattr(event, "post", None) is not None and event.post.text == "missed 0":
+            delivered = True
+            await mm.deliver(mm.post("c01", mm.ids["glin"], "live again"))
+
+    monkeypatch.setattr(connector, "on_event", on_event)
+    await mm.sockets[0].on_reconnect()
+    missed = [e.post.text for e in seen if e.post.text.startswith("missed")]
+    assert missed == [f"missed {i}" for i in range(130)]
+
+
 async def test_resync_starts_after_the_startup_history_when_no_live_post_came_yet(connected):
     connector, mm, seen, _ = connected
     mm.post("c01", mm.ids["glin"], "seen at start")
@@ -759,11 +781,13 @@ async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_witho
             await connector.members("c01")
         assert mm.login_attempts == 2  # the first login, then the one refusal
         seen = mm.requests
-        for _ in range(3):  # a REST call, a post with a file, the socket's refresh: no request at all
+        for _ in range(3):  # a REST call, a post, a download, the socket's refresh: no request at all
             with pytest.raises(PlatformError, match="POST /users/login: 401"):
                 await connector.members("c01")
             with pytest.raises(PlatformError, match="post: POST /users/login: 401"):  # not a RefusedPost: no status
                 await connector.post("laomei_bot", "c01", "x", None)
+            with pytest.raises(PlatformError, match="file f1: POST /users/login: 401"):
+                await anext(connector.fetch_file("laomei_bot", "f1"))
             with pytest.raises(PasswordRefused):
                 await socket.refresh()
         assert mm.requests == seen and mm.login_attempts == 2
@@ -801,7 +825,7 @@ async def test_a_token_credentials_dead_token_is_found_by_the_session_check_with
 
 
 def _ack_server(record: list, close_after: set[int] = frozenset(), refuse: set[str] = frozenset(),
-                fail: set[str] = frozenset(), silent: bool = False):
+                fail: set[str] = frozenset(), silent: bool = False, post_before_ack: bool = False):
     """A Mattermost-shaped websocket end: ``hello``, then the challenge's ack (``OK``; a
     ``FAIL`` for a token in ``fail``; a drop for one in ``refuse``, as 11.7.0 does for a
     dead one; nothing at all when ``silent``). Connections are numbered from 0 in the
@@ -825,6 +849,8 @@ def _ack_server(record: list, close_after: set[int] = frozenset(), refuse: set[s
                                               "error": {"id": "api.web_socket.invalid_token", "message": "no"}}))
             await connection.wait_closed()
             return
+        if post_before_ack:  # a broadcast that beat the ack out of the server
+            await connection.send(json.dumps({"event": "posted", "data": {"post": "{}"}, "broadcast": {}, "seq": 0}))
         await connection.send(json.dumps({"status": "OK", "seq_reply": challenge["seq"]}))
         if n in close_after:
             await asyncio.sleep(0.05)
@@ -841,7 +867,8 @@ async def test_a_good_challenge_is_acknowledged_and_a_dead_token_is_refused_loud
     async def on_frame(frame):
         frames.append(frame.get("event"))
 
-    async with websockets.serve(_ack_server(record, refuse={"dead"}, fail={"bad"}), "127.0.0.1", 0) as server:
+    async with websockets.serve(_ack_server(record, refuse={"dead"}, fail={"bad"}, post_before_ack=True),
+                                "127.0.0.1", 0) as server:
         url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
         dead = MattermostWebSocket(url, lambda: "dead", on_frame)
         with pytest.raises(AuthenticationRefused, match="dropped after the authentication challenge"):
@@ -853,7 +880,7 @@ async def test_a_good_challenge_is_acknowledged_and_a_dead_token_is_refused_loud
         await good.start()
         await good.stop()
     assert record == [("challenge", "dead"), ("challenge", "bad"), ("challenge", "good")]
-    assert frames == ["hello", "hello"]  # the events before an ack reach the handler, whatever the ack
+    assert frames == ["hello", "hello"]  # the events before an ack reach the handler, whatever the ack; not a posted
 
 
 async def test_a_server_that_never_acks_is_assumed_to_have_accepted_and_said_once(monkeypatch, caplog):

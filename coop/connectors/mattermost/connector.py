@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import ssl
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
 import httpx
@@ -321,20 +321,28 @@ class MattermostConnector:
         return handle
 
     def _resync_handler(self, bot: _Bot):
-        async def resync() -> None:
+        def resync() -> Awaitable[None]:
             """After a reconnect: what the connection missed, re-emitted as posts. The
-            room log drops what it already holds."""
-            for room_id in list(bot.rooms):
-                if room_id not in self._rosters:
-                    continue
-                try:
-                    while True:  # every page the socket missed, not the first one
-                        page = await self.history(room_id, after=self._last.get(room_id))
-                        for post in page:
-                            self._seen_live(room_id, post)
-                            await self.on_event(Posted(room_id, post, seen_by=bot.username))
-                        if not page:
-                            break
-                except Exception:  # noqa: BLE001
-                    logger.exception("%s: resync of %s failed", self.name, room_id)
+            room log drops what it already holds. The floors are taken at the call, not in
+            the coroutine: the socket is live again, and a post it delivers while the walk
+            is still paging is newer than the outage, not where a room's gap starts."""
+            floors = dict(self._last)
+
+            async def walk() -> None:
+                for room_id in list(bot.rooms):
+                    if room_id not in self._rosters:
+                        continue
+                    after = floors.get(room_id)
+                    try:
+                        while True:  # every page the socket missed, not the first one
+                            page = await self.history(room_id, after=after)
+                            for post in page:
+                                self._seen_live(room_id, post)
+                                await self.on_event(Posted(room_id, post, seen_by=bot.username))
+                            if not page:
+                                break
+                            after = page[-1].position
+                    except Exception:  # noqa: BLE001
+                        logger.exception("%s: resync of %s failed", self.name, room_id)
+            return walk()
         return resync

@@ -213,6 +213,8 @@ class MattermostREST:
     def stream_file(self, file_id: str, timeout: float | None = None):
         """``async with`` for the file's response, its body read as a stream; ``timeout``
         as for :meth:`upload`."""
+        if self._refused:  # at the call, before the ``async with``: no request with the dead token
+            raise PasswordRefused(self._refused)
         return self._client.stream("GET", f"/files/{file_id}", timeout=self._transfer(timeout))
 
     def _transfer(self, timeout: float | None) -> httpx.Timeout | httpx.USE_CLIENT_DEFAULT.__class__:
