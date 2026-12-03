@@ -36,7 +36,8 @@ class _Bot:
     rest: MattermostREST
     ws: MattermostWebSocket | None = None
     user_id: str = ""
-    rooms: set[str] = field(default_factory=set)  # channel ids the account is a member of
+    rooms: set[str] = field(default_factory=set)  # channel ids the account is a member of, every team's
+    served: set[str] = field(default_factory=set)  # of those, the ones this connector serves (its team's, D and G)
 
 
 def insecure_context() -> ssl.SSLContext:
@@ -113,25 +114,29 @@ class MattermostConnector:
         direct and group channels."""
         team_id = await self._team(bot.rest)
         listed = [c for c in await bot.rest.my_channels(bot.user_id) if c.get("id")]
-        for c in listed:
+        served = [c for c in listed if c.get("type") in ("D", "G") or c.get("team_id") == team_id]
+        rooms = [await self._room_info(bot.rest, c, bot.user_id) for c in served]  # may call the server
+        for c in listed:  # the sets change only once the listing is whole: a failure above leaves them
             self._types[c["id"]] = c.get("type") or ""
         bot.rooms = {c["id"] for c in listed}
-        channels = [c for c in listed if c.get("type") in ("D", "G") or c.get("team_id") == team_id]
-        return [await self._room_info(bot.rest, c, bot.user_id) for c in channels]
+        bot.served = {c["id"] for c in served}
+        return rooms
 
     async def _relist(self, bot: _Bot) -> None:
         """After a reconnect, before the outage is read: the memberships the socket did
-        not replay — a join or a leave during the outage — as events, from the list."""
-        before = set(bot.rooms)
+        not replay — a join or a leave during the outage — as events, from the list.
+        Among the channels this connector serves: this team's, and direct and group
+        channels; a join on another team is another connector's (or nobody's)."""
+        before = set(bot.served)
         try:
             await self._list(bot)
         except Exception as exc:  # noqa: BLE001
             logger.warning("%s: %r: channels not listed after the reconnect (%s); a join or a leave during the "
                            "outage is not known until the next one", self.name, bot.username, exc)
             return
-        for room_id in sorted(before - bot.rooms):
+        for room_id in sorted(before - bot.served):
             await self.on_event(Membership(room_id, bot.username, False))
-        for room_id in sorted(bot.rooms - before):
+        for room_id in sorted(bot.served - before):
             # created: a direct or group channel exists from the moment its first member
             # opens it, so every post it will hold comes after this join; a channel has a past
             await self.on_event(Membership(room_id, bot.username, True, created=self._types.get(room_id) in ("D", "G")))

@@ -1061,3 +1061,70 @@ async def test_a_frame_of_the_new_connection_waits_for_the_resync_and_a_dropped_
         await _until(lambda: walks[-1] == "start")
         await ws.stop()  # the walk still waiting is cancelled with the connection
         assert walks[-1] == "cancelled" and ws._resync is None
+
+
+async def test_a_frame_queued_during_the_backoff_is_the_dropped_connections_and_a_failed_resync_does_not_block_stop():
+    """The dropped connection is closed before the backoff, so a frame still queued is
+    nobody's; a resync whose coroutine raised is said at ``stop`` and the close goes on."""
+    record: list = []
+    handled: list = []
+    slow = asyncio.Event()
+    walks: list = []
+
+    async def on_frame(frame):
+        handled.append(frame["event"] if frame["event"] != "posted" else json.loads(frame["data"]["post"])["id"])
+        if handled[-1] == "first":
+            await slow.wait()
+
+    def resync():
+        walks.append(1)
+
+        async def walk():
+            raise RuntimeError("a membership event the service refused")
+        return walk()
+
+    async def refresh():
+        pass
+
+    async with websockets.serve(_ack_server(record, after_ack=[_posted("first"), _posted("second")]), "127.0.0.1", 0) as server:
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        ws = MattermostWebSocket(url, lambda: "t", on_frame, resync, refresh=refresh)
+        ws.reconnect_delay = 0.3  # a backoff long enough for the handler to be released inside it
+        await ws.start()
+        await asyncio.sleep(0.05)
+        assert handled == ["hello", "first"]
+        await ws._ws.close()
+        await asyncio.sleep(0.05)
+        assert ws._ws is None  # closed before the backoff, not at the reconnect
+        slow.set()
+        await asyncio.sleep(0.05)
+        assert handled == ["hello", "first"]  # "second" was queued during the backoff: the dropped connection's
+        await _until(lambda: len(walks) == 1 and ws._resync is not None and ws._resync.done())
+        await ws.stop()  # the walk raised: logged, and the socket still closes
+        assert ws._ws is None and ws._resync is None
+
+
+async def test_a_relist_that_fails_while_describing_a_room_keeps_the_old_set_and_a_foreign_teams_join_is_nobodys(connected):
+    connector, mm, seen, _ = connected
+    glin, laomei = mm.ids["glin"], mm.ids["laomei"]
+    stranger = mm.user("stranger")
+    dm = mm.channel(f"{stranger}__{laomei}", kind="D", members=[stranger, laomei])  # the counterpart not cached: a user call
+    mm.not_found_users = True  # that call fails
+    mm.failure = None
+    original = mm.handle
+
+    async def failing_user_lookup(request):
+        if request.url.path == f"/api/v4/users/{stranger}":
+            raise httpx.ConnectError("gone")
+        return await original(request)
+
+    connector._bots["laomei_bot"].rest._client._transport = httpx.MockTransport(failing_user_lookup)
+    await mm.sockets[0].on_reconnect()
+    assert seen == [] and dm not in connector._bots["laomei_bot"].served  # the listing failed whole: the old set stays
+    connector._bots["laomei_bot"].rest._client._transport = httpx.MockTransport(original)
+    await mm.sockets[0].on_reconnect()
+    assert seen == [Membership(dm, "laomei_bot", True, created=True)]  # found by the next reconnect
+    seen.clear()
+    foreign = mm.channel("other-teams", members=[glin, laomei], team_id="team2")
+    await mm.sockets[0].on_reconnect()
+    assert seen == [] and foreign in connector._bots["laomei_bot"].rooms and foreign not in connector._bots["laomei_bot"].served

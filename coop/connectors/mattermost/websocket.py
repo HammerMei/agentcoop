@@ -106,6 +106,8 @@ class MattermostWebSocket:
                     await task
                 except asyncio.CancelledError:
                     pass
+                except Exception:  # noqa: BLE001 - a resync that had failed: said, and the shutdown goes on
+                    logger.exception("%s task failed", name.strip("_"))
                 setattr(self, name, None)
         await self._close()
 
@@ -191,6 +193,7 @@ class MattermostWebSocket:
             except Exception:  # noqa: BLE001
                 logger.exception("websocket listen failed")
             if self._running:
+                await self._close()  # the dropped connection is no connection: its queued frames are not handled
                 await self._reconnect()
 
     async def _dispatch_frames(self) -> None:
