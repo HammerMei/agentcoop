@@ -173,9 +173,15 @@ class RocketChatDDP:
         await self._ws.send(json.dumps(message))
 
     async def _dispatch_frames(self) -> None:
-        """The handler's task: every ``changed`` frame the reader queued, in order."""
+        """The handler's task: every ``changed`` frame the reader queued, in order. A
+        reconnect's resync emits the outage first: a frame of the new connection waits
+        for the walk (the reader answers pings meanwhile), since a live post handled
+        before the outage would start a turn whose cursor the outage then falls under,
+        and would move the mark a walk cancelled by the next reconnect is retaken from."""
         while True:
             frame = await self._frames.get()
+            while self._resync is not None and not self._resync.done():  # again after a cancel-and-replace
+                await asyncio.wait({self._resync})
             try:
                 await self._on_frame(frame)
             except Exception:  # noqa: BLE001 - one bad frame must not end the connection
@@ -238,9 +244,10 @@ class RocketChatDDP:
             logger.info("reconnected to %s", self.ws_url)
             if self._on_reconnect is not None:
                 # called here, before the reader takes a frame of the new connection, and
-                # not awaited on this task: a long resync must not stall the frames. One
-                # at a time: the walk a flapping connection left running is cancelled
-                # (it emits nothing before its floor), the new one reads from its floors
+                # not awaited on this task: the handler waits for it, the reader does not.
+                # One at a time: the walk a flapping connection left running is cancelled
+                # (it emits nothing before its floor, and no frame moved its floors), the
+                # new one reads from the same floors
                 if self._resync is not None and not self._resync.done():
                     self._resync.cancel()
                 self._resync = asyncio.create_task(self._on_reconnect(), name="rocketchat ddp resync")

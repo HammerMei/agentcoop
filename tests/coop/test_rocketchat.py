@@ -1342,3 +1342,41 @@ async def test_stop_cancels_a_running_resync_and_a_reconnect_cancels_the_last_on
         assert started == [1, 1] and cancelled == [1]
         await ws.stop()  # the walk still waiting is cancelled with the connection
         assert cancelled == [1, 1] and ws._resync is None
+
+
+async def test_a_frame_of_the_new_connection_waits_for_the_resync_while_pings_are_answered():
+    record: list = []
+    handled: list = []
+    release = asyncio.Event()
+
+    async def on_frame(frame):
+        handled.append(frame["collection"])
+
+    def resync():
+        async def walk():
+            await release.wait()  # a long walk under the limiter
+        return walk()
+
+    async def refresh():
+        pass
+
+    message = {"msg": "changed", "collection": "stream-room-messages", "id": "id",
+               "fields": {"eventName": "__my_messages__", "args": [{"_id": "live"}, {}]}}
+    server_side = _DDPServer(record, after_ready=[message, {"msg": "ping"}])
+    async with websockets.serve(server_side, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        ws = RocketChatDDP(f"http://127.0.0.1:{port}", "u1", "laomei_bot", lambda: "tok", on_frame, resync, refresh=refresh)
+        ws.reconnect_delay = 0.01
+        await ws.start()
+        await asyncio.sleep(0.05)
+        assert handled == ["stream-room-messages"]  # the first connection's: no resync to wait for
+        await ws._ws.close()
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if len(server_side.pongs) >= 2:
+                break
+        assert len(server_side.pongs) == 2 and handled == ["stream-room-messages"]  # pinged and answered; the frame waits
+        release.set()
+        await asyncio.sleep(0.05)
+        assert handled == ["stream-room-messages"] * 2  # after the walk
+        await ws.stop()
