@@ -1,0 +1,443 @@
+"""The Rocket.Chat connector: one REST client and one DDP websocket per bot account
+the gateway holds on the server, behind :class:`~coop.connectors.base.Connector`.
+Rocket.Chat 8 or newer: uploads are ``rooms.media`` + ``rooms.mediaConfirm``, which
+8.0 introduced as it removed the one-call upload; the first ``add_bot`` reads the
+version (``/api/info``, no login) and refuses an older server.
+
+Facts probed on 8.5.1 that this implementation rests on: a bot's own REST post
+echoes on its own stream (the room log's dedup keeps one copy); an edit, a reaction
+and a reply to a thread each send the edited, reacted-to or parent message again
+with its original ``ts`` — such a copy is older than the newest message the stream
+delivered and is dropped here, since the log holds it; history is paged from the
+newest end by ``latest``, so a resync walks the outage top-down to the floor and
+emits it oldest first; a direct room's membership is announced on the bot's own
+``subscriptions-changed`` stream before the first message; a room's files are one
+message each.
+"""
+
+from __future__ import annotations
+
+import logging
+import ssl
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
+
+import httpx
+
+from ...config import Server
+from ...room.model import Position, Post, Upload
+from ...room.platform import PlatformError, RefusedAttachment, RefusedPost
+from ...room.roster import Roster
+from ..base import Credential, MemberInfo, Membership, OnEvent, Posted, RoomInfo
+from .ddp import RocketChatDDP
+from .normalize import display_name, is_bot, normalize, to_ms
+from .rest import RocketChatREST
+
+logger = logging.getLogger(__name__)
+
+REQUIRED_MAJOR = 8
+KINDS = ("c", "p", "d")  # a public channel, a private group, a direct room (1:1 or a group message)
+
+
+@dataclass
+class _Bot:
+    username: str
+    rest: RocketChatREST
+    ws: RocketChatDDP | None = None
+    user_id: str = ""
+    rooms: set[str] = field(default_factory=set)  # room ids the account is a member of
+
+
+def insecure_context() -> ssl.SSLContext:
+    """``verify_tls: false``: a TLS context that checks neither the certificate nor the
+    hostname, for a lab's self-signed one."""
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+class RocketChatConnector:
+    """``transport`` and ``websocket`` are the test seams: an httpx transport for the
+    REST calls and a factory in place of :class:`RocketChatDDP`."""
+
+    def __init__(self, server: Server, on_event: OnEvent, transport: httpx.AsyncBaseTransport | None = None,
+                 websocket: Callable[..., RocketChatDDP] = RocketChatDDP) -> None:
+        self.server = server
+        self.name = server.name
+        self.on_event = on_event
+        self._transport = transport
+        self._websocket = websocket
+        self.transfer_timeout: float = 120.0  # the daemon sets it from ``gateway.attachments``
+        self._bots: dict[str, _Bot] = {}  # by username
+        self._rosters: dict[str, Roster] = {}
+        self._members: dict[str, dict[str, MemberInfo]] = {}  # room id -> username -> member
+        self._last: dict[str, Position] = {}  # room id -> newest position seen live
+        self._kinds: dict[str, str] = {}  # room id -> ``t``: the history and members endpoints are the kind's
+        self._version_ok = False
+
+    async def start(self) -> None:
+        pass
+
+    def configure(self, server: Server) -> None:
+        self.server = server
+
+    async def stop(self) -> None:
+        for username in list(self._bots):
+            await self.remove_bot(username)
+
+    # ── bots ────────────────────────────────────────────────────────────────
+
+    async def add_bot(self, username: str, credential: Credential) -> list[RoomInfo]:
+        verify = self.server.verify_tls
+        rest = RocketChatREST(self.server.url, username, credential, transport=self._transport, verify=verify)
+        bot = _Bot(username, rest)
+        try:
+            await self._check_version(rest)
+            me = await rest.login()  # the password for a session, or the token's user id
+            bot.user_id = rest.user_id
+            if me.get("username") != username:
+                raise ValueError(f"the credential belongs to {me.get('username')!r}, not {username!r}")
+            rooms = []
+            for room in await rest.rooms():
+                if room.get("t") not in KINDS or not room.get("_id"):
+                    continue  # a livechat room, or a kind this gateway does not serve
+                bot.rooms.add(room["_id"])
+                self._kinds[room["_id"]] = room["t"]
+                rooms.append(_room_info(room, username))
+            # the token is read at each (re)connect, after ``check_session`` has renewed it
+            # if the server forgot the session: the resume carries a live one (#226)
+            context = insecure_context() if self.server.url.startswith("https") and not verify else None
+            bot.ws = self._websocket(self.server.url, bot.user_id, username, lambda: rest.token,
+                                     self._frame_handler(bot), self._resync_handler(bot), tls=context,
+                                     refresh=rest.check_session)
+            await bot.ws.start()
+        except Exception:
+            await rest.close()
+            raise
+        self._bots[username] = bot
+        return rooms
+
+    async def remove_bot(self, username: str) -> None:
+        bot = self._bots.pop(username, None)
+        if bot is None:
+            return
+        if bot.ws is not None:
+            await bot.ws.stop()
+        await bot.rest.close()
+
+    async def _check_version(self, rest: RocketChatREST) -> None:
+        """Once per connector: ``/api/info`` says ``major.minor`` to anyone. A server
+        that hides it is noted and served; one below 8 is refused."""
+        if self._version_ok:
+            return
+        version = str((await rest.info()).get("version") or "")
+        major = version.split(".")[0]
+        if not major.isdigit():
+            logger.warning("%s: the server does not say its version (/api/info); Rocket.Chat %d or newer is "
+                           "required", self.name, REQUIRED_MAJOR)
+        elif int(major) < REQUIRED_MAJOR:
+            raise ValueError(f"Rocket.Chat {REQUIRED_MAJOR} or newer is required (uploads are rooms.media); "
+                             f"{self.server.url} reports {version}")
+        self._version_ok = True
+
+    def _any_bot(self, room_id: str) -> _Bot:
+        for bot in self._bots.values():
+            if room_id in bot.rooms:
+                return bot
+        if self._bots:
+            return next(iter(self._bots.values()))
+        raise RuntimeError(f"{self.name}: no bot connected")
+
+    # ── rooms ───────────────────────────────────────────────────────────────
+
+    def watch(self, room_id: str, roster: Roster) -> None:
+        self._rosters[room_id] = roster
+
+    def unwatch(self, room_id: str) -> None:
+        self._rosters.pop(room_id, None)
+        self._members.pop(room_id, None)
+        self._last.pop(room_id, None)
+
+    async def room(self, room_id: str) -> RoomInfo:
+        bot = self._any_bot(room_id)
+        try:
+            sub = await bot.rest.subscription(room_id)  # answered for an archived room; ``rooms.info`` is not
+            room = {"_id": room_id, "t": sub.get("t"), "name": sub.get("name"), "fname": sub.get("fname"),
+                    "archived": sub.get("archived")}
+            if room["t"] == "d":  # the usernames say whether it is a 1:1 DM or a group message
+                room = {**await bot.rest.room_info(room_id), **room}
+        except (httpx.HTTPError, LookupError) as exc:
+            raise PlatformError(f"{self.name}: room {room_id}: {exc}") from exc
+        if room["t"] in KINDS:
+            self._kinds[room_id] = room["t"]
+        return _room_info(room, bot.username)
+
+    async def _kind(self, bot: _Bot, room_id: str) -> str:
+        kind = self._kinds.get(room_id)
+        if kind is None:
+            kind = self._kinds[room_id] = (await bot.rest.subscription(room_id)).get("t", "c")
+        return kind
+
+    async def members(self, room_id: str) -> list[MemberInfo]:
+        bot = self._any_bot(room_id)
+        try:
+            rows = await bot.rest.members(room_id, await self._kind(bot, room_id))
+            users = {u["_id"]: u for u in await bot.rest.users([r["_id"] for r in rows])}
+        except (httpx.HTTPError, LookupError) as exc:
+            raise PlatformError(f"{self.name}: members of {room_id}: {exc}") from exc
+        found = []
+        for row in rows:
+            user = users.get(row["_id"], row)
+            name = user.get("username") or row.get("username")
+            if name:
+                found.append(MemberInfo(name, display_name(user), user.get("nickname") or "", is_bot(user)))
+        self._members[room_id] = {m.username: m for m in found}
+        return found
+
+    def _known(self, room_id: str) -> set[str]:
+        roster = self._rosters.get(room_id)
+        return set(self._members.get(room_id, {})) | (set(roster.bots) if roster else set())
+
+    # ── posts ───────────────────────────────────────────────────────────────
+
+    async def history(self, room_id: str, after: Position | None = None, before: Position | None = None,
+                      limit: int = 60) -> list[Post]:
+        """The platform pages by ``latest``, a timestamp, inclusive: the boundary row
+        comes back and is filtered here, as is anything outside ``(after, before)``.
+        Ties are ordered by id, as the log orders them; a page of more than ``limit``
+        messages in one millisecond would be cut arbitrarily, and is not expected."""
+        bot = self._any_bot(room_id)
+        latest = None if before is None else before[0]
+        count = limit if before is None else limit + 1  # the boundary row takes one place of a bounded page
+        seen: set[str] = set()
+        try:
+            kind = await self._kind(bot, room_id)
+            while True:
+                page = [m for m in await bot.rest.history(room_id, kind, latest=latest, count=count)
+                        if isinstance(m, dict) and m.get("_id") and m["_id"] not in seen]
+                if not page:
+                    return []
+                seen.update(m["_id"] for m in page)
+                await self._authors(bot, room_id, page)
+                posts = []
+                for raw in reversed(page):  # oldest first
+                    post = await self._normalize(bot, room_id, raw)
+                    if post is None or (before is not None and not post.position < before) \
+                            or (after is not None and not post.position > after):
+                        continue
+                    posts.append(post)
+                if posts:
+                    posts.sort(key=lambda p: p.position)  # the server's order of ties is its own
+                    if before is None and after is None:
+                        # the newest page: the mark a resync starts after, until a live post moves it
+                        self._last.setdefault(room_id, posts[-1].position)
+                    return posts
+                # a page of nothing but system rows and boundary rows: the next page, not the
+                # end of history — unless it reached the floor
+                oldest = min(to_ms(m.get("ts")) for m in page)
+                if after is not None and oldest <= after[0]:
+                    return []
+                latest = oldest
+        except (httpx.HTTPError, LookupError) as exc:
+            raise PlatformError(f"{self.name}: history of {room_id}: {exc}") from exc
+
+    async def post(self, username: str, room_id: str, text: str, thread: str | None,
+                   files: tuple[Upload, ...] = ()) -> Post:
+        """A post without files is one message. A post with files is one message per
+        file (the platform's shape): the text goes with the first, and the first is
+        the post returned. Every file is uploaded before any is posted, so a refused
+        file posts nothing."""
+        bot = self._bots[username]
+        if not files:
+            return await self._message(bot, room_id, thread, bot.rest.post_message(room_id, text, thread))
+        file_ids: list[str] = []
+        try:
+            for upload in files:  # in order, each streamed
+                file_ids.append(await self._upload(bot, room_id, upload))
+            first = None
+            for i, file_id in enumerate(file_ids):
+                post = await self._message(bot, room_id, thread, bot.rest.confirm(room_id, file_id, text if i == 0 else "", thread))
+                if first is None:
+                    first = post
+            assert first is not None
+            return first
+        except BaseException:
+            if file_ids:
+                logger.warning("%s: files %s uploaded for a post that was not made stay on the server unposted",
+                               self.name, ", ".join(file_ids))
+            raise
+
+    async def _message(self, bot: _Bot, room_id: str, thread: str | None, call: Awaitable[dict]) -> Post:
+        """The message a ``post_message`` or ``confirm`` made, as a post. A 4xx is the
+        platform refusing the post (an archived room, a closed thread); a 429 is the
+        limiter, which is not a refusal."""
+        try:
+            raw = await call
+        except httpx.HTTPStatusError as exc:
+            if 400 <= exc.response.status_code < 500 and exc.response.status_code != 429:
+                logger.warning("%s: post refused (%s): %s", self.name, exc.response.status_code, exc.response.text[:200])
+                raise RefusedPost(thread) from exc
+            raise PlatformError(f"{self.name}: post: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise PlatformError(f"{self.name}: post: {exc}") from exc
+        if not raw.get("_id"):
+            raise PlatformError(f"{self.name}: post: no message in the answer")
+        post = await self._normalize(bot, room_id, raw)
+        if post is None:  # cannot happen for a message we made; a defensive default
+            raise RefusedPost(thread)
+        return post
+
+    async def _upload(self, bot: _Bot, room_id: str, upload: Upload) -> str:
+        """The platform's file id for one upload. A 4xx is the platform refusing the file
+        (its own size limit, a blocked type): nothing is posted. What the gateway's
+        limits raise while the chunks are read passes through untouched."""
+        try:
+            return await bot.rest.upload(room_id, upload.name, upload.content_type, upload.size, upload.chunks,
+                                         timeout=self.transfer_timeout)
+        except httpx.HTTPStatusError as exc:
+            if 400 <= exc.response.status_code < 500 and exc.response.status_code != 429:
+                raise RefusedAttachment(upload.name, f"{exc.response.status_code}: {exc.response.text[:200]}") from exc
+            raise PlatformError(f"{self.name}: upload {upload.name}: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise PlatformError(f"{self.name}: upload {upload.name}: {exc}") from exc
+
+    async def fetch_file(self, username: str, file_id: str) -> AsyncIterator[bytes]:
+        rest = self._bots[username].rest
+        try:
+            async with rest.stream_file(file_id, timeout=self.transfer_timeout) as r:
+                if r.status_code in (403, 404):
+                    raise KeyError(file_id)
+                r.raise_for_status()
+                async for chunk in r.aiter_bytes():
+                    yield chunk
+        except httpx.HTTPError as exc:
+            raise PlatformError(f"{self.name}: file {file_id}: {exc}") from exc
+
+    async def typing(self, username: str, room_id: str, thread: str | None) -> None:
+        bot = self._bots.get(username)
+        if bot is None or bot.ws is None:
+            return
+        try:
+            await bot.ws.typing(room_id)
+        except Exception as exc:  # noqa: BLE001 - best effort by contract
+            logger.debug("%s: typing not sent: %s", self.name, exc)
+
+    def _undecided(self, room_id: str, raw: dict) -> str:
+        """The author's user id when the configuration has no word on the author's kind
+        and the platform's hint (``type``, ``roles``) is wanted; empty otherwise."""
+        roster = self._rosters.get(room_id)
+        u = raw.get("u") or {}
+        name = u.get("username", "")
+        if roster is not None and (name in roster.bots or roster.is_person(name)):
+            return ""
+        return str(u.get("_id") or "")
+
+    async def _authors(self, bot: _Bot, room_id: str, page: list[dict]) -> None:
+        """The user documents a page's undecided authors need, in one call."""
+        await bot.rest.users([uid for uid in (self._undecided(room_id, m) for m in page) if uid])
+
+    async def _normalize(self, bot: _Bot, room_id: str, raw: dict) -> Post | None:
+        roster = self._rosters.get(room_id) or Roster(())
+        uid = self._undecided(room_id, raw)
+        author = await bot.rest.user(uid) if uid else {}
+        return normalize(raw, author, roster, self._known(room_id))
+
+    def _seen_live(self, room_id: str, post: Post) -> None:
+        """The newest position a connection delivered: what a resync starts after. A
+        history read does not move it; the connection did not see those."""
+        if room_id not in self._last or post.position > self._last[room_id]:
+            self._last[room_id] = post.position
+
+    # ── the websocket ───────────────────────────────────────────────────────
+
+    def _frame_handler(self, bot: _Bot):
+        async def handle(frame: dict) -> None:
+            fields = frame.get("fields") or {}
+            args = fields.get("args") or []
+            collection = frame.get("collection")
+            if collection == "stream-room-messages" and args and isinstance(args[0], dict):
+                raw, meta = args[0], (args[1] if len(args) > 1 and isinstance(args[1], dict) else {})
+                if meta.get("roomParticipant") is False:
+                    return  # a public room the account can read without being in it
+                room_id = raw.get("rid", "")
+                if room_id not in self._rosters:
+                    if room_id not in bot.rooms:  # a join this connection never saw: the resync will not walk it
+                        logger.warning("%s: %r saw a message in %s, a room it was not told it joined", self.name,
+                                       bot.username, room_id)
+                    return
+                post = await self._normalize(bot, room_id, raw)
+                if post is None:
+                    return
+                last = self._last.get(room_id)
+                if last is not None and post.position < last:
+                    return  # sent again: an edit, a reaction, a thread's parent — the log holds it
+                self._seen_live(room_id, post)
+                await self.on_event(Posted(room_id, post, seen_by=bot.username))
+            elif collection == "stream-notify-user" and str(fields.get("eventName", "")).endswith("/subscriptions-changed") \
+                    and len(args) >= 2 and isinstance(args[1], dict):
+                # the bot's own memberships, from its own stream: ``inserted`` for a room it
+                # was added to or that was made around it, ``removed`` when it is out
+                change, sub = args[0], args[1]
+                room_id, kind = sub.get("rid", ""), sub.get("t", "")
+                if change not in ("inserted", "removed") or not room_id or kind not in KINDS:
+                    return
+                joined = change == "inserted"
+                (bot.rooms.add if joined else bot.rooms.discard)(room_id)
+                self._kinds[room_id] = kind
+                # created: a direct room exists from the moment its first member opens it,
+                # so every post it will hold comes after this join; a channel has a past
+                await self.on_event(Membership(room_id, bot.username, joined, created=joined and kind == "d"))
+        return handle
+
+    def _resync_handler(self, bot: _Bot):
+        def resync() -> Awaitable[None]:
+            """After a reconnect: what the connection missed, re-emitted as posts, oldest
+            first. The floors are taken at the call, not in the coroutine: the socket is
+            live again, and a post it delivers while the walk is still paging is newer
+            than the outage, not where a room's gap starts."""
+            floors = dict(self._last)
+
+            async def walk() -> None:
+                for room_id in list(bot.rooms):
+                    if room_id not in self._rosters:
+                        continue
+                    try:
+                        for post in await self._outage(room_id, floors.get(room_id)):
+                            self._seen_live(room_id, post)
+                            await self.on_event(Posted(room_id, post, seen_by=bot.username))
+                    except Exception:  # noqa: BLE001
+                        logger.exception("%s: resync of %s failed", self.name, room_id)
+            return walk()
+        return resync
+
+    async def _outage(self, room_id: str, floor: Position | None) -> list[Post]:
+        """Every post above ``floor``, oldest first. The platform pages from the newest
+        end, so the outage is read top-down to the floor and held until the floor is
+        reached: a page that fails leaves the floor where it was for the next
+        reconnect. A room with no floor (never read) gets its newest page, as a first
+        read would."""
+        pages: list[list[Post]] = []
+        before: Position | None = None
+        while True:
+            page = await self.history(room_id, after=floor, before=before)
+            if not page:
+                break
+            pages.append(page)
+            if floor is None:
+                break
+            before = page[0].position
+        return [post for page in reversed(pages) for post in page]
+
+
+def _room_info(room: dict, me: str) -> RoomInfo:
+    """A room from ``rooms.get``, ``rooms.info`` or a subscription: ``c`` and ``p`` are
+    channels named by ``name``; ``d`` is a 1:1 DM named for the counterpart, or a group
+    message when it has more than two members."""
+    archived = bool(room.get("archived"))
+    if room.get("t") == "d":
+        others = [u for u in room.get("usernames") or [] if u != me]
+        if len(others) > 1:
+            return RoomInfo(room["_id"], room.get("fname") or ", ".join(others), "group", archived=archived)
+        return RoomInfo(room["_id"], others[0] if others else (room.get("name") or ""), "dm", archived=archived)
+    return RoomInfo(room["_id"], room.get("name") or room.get("fname") or "", archived=archived)

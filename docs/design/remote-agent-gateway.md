@@ -704,7 +704,7 @@ New top-level package, old `gateway/` frozen until cutover.
 
 ```
 coop/                 the new daemon: connectors moved in, roomsim core ported, doorbell API, CLI
-  connectors/         copied from gateway/connectors (mattermost, rocketchat) until §7 step 6, so the frozen daemon keeps importing its own; script and voice are not copied
+  connectors/         one package per platform (mattermost, rocketchat), each written against the platform as probed — a REST client, a websocket, a normaliser, the connector — behind one protocol (base.py); the frozen daemon keeps its own gateway/connectors until §7 step 6; script and voice are not brought over
   room/               gateway.py, model.py, classifier.py, controls.py, envelope.py, prompt.py from tools/roomsim
   doorbell/           the HTTP API (api.py) and its TLS (tls.py)
   agent/              the agent's side, importing no gateway code: the HTTP client (client.py) and the

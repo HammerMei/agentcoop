@@ -21,6 +21,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
+import httpx
+
 from ..config import Server
 from ..room.model import Position, Post, Upload
 from ..room.roster import Roster
@@ -37,6 +39,14 @@ class Credential:
 
     token: str = field(default="", repr=False)
     password: str = field(default="", repr=False)
+
+
+class PasswordRefused(httpx.HTTPError):
+    """The server refused a bot's password once; its connector tries no login again
+    until a restart, since each failed login counts toward the account's lockout
+    (#227). An ``HTTPError``, so every seam that turns the client's failures into
+    :class:`~coop.room.platform.PlatformError` turns this one too."""
+
 
 # the length of a group message's handle digest; the legacy gateway's choice, kept so a
 # room's handle reads the same under both

@@ -25,15 +25,9 @@ from typing import Any
 
 import httpx
 
-from ..base import Credential
+from ..base import Credential, PasswordRefused
 
 logger = logging.getLogger(__name__)
-
-
-class PasswordRefused(httpx.HTTPError):
-    """The server refused the password once; no login is tried again until a restart.
-    An ``HTTPError``, so every seam that turns the client's failures into
-    :class:`PlatformError` turns this one too."""
 
 
 class MattermostREST:

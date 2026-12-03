@@ -2,9 +2,10 @@
 
 Four sections. ``servers`` are the chat servers and, under each, the ``bots``: the
 accounts the gateway posts as, keyed by agent name, each with its own ``owners``
-(the server's ``owners`` by default). A bot's ``token_file`` holds a bearer token;
-``password_file`` the account's password instead, for a server that gives out no
-tokens (the connector logs in with it). A bot with neither is roster only (another
+(the server's ``owners`` by default). A bot's ``token_file`` holds a bearer token
+(Mattermost: a bot access token or a personal access token; Rocket.Chat: a personal
+access token); ``password_file`` the account's password instead, for a server that
+gives out no tokens (the connector logs in with it). A bot with neither is roster only (another
 gateway's, or nobody's, §3.1): the gateway knows it is a bot and never speaks for
 it. A server's ``verify_tls: false`` turns certificate checking off for a lab's
 self-signed certificate; the daemon says so at start. ``agents`` are the remote agents, each with the bearer token
@@ -91,8 +92,9 @@ class ConfigError(ValueError):
 @dataclass(frozen=True)
 class Bot:
     """One agent's account on one server. ``token_file`` holds a bearer token (a bot
-    access token or a personal access token), ``password_file`` the account's password
-    for the platform's login call; one of the two, or neither for a roster-only bot."""
+    access token or a personal access token on Mattermost, a personal access token on
+    Rocket.Chat), ``password_file`` the account's password for the platform's login
+    call; one of the two, or neither for a roster-only bot."""
 
     agent: str
     username: str
