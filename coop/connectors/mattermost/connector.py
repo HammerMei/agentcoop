@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import ssl
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
 import httpx
@@ -92,10 +92,11 @@ class MattermostConnector:
             bot.rooms = {c["id"] for c in listed if c.get("id")}
             channels = [c for c in listed if c.get("type") in ("D", "G") or c.get("team_id") == team_id]
             rooms = [await self._room_info(rest, c, bot.user_id) for c in channels]
-            # the token is read at each (re)connect: a session token a login replaced is picked up
+            # the token is read at each (re)connect, after ``check_session`` has renewed it
+            # if the server forgot the session: the challenge carries a live one (#226)
             context = insecure_context() if self.server.url.startswith("https") and not verify else None
             bot.ws = self._websocket(self.server.url, lambda: rest.token, self._frame_handler(bot),
-                                     self._resync_handler(bot), tls=context)
+                                     self._resync_handler(bot), tls=context, refresh=rest.check_session)
             await bot.ws.start()
         except Exception:
             await rest.close()
@@ -320,20 +321,28 @@ class MattermostConnector:
         return handle
 
     def _resync_handler(self, bot: _Bot):
-        async def resync() -> None:
+        def resync() -> Awaitable[None]:
             """After a reconnect: what the connection missed, re-emitted as posts. The
-            room log drops what it already holds."""
-            for room_id in list(bot.rooms):
-                if room_id not in self._rosters:
-                    continue
-                try:
-                    while True:  # every page the socket missed, not the first one
-                        page = await self.history(room_id, after=self._last.get(room_id))
-                        for post in page:
-                            self._seen_live(room_id, post)
-                            await self.on_event(Posted(room_id, post, seen_by=bot.username))
-                        if not page:
-                            break
-                except Exception:  # noqa: BLE001
-                    logger.exception("%s: resync of %s failed", self.name, room_id)
+            room log drops what it already holds. The floors are taken at the call, not in
+            the coroutine: the socket is live again, and a post it delivers while the walk
+            is still paging is newer than the outage, not where a room's gap starts."""
+            floors = dict(self._last)
+
+            async def walk() -> None:
+                for room_id in list(bot.rooms):
+                    if room_id not in self._rosters:
+                        continue
+                    after = floors.get(room_id)
+                    try:
+                        while True:  # every page the socket missed, not the first one
+                            page = await self.history(room_id, after=after)
+                            for post in page:
+                                self._seen_live(room_id, post)
+                                await self.on_event(Posted(room_id, post, seen_by=bot.username))
+                            if not page:
+                                break
+                            after = page[-1].position
+                    except Exception:  # noqa: BLE001
+                        logger.exception("%s: resync of %s failed", self.name, room_id)
+            return walk()
         return resync

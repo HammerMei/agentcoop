@@ -4,10 +4,14 @@ from the frozen gateway's client without its per-channel queues: ordering is the
 service's job (one queue per room), and this layer only hands every event over.
 
 Mattermost facts the frozen client established and this one keeps: a ``posted``
-event's ``data.post`` and ``data.mentions`` are JSON-encoded strings; the server
-does not ack the handshake, success shows as events arriving; the library's
+event's ``data.post`` and ``data.mentions`` are JSON-encoded strings; the library's
 transport ping keeps the connection alive and raises ``ConnectionClosed`` on a
-dead peer.
+dead peer. One the frozen client had wrong, probed on 11.7.0 (2026-12-02): the
+server does ack the challenge — a ``hello`` event, then ``{"status": "OK",
+"seq_reply": <seq>}`` — and drops the connection within seconds after a challenge
+with a dead token, with no close frame. A session revoked while the socket is open
+leaves it open (CVE-2026-9162 on 11.7.0); what a session's natural expiry does to
+an open socket is unobserved (180 days on the lab).
 """
 
 from __future__ import annotations
@@ -25,22 +29,47 @@ logger = logging.getLogger(__name__)
 
 OnFrame = Callable[[dict], Awaitable[None]]
 OnReconnect = Callable[[], Awaitable[None]]
+Refresh = Callable[[], Awaitable[None]]
+
+ACK_TIMEOUT = 5.0  # seconds to wait for the challenge's ack before assuming an older server that sends none
+
+
+def _frame(raw: str | bytes) -> dict | None:
+    """The frame as a dict, or None for what is not one."""
+    try:
+        frame = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return frame if isinstance(frame, dict) else None
+
+
+class AuthenticationRefused(ConnectionError):
+    """The challenge was answered with a failure, or the connection was dropped before
+    the ack — a dead token on 11.7.0, or the transport; the reconnect's refresh tells
+    them apart by renewing or re-proving the session before the next challenge."""
 
 
 class MattermostWebSocket:
     def __init__(self, url: str, token: Callable[[], str], on_frame: OnFrame, on_reconnect: OnReconnect | None = None,
-                 max_backoff: float = 60.0, tls: ssl.SSLContext | None = None) -> None:
+                 max_backoff: float = 60.0, tls: ssl.SSLContext | None = None,
+                 refresh: Refresh | None = None) -> None:
         """``token`` is read at every (re)connect, so a session token the REST client
-        replaced after a login is the one the next connection authenticates with.
-        ``tls`` is the context a ``wss`` connection uses (``None``: the library's default,
-        which verifies); it is passed only then, as the library refuses one for ``ws``."""
+        replaced after a login is the one the next connection authenticates with;
+        ``refresh`` runs before each reconnect's challenge so that replacement has
+        happened — a session the server forgot is renewed first, not found dead by the
+        challenge and renewed by the resync after it (#226). ``tls`` is the context a
+        ``wss`` connection uses (``None``: the library's default, which verifies); it
+        is passed only then, as the library refuses one for ``ws``."""
         scheme = "wss" if url.startswith("https") else "ws"
         self.ws_url = scheme + "://" + url.split("://", 1)[-1].rstrip("/") + "/api/v4/websocket"
         self._token = token
         self._tls = tls if scheme == "wss" else None
         self._on_frame = on_frame
         self._on_reconnect = on_reconnect
+        self._refresh = refresh
         self._max_backoff = max_backoff
+        self.reconnect_delay = 1.0  # the first wait; doubled up to ``max_backoff``
+        self._no_ack_said = False
         self._ws: Any = None
         self._seq = 1
         self._running = False
@@ -75,10 +104,45 @@ class MattermostWebSocket:
     async def _connect(self) -> None:
         self._ws = await websockets.connect(self.ws_url, **({} if self._tls is None else {"ssl": self._tls}))
         try:
+            seq = self._seq
             await self._send({"action": "authentication_challenge", "data": {"token": self._token()}})
+            await self._acknowledged(seq)
         except Exception:
             await self._close()
             raise
+
+    async def _acknowledged(self, seq: int) -> None:
+        """The challenge's ack, so a dead token fails here, loudly, instead of showing as
+        a connection that receives nothing. Events sent before the ack (``hello``) go to
+        the handler as any other, except a ``posted``: the resync that follows a reconnect
+        starts after the newest post the handler has seen, and one delivered here would
+        put it after the outage. The resync reads it instead. No ack within ``ACK_TIMEOUT``
+        is taken as an older server that sends none, with a warning."""
+        deadline = asyncio.get_running_loop().time() + ACK_TIMEOUT
+        while True:
+            try:
+                raw = await asyncio.wait_for(self._ws.recv(), timeout=max(deadline - asyncio.get_running_loop().time(), 0))
+            except asyncio.TimeoutError:
+                if not self._no_ack_said:  # once: a server that sends none sends none at every connect
+                    logger.warning("%s: no answer to the authentication challenge in %.0fs; assuming it was accepted",
+                                   self.ws_url, ACK_TIMEOUT)
+                    self._no_ack_said = True
+                return
+            except websockets.exceptions.ConnectionClosed as exc:
+                raise AuthenticationRefused("the connection was dropped after the authentication challenge "
+                                            "(a dead token on 11.7.0, or the transport)") from exc
+            frame = _frame(raw)
+            if frame is None:
+                continue
+            if frame.get("seq_reply") == seq:
+                if frame.get("status") == "OK":
+                    return
+                raise AuthenticationRefused(f"authentication refused: {frame.get('error') or frame}")
+            if "event" in frame and frame["event"] != "posted":
+                try:
+                    await self._on_frame(frame)
+                except Exception:  # noqa: BLE001 - as in the listen loop
+                    logger.exception("websocket frame not handled: %r", frame.get("event"))
 
     async def _close(self) -> None:
         if self._ws is not None:
@@ -120,18 +184,26 @@ class MattermostWebSocket:
                 await self._reconnect()
 
     async def _reconnect(self) -> None:
-        delay = 1.0
+        delay = self.reconnect_delay
+        last = ""
         while self._running:
             logger.info("reconnecting to %s in %.0fs", self.ws_url, delay)
             await asyncio.sleep(delay)
             try:
+                if self._refresh is not None:
+                    await self._refresh()  # the session first: a login here is what the challenge then carries
                 await self._connect()
             except Exception as exc:  # noqa: BLE001
-                logger.warning("reconnect failed: %s", exc)
+                message = f"{type(exc).__name__}: {exc}"
+                # the same failure again (a refused password, a server that is down) is one
+                # WARNING, then DEBUG: the log says it once, not every backoff step
+                logger.log(logging.DEBUG if message == last else logging.WARNING, "reconnect failed: %s", message)
+                last = message
                 delay = min(delay * 2, self._max_backoff)
                 continue
             logger.info("reconnected to %s", self.ws_url)
             if self._on_reconnect is not None:
-                # not awaited on this task: a long resync must not stall the frames
+                # called here, before the listen loop takes a frame of the new connection,
+                # and not awaited on this task: a long resync must not stall the frames
                 asyncio.create_task(self._on_reconnect(), name="mattermost ws resync")
             return

@@ -8,6 +8,10 @@ Mattermost quirk) before the first JSON call, and again when a call answers 401,
 a session expires; that call is then made once more. A file upload answered 401
 renews the session too but is not repeated: its chunks cannot be sent again, so that
 call fails and the next one works. A download's 401 is left to the next JSON call.
+A login the server refuses (the password changed on the server, not in the file) is
+the last one tried: every later call fails with :class:`PasswordRefused` without a
+request, since each failed login counts toward Mattermost's lockout (#227); the fix
+is the file and a restart (a reload keeps a connected bot's credentials).
 ``verify=False`` skips the certificate check (``verify_tls`` in the configuration),
 for a lab's self-signed certificate.
 """
@@ -26,6 +30,12 @@ from ..base import Credential
 logger = logging.getLogger(__name__)
 
 
+class PasswordRefused(httpx.HTTPError):
+    """The server refused the password once; no login is tried again until a restart.
+    An ``HTTPError``, so every seam that turns the client's failures into
+    :class:`PlatformError` turns this one too."""
+
+
 class MattermostREST:
     def __init__(self, url: str, username: str, credential: Credential, timeout: float = 30.0,
                  transport: httpx.AsyncBaseTransport | None = None, verify: bool = True) -> None:
@@ -35,6 +45,7 @@ class MattermostREST:
         self._client = httpx.AsyncClient(base_url=f"{self.url}/api/v4", timeout=timeout, transport=transport,
                                          verify=verify)
         self._token = ""
+        self._refused = ""  # the refusal's text once a login was refused; no login after that
         if credential.token:
             self._use(credential.token)
         self._login_lock = asyncio.Lock()
@@ -60,7 +71,12 @@ class MattermostREST:
         header becomes the bearer."""
         r = await self._client.post("/users/login", json={"login_id": self.username,
                                                           "password": self._credential.password})
-        if r.status_code >= 400:  # the body says whether the password is wrong or the account locked
+        if r.status_code in (401, 403):  # the body says whether the password is wrong or the account locked
+            self._refused = f"POST /users/login: {r.status_code}: {r.text[:200]}"
+            logger.error("%s: the password was refused (%s); not logging in again — each failed login counts "
+                         "toward the account's lockout. Fix password_file and restart", self.username, self._refused)
+            raise PasswordRefused(self._refused)
+        if r.status_code >= 400:  # the server's own trouble: not held against the password
             raise httpx.HTTPStatusError(f"POST /users/login: {r.status_code}: {r.text[:200]}", request=r.request,
                                         response=r)
         token = r.headers.get("Token", "")
@@ -71,13 +87,23 @@ class MattermostREST:
     async def _login_unless_replaced(self, sent: str) -> None:
         """A login, unless another call already replaced the token ``sent`` was made with."""
         async with self._login_lock:
+            if self._refused:
+                raise PasswordRefused(self._refused)
             if self._token == sent:
                 if sent:
                     logger.warning("%s: the session token was refused; logging in again (the websocket keeps the "
                                    "old session until it next reconnects)", self.username)
                 await self.login()
 
+    async def check_session(self) -> None:
+        """For the socket before it reconnects: a session the server has forgotten is
+        renewed here (a password), or found dead here (a token: the 401 is raised), so
+        the challenge that follows carries a live token."""
+        await self.me()
+
     async def _json(self, method: str, path: str, **kw) -> Any:
+        if self._refused:  # before any request: the dead session's token would only draw a 401
+            raise PasswordRefused(self._refused)
         if self._credential.password and not self._token:
             await self._login_unless_replaced("")
         sent = self._token
@@ -168,6 +194,8 @@ class MattermostREST:
         long to wait for the server between two chunks and for its answer after the
         last; the client's default otherwise."""
         headers = {"Content-Type": content_type or "application/octet-stream", "Content-Length": str(size)}
+        if self._refused:  # before the body is streamed: it could not be sent again
+            raise PasswordRefused(self._refused)
         sent = self._token
         r = await self._client.post("/files", params={"channel_id": channel_id, "filename": name},
                                     content=chunks, headers=headers, timeout=self._transfer(timeout))
@@ -185,6 +213,8 @@ class MattermostREST:
     def stream_file(self, file_id: str, timeout: float | None = None):
         """``async with`` for the file's response, its body read as a stream; ``timeout``
         as for :meth:`upload`."""
+        if self._refused:  # at the call, before the ``async with``: no request with the dead token
+            raise PasswordRefused(self._refused)
         return self._client.stream("GET", f"/files/{file_id}", timeout=self._transfer(timeout))
 
     def _transfer(self, timeout: float | None) -> httpx.Timeout | httpx.USE_CLIENT_DEFAULT.__class__:
