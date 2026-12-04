@@ -244,6 +244,7 @@ class FakeSocket:
         self.user_id = ""
         self.typed: list[tuple[str, str | None]] = []
         self.stopped = False
+        self.on_start: list[dict] = []  # frames the handshake hands over before ``start`` returns
 
     def __call__(self, url, token, on_frame, on_reconnect=None, tls=None, refresh=None):
         self.token, self.tls, self.refresh = token, tls, refresh  # ``token`` is the provider the connector hands over
@@ -253,7 +254,8 @@ class FakeSocket:
         return self
 
     async def start(self) -> None:
-        pass
+        for frame in self.on_start:
+            await self.on_frame(frame)
 
     async def stop(self) -> None:
         self.stopped = True
@@ -825,7 +827,8 @@ async def test_a_token_credentials_dead_token_is_found_by_the_session_check_with
 
 
 def _ack_server(record: list, close_after: set[int] = frozenset(), refuse: set[str] = frozenset(),
-                fail: set[str] = frozenset(), silent: bool = False, post_before_ack: bool = False):
+                fail: set[str] = frozenset(), silent: bool = False, post_before_ack: bool = False,
+                after_ack: list | None = None):
     """A Mattermost-shaped websocket end: ``hello``, then the challenge's ack (``OK``; a
     ``FAIL`` for a token in ``fail``; a drop for one in ``refuse``, as 11.7.0 does for a
     dead one; nothing at all when ``silent``). Connections are numbered from 0 in the
@@ -852,6 +855,8 @@ def _ack_server(record: list, close_after: set[int] = frozenset(), refuse: set[s
         if post_before_ack:  # a broadcast that beat the ack out of the server
             await connection.send(json.dumps({"event": "posted", "data": {"post": "{}"}, "broadcast": {}, "seq": 0}))
         await connection.send(json.dumps({"status": "OK", "seq_reply": challenge["seq"]}))
+        for event in after_ack or ():  # what the server broadcasts once the connection is up
+            await connection.send(json.dumps(event))
         if n in close_after:
             await asyncio.sleep(0.05)
             await connection.close()
@@ -878,9 +883,11 @@ async def test_a_good_challenge_is_acknowledged_and_a_dead_token_is_refused_loud
             await bad.start()
         good = MattermostWebSocket(url, lambda: "good", on_frame)
         await good.start()
+        await asyncio.sleep(0.02)
         await good.stop()
     assert record == [("challenge", "dead"), ("challenge", "bad"), ("challenge", "good")]
-    assert frames == ["hello", "hello"]  # the events before an ack reach the handler, whatever the ack; not a posted
+    # the events before an accepted ack reach the handler (not a posted); a refused connection's never do
+    assert frames == ["hello"]
 
 
 async def test_a_server_that_never_acks_is_assumed_to_have_accepted_and_said_once(monkeypatch, caplog):
@@ -952,3 +959,192 @@ async def test_a_reconnect_refreshes_the_session_before_its_challenge_and_says_a
             await ws.stop()
     said = [r for r in caplog.records if "reconnect failed: PasswordRefused" in r.getMessage()]
     assert failures >= 3 and [r.levelno for r in said][:3] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
+
+
+# ── the reconnect seam (the Rocket.Chat socket's, kept the same) ─────────────
+
+
+async def test_a_resync_lists_the_channels_again_so_a_join_or_a_leave_during_the_outage_is_an_event(connected, caplog):
+    connector, mm, seen, _ = connected
+    glin, laomei = mm.ids["glin"], mm.ids["laomei"]
+    joined = mm.channel("joined-meanwhile", members=[glin, laomei])
+    mm.members["c03"].remove(laomei)  # out of the DM while the socket was down
+    connector.watch(joined, ROSTER)
+    first = mm.post(joined, glin, "@laomei_bot are you there")
+    await mm.sockets[0].on_reconnect()
+    assert seen[:2] == [Membership("c03", "laomei_bot", False), Membership(joined, "laomei_bot", True, created=False)]
+    assert [e.post.id for e in seen[2:]] == [first["id"]]  # the new channel's newest page, walked after the events
+    group = mm.channel("group", kind="G", members=[glin, laomei])
+    await mm.sockets[0].on_reconnect()
+    assert seen[-1] == Membership(group, "laomei_bot", True, created=True)  # a group message made around the bot
+    seen.clear()
+    mm.failure = httpx.ConnectError("down")
+    with caplog.at_level(logging.WARNING):
+        await mm.sockets[0].on_reconnect()
+    assert seen == [] and "channels not listed after the reconnect" in caplog.text
+    assert group in connector._bots["laomei_bot"].rooms  # the set as it was
+
+
+async def test_a_channel_joined_during_the_handshake_is_in_add_bots_list(mm):
+    connector, socket = _connector(mm)
+    glin, laomei = mm.ids["glin"], mm.ids["laomei"]
+    fresh = mm.channel("fresh", members=[glin])
+    socket.on_start = [{"event": "user_added", "data": {"user_id": laomei}, "broadcast": {"channel_id": fresh}}]
+    mm.members[fresh].append(laomei)  # the join the frame announces
+    rooms = await connector.add_bot("laomei_bot", Credential(token="tok-laomei"))
+    assert fresh in [r.id for r in rooms]  # listed after the socket opened, so the daemon hosts it from the list
+    await connector.stop()
+
+
+async def _until(condition, tries: int = 200) -> None:
+    for _ in range(tries):
+        await asyncio.sleep(0.01)
+        if condition():
+            return
+
+
+def _posted(post_id: str) -> dict:
+    return {"event": "posted", "data": {"post": json.dumps({"id": post_id, "channel_id": "c1"}), "channel_type": "O"},
+            "broadcast": {"channel_id": "c1"}, "seq": 1}
+
+
+async def test_a_frame_of_the_new_connection_waits_for_the_resync_and_a_dropped_connections_frames_are_not_handled():
+    """One test for the seam: after a drop, a frame still queued behind a slow handler is
+    the old connection's and is not handled; the new connection's first frame waits for
+    the resync; a reconnect cancels a walk still running; ``stop`` cancels it too."""
+    record: list = []
+    handled: list = []
+    slow = asyncio.Event()
+    walks: list = []
+    walk_release = asyncio.Event()
+
+    async def on_frame(frame):
+        handled.append(frame["event"] if frame["event"] != "posted" else json.loads(frame["data"]["post"])["id"])
+        if handled[-1] == "first":
+            await slow.wait()  # a slow handler: the next frame waits in the queue
+
+    def resync():
+        walks.append("start")
+
+        async def walk():
+            try:
+                await walk_release.wait()
+            except asyncio.CancelledError:
+                walks.append("cancelled")
+                raise
+            walks.append("done")
+        return walk()
+
+    async def refresh():
+        pass
+
+    async with websockets.serve(_ack_server(record, after_ack=[_posted("first"), _posted("second")]), "127.0.0.1", 0) as server:
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        ws = MattermostWebSocket(url, lambda: "t", on_frame, resync, refresh=refresh)
+        ws.reconnect_delay = 0.01
+        await ws.start()
+        await asyncio.sleep(0.05)
+        assert handled == ["hello", "first"]  # "second" queued behind the slow handler
+        await ws._ws.close()  # the connection drops with "second" still queued
+        await _until(lambda: walks == ["start"])
+        slow.set()
+        await asyncio.sleep(0.05)
+        assert handled == ["hello", "first"]  # "second" was the dropped connection's; the new connection's frames wait
+        await ws._ws.close()  # a second drop while the walk is still running
+        await _until(lambda: walks.count("start") == 2 and "cancelled" in walks)
+        assert sorted(walks) == ["cancelled", "start", "start"]  # the new walk's start precedes the old one's cancel step
+        walk_release.set()
+        await asyncio.sleep(0.05)
+        assert walks[-1] == "done" and handled == ["hello", "first", "hello", "first", "second"]  # the third connection's, after its walk
+        walk_release.clear()
+        await ws._ws.close()
+        await _until(lambda: walks[-1] == "start")
+        await ws.stop()  # the walk still waiting is cancelled with the connection
+        assert walks[-1] == "cancelled" and ws._resync is None
+
+
+async def test_a_frame_queued_during_the_backoff_is_the_dropped_connections_and_a_failed_resync_does_not_block_stop():
+    """The dropped connection is closed before the backoff, so a frame still queued is
+    nobody's; a resync whose coroutine raised is said at ``stop`` and the close goes on."""
+    record: list = []
+    handled: list = []
+    slow = asyncio.Event()
+    walks: list = []
+
+    async def on_frame(frame):
+        handled.append(frame["event"] if frame["event"] != "posted" else json.loads(frame["data"]["post"])["id"])
+        if handled[-1] == "first":
+            await slow.wait()
+
+    def resync():
+        walks.append(1)
+
+        async def walk():
+            raise RuntimeError("a membership event the service refused")
+        return walk()
+
+    async def refresh():
+        pass
+
+    async with websockets.serve(_ack_server(record, after_ack=[_posted("first"), _posted("second")]), "127.0.0.1", 0) as server:
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        ws = MattermostWebSocket(url, lambda: "t", on_frame, resync, refresh=refresh)
+        ws.reconnect_delay = 0.3  # a backoff long enough for the handler to be released inside it
+        await ws.start()
+        await asyncio.sleep(0.05)
+        assert handled == ["hello", "first"]
+        await ws._ws.close()
+        await asyncio.sleep(0.05)
+        assert ws._ws is None  # closed before the backoff, not at the reconnect
+        slow.set()
+        await asyncio.sleep(0.05)
+        assert handled == ["hello", "first"]  # "second" was queued during the backoff: the dropped connection's
+        await _until(lambda: len(walks) == 1 and ws._resync is not None and ws._resync.done())
+        await ws.stop()  # the walk raised: logged, and the socket still closes
+        assert ws._ws is None and ws._resync is None
+
+
+async def test_a_relist_that_fails_while_describing_a_room_keeps_the_old_set_and_a_foreign_teams_join_is_nobodys(connected):
+    connector, mm, seen, _ = connected
+    glin, laomei = mm.ids["glin"], mm.ids["laomei"]
+    stranger = mm.user("stranger")
+    dm = mm.channel(f"{stranger}__{laomei}", kind="D", members=[stranger, laomei])  # the counterpart not cached: a user call
+    mm.not_found_users = True  # that call fails
+    mm.failure = None
+    original = mm.handle
+
+    async def failing_user_lookup(request):
+        if request.url.path == f"/api/v4/users/{stranger}":
+            raise httpx.ConnectError("gone")
+        return await original(request)
+
+    connector._bots["laomei_bot"].rest._client._transport = httpx.MockTransport(failing_user_lookup)
+    await mm.sockets[0].on_reconnect()
+    assert seen == [] and dm not in connector._bots["laomei_bot"].served  # the listing failed whole: the old set stays
+    connector._bots["laomei_bot"].rest._client._transport = httpx.MockTransport(original)
+    await mm.sockets[0].on_reconnect()
+    assert seen == [Membership(dm, "laomei_bot", True, created=True)]  # found by the next reconnect
+    seen.clear()
+    foreign = mm.channel("other-teams", members=[glin, laomei], team_id="team2")
+    await mm.sockets[0].on_reconnect()
+    assert seen == [] and foreign in connector._bots["laomei_bot"].rooms and foreign not in connector._bots["laomei_bot"].served
+
+
+async def test_a_membership_change_the_daemon_could_not_take_at_the_reconnect_is_found_again_at_the_next(connected, caplog):
+    connector, mm, seen, _ = connected
+    glin, laomei = mm.ids["glin"], mm.ids["laomei"]
+    joined = mm.channel("joined-meanwhile", members=[glin, laomei])
+    original = connector.on_event
+
+    async def refusing(event):
+        if isinstance(event, Membership):
+            raise OSError("state: no space left on device")
+        await original(event)
+
+    connector.on_event = refusing
+    with caplog.at_level(logging.ERROR):
+        await mm.sockets[0].on_reconnect()
+    assert "a membership change found at the reconnect was not taken" in caplog.text
+    connector.on_event = original
+    await mm.sockets[0].on_reconnect()
+    assert seen == [Membership(joined, "laomei_bot", True, created=False)]  # the baseline stayed: found again

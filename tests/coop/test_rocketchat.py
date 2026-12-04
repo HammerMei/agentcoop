@@ -1271,9 +1271,11 @@ async def test_a_direct_room_with_the_bot_alone_is_named_for_the_bot_both_ways(r
     await connector.stop()
 
 
-async def test_a_resync_lists_the_rooms_again_so_a_join_or_a_leave_during_the_outage_is_an_event(connected, caplog):
+async def test_a_resync_lists_the_rooms_again_so_a_join_or_a_leave_during_the_outage_is_an_event(connected, caplog,
+                                                                                                 monkeypatch):
     """The stream does not replay ``subscriptions-changed`` for an outage: the list is
     the truth at reconnect, and the outage of a room joined meanwhile is read too."""
+    monkeypatch.setattr(connector_module, "RESYNC_BACKOFF", 0.001)  # the last reconnect's walks fail three times
     connector, rc, seen, _ = connected
     glin, laomei = rc.ids["glin"], rc.ids["laomei"]
     joined = rc.room("joined-meanwhile", members=[glin, laomei])
@@ -1437,3 +1439,23 @@ async def test_frames_of_a_dropped_connection_are_not_handled_after_the_reconnec
         await asyncio.sleep(0.05)
         assert handled == ["first", "third"]  # "second" belonged to the dropped connection: not handled
         await ws.stop()
+
+
+async def test_a_membership_change_the_daemon_could_not_take_at_the_reconnect_is_found_again_at_the_next(connected, caplog):
+    connector, rc, seen, _ = connected
+    glin, laomei = rc.ids["glin"], rc.ids["laomei"]
+    joined = rc.room("joined-meanwhile", members=[glin, laomei])
+    original = connector.on_event
+
+    async def refusing(event):
+        if isinstance(event, Membership):
+            raise OSError("state: no space left on device")
+        await original(event)
+
+    connector.on_event = refusing
+    with caplog.at_level(logging.ERROR):
+        await rc.sockets[0].on_reconnect()
+    assert "a membership change found at the reconnect was not taken" in caplog.text
+    connector.on_event = original
+    await rc.sockets[0].on_reconnect()
+    assert seen == [Membership(joined, "laomei_bot", True, created=False)]

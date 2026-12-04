@@ -12,6 +12,16 @@ server does ack the challenge — a ``hello`` event, then ``{"status": "OK",
 with a dead token, with no close frame. A session revoked while the socket is open
 leaves it open (CVE-2026-9162 on 11.7.0); what a session's natural expiry does to
 an open socket is unobserved (180 days on the lab).
+
+The reconnect seam, in one place (the Rocket.Chat socket's, kept the same): the
+connection is read by one task and its frames handled by another, and a frame
+belongs to the connection that carried it. When a connection drops, its frames still
+queued or held are not handled — the resync that follows the reconnect re-reads
+their posts (the floors move only as frames are handled) and the relist re-derives
+their memberships — and a frame of the new connection is handled only once that
+resync has emitted the outage, so the outage reaches the room before the live posts
+that followed it. One resync at a time: the next reconnect cancels the one still
+walking and starts another from its floors.
 """
 
 from __future__ import annotations
@@ -74,6 +84,9 @@ class MattermostWebSocket:
         self._seq = 1
         self._running = False
         self._task: asyncio.Task | None = None
+        self._frames: asyncio.Queue[tuple[Any, dict]] = asyncio.Queue()  # (its connection, frame), for the handler's task
+        self._handler: asyncio.Task | None = None
+        self._resync: asyncio.Task | None = None  # the last reconnect's, cancelled by the next or by ``stop``
 
     async def start(self) -> None:
         """Connect and authenticate now (so a bad token fails the bot's ``add_bot``),
@@ -81,16 +94,21 @@ class MattermostWebSocket:
         await self._connect()
         self._running = True
         self._task = asyncio.create_task(self._listen(), name=f"mattermost ws {self.ws_url}")
+        self._handler = asyncio.create_task(self._dispatch_frames(), name=f"mattermost ws frames {self.ws_url}")
 
     async def stop(self) -> None:
         self._running = False
-        if self._task is not None:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-            self._task = None
+        for name in ("_task", "_handler", "_resync"):
+            task = getattr(self, name)
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:  # noqa: BLE001 - a resync that had failed: said, and the shutdown goes on
+                    logger.exception("%s task failed", name.strip("_"))
+                setattr(self, name, None)
         await self._close()
 
     async def typing(self, channel_id: str, parent_id: str | None = None) -> None:
@@ -113,11 +131,11 @@ class MattermostWebSocket:
 
     async def _acknowledged(self, seq: int) -> None:
         """The challenge's ack, so a dead token fails here, loudly, instead of showing as
-        a connection that receives nothing. Events sent before the ack (``hello``) go to
-        the handler as any other, except a ``posted``: the resync that follows a reconnect
-        starts after the newest post the handler has seen, and one delivered here would
-        put it after the outage. The resync reads it instead. No ack within ``ACK_TIMEOUT``
-        is taken as an older server that sends none, with a warning."""
+        a connection that receives nothing. Events sent before the ack (``hello``) are
+        queued for the handler as any other, except a ``posted``: the resync that follows
+        a reconnect starts after the newest post the handler has seen, and one delivered
+        here would put it after the outage. The resync reads it instead. No ack within
+        ``ACK_TIMEOUT`` is taken as an older server that sends none, with a warning."""
         deadline = asyncio.get_running_loop().time() + ACK_TIMEOUT
         while True:
             try:
@@ -139,10 +157,7 @@ class MattermostWebSocket:
                     return
                 raise AuthenticationRefused(f"authentication refused: {frame.get('error') or frame}")
             if "event" in frame and frame["event"] != "posted":
-                try:
-                    await self._on_frame(frame)
-                except Exception:  # noqa: BLE001 - as in the listen loop
-                    logger.exception("websocket frame not handled: %r", frame.get("event"))
+                self._frames.put_nowait((self._ws, frame))
 
     async def _close(self) -> None:
         if self._ws is not None:
@@ -170,10 +185,7 @@ class MattermostWebSocket:
                         continue
                     if not isinstance(frame, dict) or "event" not in frame:
                         continue  # seq_reply acks and the like
-                    try:
-                        await self._on_frame(frame)
-                    except Exception:  # noqa: BLE001 - one bad frame must not end the connection
-                        logger.exception("websocket frame not handled: %r", frame.get("event"))
+                    self._frames.put_nowait((self._ws, frame))
             except asyncio.CancelledError:
                 raise
             except websockets.exceptions.ConnectionClosed as exc:
@@ -181,7 +193,27 @@ class MattermostWebSocket:
             except Exception:  # noqa: BLE001
                 logger.exception("websocket listen failed")
             if self._running:
+                await self._close()  # the dropped connection is no connection: its queued frames are not handled
                 await self._reconnect()
+
+    async def _dispatch_frames(self) -> None:
+        """The handler's task: every event the reader queued, in order. A reconnect's
+        resync emits the outage first: a frame of the new connection waits for the walk,
+        since a live post handled before the outage would start a turn whose cursor the
+        outage then falls under, and would move the mark a walk cancelled by the next
+        reconnect is retaken from. A frame of a connection that dropped meanwhile is not
+        handled: the resync and the relist cover it, and handled late it would undo
+        what the relist found."""
+        while True:
+            ws, frame = await self._frames.get()
+            while self._resync is not None and not self._resync.done():  # again after a cancel-and-replace
+                await asyncio.wait({self._resync})
+            if ws is not self._ws:
+                continue
+            try:
+                await self._on_frame(frame)
+            except Exception:  # noqa: BLE001 - one bad frame must not end the connection
+                logger.exception("websocket frame not handled: %r", frame.get("event"))
 
     async def _reconnect(self) -> None:
         delay = self.reconnect_delay
@@ -203,7 +235,11 @@ class MattermostWebSocket:
                 continue
             logger.info("reconnected to %s", self.ws_url)
             if self._on_reconnect is not None:
-                # called here, before the listen loop takes a frame of the new connection,
-                # and not awaited on this task: a long resync must not stall the frames
-                asyncio.create_task(self._on_reconnect(), name="mattermost ws resync")
+                # called here, before the reader takes a frame of the new connection, and
+                # not awaited on this task: the handler waits for it, the reader does not.
+                # One at a time: the walk a flapping connection left running is cancelled,
+                # the new one reads from its floors
+                if self._resync is not None and not self._resync.done():
+                    self._resync.cancel()
+                self._resync = asyncio.create_task(self._on_reconnect(), name="mattermost ws resync")
             return

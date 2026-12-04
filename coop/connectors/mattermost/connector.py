@@ -36,7 +36,8 @@ class _Bot:
     rest: MattermostREST
     ws: MattermostWebSocket | None = None
     user_id: str = ""
-    rooms: set[str] = field(default_factory=set)  # channel ids the account is a member of
+    rooms: set[str] = field(default_factory=set)  # channel ids the account is a member of, every team's
+    served: set[str] = field(default_factory=set)  # of those, the ones this connector serves (its team's, D and G)
 
 
 def insecure_context() -> ssl.SSLContext:
@@ -64,6 +65,7 @@ class MattermostConnector:
         self._rosters: dict[str, Roster] = {}
         self._members: dict[str, dict[str, MemberInfo]] = {}  # room id -> username -> member
         self._last: dict[str, Position] = {}  # room id -> newest position seen live
+        self._types: dict[str, str] = {}  # channel id -> type, from the listings
         self._team_id: str | None = None
 
     async def start(self) -> None:
@@ -87,22 +89,64 @@ class MattermostConnector:
             bot.user_id = me["id"]
             if me.get("username") != username:
                 raise ValueError(f"the token is {me.get('username')!r}'s, not {username!r}'s")
-            team_id = await self._team(rest)
-            listed = await rest.my_channels(bot.user_id)  # every team's: what the account is in
-            bot.rooms = {c["id"] for c in listed if c.get("id")}
-            channels = [c for c in listed if c.get("type") in ("D", "G") or c.get("team_id") == team_id]
-            rooms = [await self._room_info(rest, c, bot.user_id) for c in channels]
+            await self._list(bot)  # before the socket: a frame's channel is known to it
             # the token is read at each (re)connect, after ``check_session`` has renewed it
             # if the server forgot the session: the challenge carries a live one (#226)
             context = insecure_context() if self.server.url.startswith("https") and not verify else None
             bot.ws = self._websocket(self.server.url, lambda: rest.token, self._frame_handler(bot),
                                      self._resync_handler(bot), tls=context, refresh=rest.check_session)
             await bot.ws.start()
+            # and again once the socket is open: a channel joined during the handshake is
+            # in the list, where the daemon takes it from (its frame reached nobody: the
+            # bot is not hosted until ``add_bot`` returns)
+            rooms = await self._list(bot)
         except Exception:
+            if bot.ws is not None:
+                await bot.ws.stop()
             await rest.close()
             raise
         self._bots[username] = bot
         return rooms
+
+    async def _list(self, bot: _Bot) -> list[RoomInfo]:
+        """The account's channels as the server lists them now (every team's);
+        ``bot.rooms`` becomes that set. The rooms returned are this team's and the
+        direct and group channels."""
+        team_id = await self._team(bot.rest)
+        listed = [c for c in await bot.rest.my_channels(bot.user_id) if c.get("id")]
+        served = [c for c in listed if c.get("type") in ("D", "G") or c.get("team_id") == team_id]
+        rooms = [await self._room_info(bot.rest, c, bot.user_id) for c in served]  # may call the server
+        for c in listed:  # the sets change only once the listing is whole: a failure above leaves them
+            self._types[c["id"]] = c.get("type") or ""
+        bot.rooms = {c["id"] for c in listed}
+        bot.served = {c["id"] for c in served}
+        return rooms
+
+    async def _relist(self, bot: _Bot) -> None:
+        """After a reconnect, before the outage is read: the memberships the socket did
+        not replay — a join or a leave during the outage — as events, from the list.
+        Among the channels this connector serves: this team's, and direct and group
+        channels; a join on another team is another connector's (or nobody's)."""
+        before = set(bot.served)
+        try:
+            await self._list(bot)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("%s: %r: channels not listed after the reconnect (%s); a join or a leave during the "
+                           "outage is not known until the next one", self.name, bot.username, exc)
+            return
+        try:
+            for room_id in sorted(before - bot.served):
+                await self.on_event(Membership(room_id, bot.username, False))
+            for room_id in sorted(bot.served - before):
+                # created: a direct or group channel exists from the moment its first member
+                # opens it, so every post it will hold comes after this join; a channel has a past
+                await self.on_event(Membership(room_id, bot.username, True, created=self._types.get(room_id) in ("D", "G")))
+        except Exception:  # noqa: BLE001 - the daemon's own failure (a state file it could not write)
+            # the baseline stays the old one: the next reconnect finds the differences again
+            # (a join delivered before the failure is announced again, which the daemon takes)
+            logger.exception("%s: %r: a membership change found at the reconnect was not taken; found again at the "
+                             "next one", self.name, bot.username)
+            bot.served = before
 
     async def remove_bot(self, username: str) -> None:
         bot = self._bots.pop(username, None)
@@ -329,6 +373,7 @@ class MattermostConnector:
             floors = dict(self._last)
 
             async def walk() -> None:
+                await self._relist(bot)
                 for room_id in list(bot.rooms):
                     if room_id not in self._rosters:
                         continue
