@@ -1128,3 +1128,23 @@ async def test_a_relist_that_fails_while_describing_a_room_keeps_the_old_set_and
     foreign = mm.channel("other-teams", members=[glin, laomei], team_id="team2")
     await mm.sockets[0].on_reconnect()
     assert seen == [] and foreign in connector._bots["laomei_bot"].rooms and foreign not in connector._bots["laomei_bot"].served
+
+
+async def test_a_membership_change_the_daemon_could_not_take_at_the_reconnect_is_found_again_at_the_next(connected, caplog):
+    connector, mm, seen, _ = connected
+    glin, laomei = mm.ids["glin"], mm.ids["laomei"]
+    joined = mm.channel("joined-meanwhile", members=[glin, laomei])
+    original = connector.on_event
+
+    async def refusing(event):
+        if isinstance(event, Membership):
+            raise OSError("state: no space left on device")
+        await original(event)
+
+    connector.on_event = refusing
+    with caplog.at_level(logging.ERROR):
+        await mm.sockets[0].on_reconnect()
+    assert "a membership change found at the reconnect was not taken" in caplog.text
+    connector.on_event = original
+    await mm.sockets[0].on_reconnect()
+    assert seen == [Membership(joined, "laomei_bot", True, created=False)]  # the baseline stayed: found again

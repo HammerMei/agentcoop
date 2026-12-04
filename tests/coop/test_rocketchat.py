@@ -1439,3 +1439,23 @@ async def test_frames_of_a_dropped_connection_are_not_handled_after_the_reconnec
         await asyncio.sleep(0.05)
         assert handled == ["first", "third"]  # "second" belonged to the dropped connection: not handled
         await ws.stop()
+
+
+async def test_a_membership_change_the_daemon_could_not_take_at_the_reconnect_is_found_again_at_the_next(connected, caplog):
+    connector, rc, seen, _ = connected
+    glin, laomei = rc.ids["glin"], rc.ids["laomei"]
+    joined = rc.room("joined-meanwhile", members=[glin, laomei])
+    original = connector.on_event
+
+    async def refusing(event):
+        if isinstance(event, Membership):
+            raise OSError("state: no space left on device")
+        await original(event)
+
+    connector.on_event = refusing
+    with caplog.at_level(logging.ERROR):
+        await rc.sockets[0].on_reconnect()
+    assert "a membership change found at the reconnect was not taken" in caplog.text
+    connector.on_event = original
+    await rc.sockets[0].on_reconnect()
+    assert seen == [Membership(joined, "laomei_bot", True, created=False)]

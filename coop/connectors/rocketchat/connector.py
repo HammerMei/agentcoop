@@ -146,10 +146,17 @@ class RocketChatConnector:
             logger.warning("%s: %r: rooms not listed after the reconnect (%s); a join or a leave during the outage "
                            "is not known until the next one", self.name, bot.username, exc)
             return
-        for room_id in sorted(before - bot.rooms):
-            await self.on_event(Membership(room_id, bot.username, False))
-        for room_id in sorted(bot.rooms - before):
-            await self.on_event(Membership(room_id, bot.username, True, created=self._kinds.get(room_id) == "d"))
+        try:
+            for room_id in sorted(before - bot.rooms):
+                await self.on_event(Membership(room_id, bot.username, False))
+            for room_id in sorted(bot.rooms - before):
+                await self.on_event(Membership(room_id, bot.username, True, created=self._kinds.get(room_id) == "d"))
+        except Exception:  # noqa: BLE001 - the daemon's own failure (a state file it could not write)
+            # the baseline stays the old one: the next reconnect finds the differences again
+            # (a join delivered before the failure is announced again, which the daemon takes)
+            logger.exception("%s: %r: a membership change found at the reconnect was not taken; found again at the "
+                             "next one", self.name, bot.username)
+            bot.rooms = before
 
     async def remove_bot(self, username: str) -> None:
         bot = self._bots.pop(username, None)
