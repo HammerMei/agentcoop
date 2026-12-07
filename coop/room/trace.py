@@ -34,6 +34,7 @@ Kinds and their fields:
 - ``paused`` / ``resumed`` — gateway, bot
 - ``hosted_added`` / ``hosted_removed`` — gateway, bot (a bot joins or leaves the room's hosted set)
 - ``reset_requested`` — gateway, bot (the operator's ``reset``: the next wake starts the agent's session afresh)
+- ``queue_full``      — gateway, dropped (the room's queue was full and the daemon dropped posts the connector delivered; at most one a minute per room)
 """
 
 from __future__ import annotations
