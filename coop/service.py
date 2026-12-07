@@ -132,7 +132,7 @@ class RoomRun:
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=QUEUE_SIZE))
     worker: asyncio.Task | None = None
     dropped: int = 0  # posts the full queue rejected since the last note
-    dropped_said: float = 0.0  # when the note last went out (the loop's clock)
+    dropped_said: float = float("-inf")  # when the note last went out (the loop's clock, which may read under a minute)
     started: bool = False
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set once the open is over, either way
 
