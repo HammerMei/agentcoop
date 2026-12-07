@@ -53,12 +53,18 @@ from .room.classifier_jev import JevClassifier
 from .room.clock import AsyncioClock, Clock
 from .room.core import RoomCore
 from .room.gateway import RULES_VERSION, Gateway
-from .room.model import Position
+from .room.model import Position, Post
 from .room.platform import PlatformError
 from .room.store import FORMAT, dump_agents, dump_room, load_agents, load_room
 from .room.trace import Trace
 
 logger = logging.getLogger(__name__)
+
+# A room's queue (requirements §9.1): posts a connector delivered that the room's worker
+# has not taken yet. The core takes a post in milliseconds unless it is waiting on the
+# classifier; a thousand is minutes of a room nobody could type into that fast.
+QUEUE_SIZE = 1000
+QUEUE_FULL_NOTE_SECONDS = 60.0
 
 ConnectorFactory = Callable[[Server, OnEvent], Connector]
 ClassifierFactory = Callable[[Config, str], Classifier | None]
@@ -123,8 +129,10 @@ class RoomRun:
     core: RoomCore
     rule: RoomRule
     saved: dict = field(default_factory=dict)  # the room's document as loaded at open
-    queue: asyncio.Queue = field(default_factory=asyncio.Queue)
+    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=QUEUE_SIZE))
     worker: asyncio.Task | None = None
+    dropped: int = 0  # posts the full queue rejected since the last note
+    dropped_said: float = 0.0  # when the note last went out (the loop's clock)
     started: bool = False
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set once the open is over, either way
 
@@ -422,6 +430,23 @@ class Service:
         run.core.start()
         run.worker = asyncio.create_task(self._work(run), name=f"room {run.handle}")
 
+    def _enqueue(self, run: RoomRun, post: Post) -> None:
+        """Onto the room's queue, or dropped when it is full (requirements §9.1: bounded,
+        rejecting rather than blocking — a connector's handler must not stall on a room
+        the core cannot keep up with). A full queue is the core far behind the room — a
+        classifier that hangs, a burst a person could not have typed — and is said once
+        a minute per room, with how many posts it cost; the trace carries each note."""
+        try:
+            run.queue.put_nowait(post)
+        except asyncio.QueueFull:
+            run.dropped += 1
+            now = asyncio.get_running_loop().time()
+            if now - run.dropped_said >= QUEUE_FULL_NOTE_SECONDS:
+                logger.warning("%s: the room's queue is full (%d posts); %d post(s) dropped since the last note — the "
+                               "core is not keeping up with the room", run.handle, QUEUE_SIZE, run.dropped)
+                run.core.trace.add(run.core.now(), "queue_full", gateway=run.core.name, dropped=run.dropped)
+                run.dropped, run.dropped_said = 0, now
+
     async def _work(self, run: RoomRun) -> None:
         while True:
             post = await run.queue.get()
@@ -441,7 +466,7 @@ class Service:
         if isinstance(event, Posted):
             run = self._by_id.get((server, event.room_id))
             if run is not None:
-                await run.queue.put(event.post)
+                self._enqueue(run, event.post)
             return
         if isinstance(event, Membership):
             run = self._by_id.get((server, event.room_id))

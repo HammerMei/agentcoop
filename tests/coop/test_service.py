@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from pathlib import Path
 
@@ -962,3 +963,25 @@ async def test_a_plain_http_jev_base_url_off_loopback_is_said_at_start_and_reloa
         assert not any("classifier.base_url" in n for n in svc.notes)
     finally:
         await svc.stop()
+
+
+async def test_a_full_room_queue_drops_the_post_says_so_once_a_minute_and_the_worker_goes_on(running, monkeypatch, caplog):
+    """Requirements §9.1: bounded, rejecting rather than blocking the connector."""
+    from coop import service as service_module
+
+    svc, fc = running
+    run = svc.rooms["fake:team"]
+    run.worker.cancel()  # the core stops taking posts
+    monkeypatch.setattr(service_module, "QUEUE_SIZE", 2)
+    run.queue = asyncio.Queue(maxsize=2)
+    with caplog.at_level(logging.WARNING):
+        for i in range(5):
+            await fc.human("c1", "H", f"burst {i}")  # two bots in the room: two copies of each post
+    assert run.queue.qsize() == 2 and run.dropped == 7  # eight dropped: the first said at once, seven counted since
+    assert caplog.text.count("the room's queue is full (2 posts); 1 post(s) dropped") == 1
+    assert [e.fields["dropped"] for e in run.core.trace.events if e.kind == "queue_full"] == [1]
+    await fc.human("c1", "H", "burst 5")  # within the minute: counted, not said again
+    assert run.dropped == 9 and caplog.text.count("queue is full") == 1
+    run.worker = asyncio.create_task(svc._work(run))  # the core takes posts again
+    await settle()
+    assert run.queue.qsize() == 0 and [p.text for p in run.log.posts][-1] == "burst 0"  # the two queued copies, one kept
