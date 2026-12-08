@@ -69,6 +69,10 @@ logger = logging.getLogger(__name__)
 
 # A platform post longer than this holds the room long enough to say so (design §3.3).
 SLOW_POST_SECONDS = 30.0
+# The typing indicator is sent again this often while a leased turn is open: Mattermost's
+# client clears it TimeBetweenUserTypingUpdatesMilliseconds (5 s by default) after the last
+# frame, Rocket.Chat's 15 s after.
+TYPING_RENEW_SECONDS = 3.0
 
 NOTICE_PREFIX = "SYSTEM ERROR: turn failed:"
 HINTED_THREAD = "hinted_thread"  # a wake's send outside its hint: counted, never refused (design §3.1, 5.9 row)
@@ -136,6 +140,7 @@ class TurnRun:
     leased: bool = False
     expires_at: float | None = None
     expiry: Handle | None = None
+    typing: Handle | None = None  # the next renewal of the indicator; cancelled by ``_finish``
     # The agent fetched [cursor, hwm] through ``read``; a wake with nothing to read, its
     # own posts counted, records an empty complete read (design §3.3).
     read_complete: bool = False
@@ -1021,10 +1026,21 @@ class RoomCore:
             run.expiry = self.clock.at(self.params.lease_seconds, self._lease_expired, bot, run)
         self.trace.add(self.now(), "lease_started", gateway=self.name, bot=bot, wake=run.wake.wake_id,
                        expires_at=run.expires_at)
-        if run.wake.source == "addressed":  # someone asked: the room sees the bot is on it (design §3.2)
-            self.trace.add(self.now(), "typing", gateway=self.name, bot=bot, thread=run.wake.starting_thread)
-            self.clock.at(0, self.platform.typing, bot, run.wake.starting_thread)
+        # the room sees the bot is on it until the turn ends, whatever woke it (design §3.2)
+        self.trace.add(self.now(), "typing", gateway=self.name, bot=bot, thread=run.wake.starting_thread)
+        run.typing = self.clock.at(0, self._typing_tick, bot, run)
         return run.wake
+
+    async def _typing_tick(self, bot: str, run: TurnRun) -> None:
+        """One typing frame, and the next one scheduled, while ``run`` is the bot's leased
+        turn. ``_finish`` cancels the schedule and sends the stop; the check here is for a
+        tick already queued when it did. With ``lease_seconds: 0`` the turn has no expiry
+        and the indicator is renewed until ``done``: that is what is true of the turn."""
+        state = self.volatile.get(bot)
+        if state is None or state.turn is not run or not run.leased:
+            return
+        run.typing = self.clock.at(TYPING_RENEW_SECONDS, self._typing_tick, bot, run)
+        await self.platform.typing(bot, run.wake.starting_thread)
 
     def _live(self, bot: str, wake_id: str) -> TurnRun:
         state = self.volatile.get(bot)
@@ -1320,6 +1336,9 @@ class RoomCore:
         bot = run.wake.bot
         state = self.volatile[bot]
         state.turn = None
+        if run.typing is not None:
+            run.typing.cancel()
+            self.clock.at(0, self.platform.typing, bot, run.wake.starting_thread, False)
         state.refused = tuple(run.refused)
         if outcome == "normal":
             state.retry_after, state.backoff_level, state.backoff_notice_sent = 0.0, 0, False

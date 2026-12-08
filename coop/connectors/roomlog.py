@@ -112,8 +112,8 @@ class RoomLog:
             return None
         return next(p for p in self.posts if p.id == post_id)
 
-    async def typing(self, author: str, thread: str) -> None:
-        await self.connector.typing(author, self.id, thread)
+    async def typing(self, author: str, thread: str, active: bool = True) -> None:
+        await self.connector.typing(author, self.id, thread, active)
 
     async def fetch_attachment(self, file_id: str) -> AsyncIterator[bytes]:
         if not self.hosted:

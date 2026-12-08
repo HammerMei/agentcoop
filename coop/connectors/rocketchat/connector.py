@@ -377,14 +377,17 @@ class RocketChatConnector:
         except httpx.HTTPError as exc:
             raise PlatformError(f"{self.name}: file {file_id}: {exc}") from exc
 
-    async def typing(self, username: str, room_id: str, thread: str | None) -> None:
-        """The thread goes with it as the method's ``extras`` (the server takes it; where
-        the client shows it is not probed)."""
+    async def typing(self, username: str, room_id: str, thread: str | None, active: bool = True) -> None:
+        """The thread goes with the second frame as the method's ``extras``; the client keys
+        the indicator by it (``UserAction.ts``: ``rid = extras?.tmid || rid``) and clears it
+        15 s after the last frame or on the stop, an empty activity list."""
         bot = self._bots.get(username)
         if bot is None or bot.ws is None:
             return
         try:
-            await bot.ws.typing(room_id, thread)
+            await bot.ws.typing(room_id, None, active)
+            if thread:
+                await bot.ws.typing(room_id, thread, active)
         except Exception as exc:  # noqa: BLE001 - best effort by contract
             logger.debug("%s: typing not sent: %s", self.name, exc)
 

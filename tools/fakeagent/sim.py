@@ -94,6 +94,7 @@ class FakePlatform:
         # Attachment bytes by platform file id (``f<n>``).
         self.files: dict[str, bytes] = {}
         self.typed: list[tuple[str, str]] = []  # (author, thread) per typing indicator sent
+        self.typing_stopped: list[tuple[str, str]] = []  # (author, thread) per stop
 
     # membership
     def members(self) -> dict[str, Member]:
@@ -175,8 +176,8 @@ class FakePlatform:
         await self.deliver(post)
         return post
 
-    async def typing(self, author: str, thread: str) -> None:
-        self.typed.append((author, thread))
+    async def typing(self, author: str, thread: str, active: bool = True) -> None:
+        (self.typed if active else self.typing_stopped).append((author, thread))
 
     async def fetch_attachment(self, file_id: str) -> AsyncIterator[bytes]:
         data = self.files[file_id]

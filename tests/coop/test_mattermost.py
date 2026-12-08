@@ -427,7 +427,8 @@ async def test_membership_frames_name_the_username_and_track_the_bots_own_rooms(
     assert seen == [Membership("c01", "wavebro_bot", True), Membership("c02", "laomei_bot", False)]
     assert "c02" not in connector._bots["laomei_bot"].rooms
     await connector.typing("laomei_bot", "c01", "p001")
-    assert sock.typed == [("c01", "p001")]
+    await connector.typing("laomei_bot", "c01", "p001", False)  # no stop frame: the client clears it itself
+    assert sock.typed == [("c01", None), ("c01", "p001")]  # the room's view and the thread's pane
     await connector.typing("nobody", "c01", None)  # best effort, never raises
 
 

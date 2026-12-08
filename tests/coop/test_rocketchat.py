@@ -394,8 +394,8 @@ class FakeDDP:
     async def stop(self) -> None:
         self.stopped = True
 
-    async def typing(self, room_id: str, thread: str | None = None) -> None:
-        self.typed.append((room_id, thread))
+    async def typing(self, room_id: str, thread: str | None = None, active: bool = True) -> None:
+        self.typed.append((room_id, thread, active))
 
     async def feed(self, frame: dict) -> None:
         await self.on_frame(frame)
@@ -833,8 +833,10 @@ async def test_typing_is_the_user_activity_method_on_the_room_and_in_the_thread(
     connector, rc, seen, _ = connected
     await connector.typing("laomei_bot", "r01", None)
     await connector.typing("laomei_bot", "r01", "m007")
+    await connector.typing("laomei_bot", "r01", "m007", False)  # the stop, in the room and the thread
     await connector.typing("nobody", "r01", None)
-    assert rc.sockets[0].typed == [("r01", None), ("r01", "m007")]
+    assert rc.sockets[0].typed == [("r01", None, True), ("r01", None, True), ("r01", "m007", True),
+                                   ("r01", None, False), ("r01", "m007", False)]
 
 
 # ── sessions and the limiter ────────────────────────────────────────────────

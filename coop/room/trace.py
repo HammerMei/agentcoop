@@ -12,7 +12,7 @@ Kinds and their fields:
 - ``classifier_retry`` — gateway, post, attempt, error; ``classifier_expired`` — gateway, post, bot
 - ``turn_start``      — gateway, bot, source, thread, exempt, delivered, wake (the wake is issued)
 - ``lease_started``   — gateway, bot, wake, expires_at (an agent's poll picked the wake up)
-- ``typing``          — gateway, bot, thread (an addressed wake's pick-up sends the indicator)
+- ``typing``          — gateway, bot, thread (a wake's pick-up sends the indicator; its renewals are not traced)
 - ``turn_held``       — gateway, bot, source, thread, gate
 - ``turn_end``        — gateway, bot, wake, outcome (normal | backend_failure | invalid), posts,
                        attachments (handles the wake's read printed), fetched (of those, fetched before done)

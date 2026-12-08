@@ -269,9 +269,13 @@ A push transport (MCP Events, A2A) gives the gateway no periodic request, so
 liveness for those is decided with them.
 
 Typing: the gateway sends the platform's typing indicator from the bot's account
-when the agent's poll picks up an `addressed` wake, once. Mattermost shows it for a
-few seconds and clears it itself; a platform that keeps it until told clears it
-on `done` or expiry.
+when the agent's poll picks up a wake, whatever its source, and again every few
+seconds until the turn ends (`done`, the lease's expiry, the bot removed), so the
+room sees the bot is on it for as long as it is. The frame goes to the room and to
+the wake's starting thread, because both clients key the indicator by thread: one
+sent for the thread shows in its pane only. Mattermost clears the indicator itself
+a few seconds after the last frame; Rocket.Chat keeps it 15 s, so the turn's end
+sends it the stop.
 
 ### 3.3 The agent CLI and skill
 
