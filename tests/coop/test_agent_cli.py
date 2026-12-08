@@ -48,6 +48,13 @@ async def test_read_by_room_prints_the_posts_after_the_cursor(sb, coop, capsys):
     assert capsys.readouterr().out.splitlines() == ["[main] #p1 H (owner): news"]
 
 
+async def test_read_by_room_last_n_prints_the_newest_n(sb, coop, capsys):
+    for text in ("one", "two", "three"):
+        await sb.human(text)
+    assert await coop("read", "--room", "team", "--last", "2") == 0
+    assert [line.split(": ")[1] for line in capsys.readouterr().out.splitlines()] == ["two", "three"]
+
+
 async def test_a_wakes_send_defaults_to_the_starting_thread(sb, coop, capsys):
     await sb.human("@a hello", "t1")
     w = await wake_id(sb)
@@ -80,6 +87,9 @@ async def test_an_unsolicited_send_goes_to_the_rooms_root_or_a_thread(sb, coop, 
 
 @pytest.mark.parametrize("argv", [
     ("send", "--to", "H", "hi"),                              # neither --wake nor --unsolicited
+    ("read", "--wake", "w", "--last", "2"),                   # --last goes with --room
+    ("read", "--room", "r", "--after", "p1", "--last", "2"),  # one or the other
+    ("read", "--room", "r", "--last", "0"),                   # a count is 1 or more
     ("send", "--wake", "w", "hi"),                            # text without --to
     ("send", "--wake", "w"),                                  # nothing to send
     ("send", "--wake", "w", "--control", "mute", "--to", "H"),  # malformed control

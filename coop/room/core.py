@@ -1069,11 +1069,16 @@ class RoomCore:
                        own=[p.id for p in run.payload if p.author == bot])
         return run.wake, list(run.payload)
 
-    def read_room(self, bot: str, after: str | None = None) -> list[Post]:
+    def read_room(self, bot: str, after: str | None = None, last: int | None = None) -> list[Post]:
         """A read outside a wake: the posts after the cursor, or after the post ``after``
-        names, through the latest; how an agent checks whether its own reply landed, and
-        what an agent's own heartbeat reads. Records nothing. ``KeyError`` for a post id
-        the room does not hold."""
+        names, through the latest, or the newest ``last`` whatever the cursor (a scheduled
+        task's context); how an agent checks whether its own reply landed, and what an
+        agent's own heartbeat reads. Records nothing. ``KeyError`` for a post id the room
+        does not hold."""
+        if last is not None:
+            if last < 1:
+                raise ValueError(f"last: {last}; a count of posts, 1 or more")
+            return list(self.platform.posts_after(None))[-last:]
         if after is None:
             start = self._cursor(bot)
         else:
