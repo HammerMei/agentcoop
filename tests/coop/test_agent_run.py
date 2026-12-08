@@ -234,14 +234,18 @@ async def test_once_stopped_during_the_fetch_starts_nothing_and_stopped_during_t
     assert heartbeat.stat().st_size == size  # the grandchild went with the group
 
 
-async def test_once_bounds_the_context_it_puts_on_the_command_line(served, tmp_path):
+async def test_once_bounds_the_context_it_puts_on_the_command_line_in_bytes(served, tmp_path):
     sb, doorbell, url = served
     for n in range(4):
         await sb.human(f"log {n} " + "x" * 50_000)
+    for n in range(30):
+        await sb.human(f"記 {n} " + "字" * 2000)  # 2000 characters, 6000 bytes: the limit is in bytes
     once = once_for(doorbell, url, tmp_path, "echo")
-    assert await once.run("team", "task", history=4) == 0
+    assert await once.run("team", "task", history=34) == 0
     text = json.loads((tmp_path / "echo" / "argv.json").read_text())[-1]
-    assert len(text) < run_module.CONTEXT_CHARS + 1000 and "log 3" in text and text.count(" …") >= 4
+    assert len(text.encode()) < run_module.CONTEXT_BYTES + 1000 and text.count(" …") >= 10
+    assert "記 29" in text and "記 1 " in text and "log " not in text  # the newest kept, the oldest left out
+    assert "(the 5 older posts left out" in text and "\ufffd" not in text  # said; cut on a character boundary
 
 
 @pytest.mark.parametrize("served", [10], indirect=True)

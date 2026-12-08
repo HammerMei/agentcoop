@@ -33,8 +33,8 @@ LEASE_MARGIN_SECONDS = 1.0  # the command is stopped this long before the lease 
 RETRY_SECONDS = (2.0, 4.0, 8.0, 16.0, 32.0, 60.0)  # the gateway unreachable: wait, poll again
 STOPPED = "utility stopped"
 OUTPUT_POLL_SECONDS = 0.5  # how often a read in flight is checked against the command's exit and the timeout
-CONTEXT_LINE_CHARS = 2000  # a scheduled task's prompt is one argv element: one post line at most this long,
-CONTEXT_CHARS = 60_000  # and the context at most this (Linux caps one argument at 128 KiB)
+CONTEXT_LINE_BYTES = 2000  # a scheduled task's prompt is one argv element: one post line at most this long,
+CONTEXT_BYTES = 60_000  # and the context at most this, in UTF-8 bytes (Linux caps one argument at 128 KiB)
 
 
 @dataclass
@@ -346,8 +346,18 @@ def task_text(room: str, task: str, posts: list[Post]) -> str:
     task, and how to answer — an unsolicited send; there is no wake and no ``done``."""
     from .cli import post_line  # the same line a read prints
 
-    lines = [_cut(post_line(p), CONTEXT_LINE_CHARS) for p in posts]
-    context = _cut("\n".join(lines), CONTEXT_CHARS) or "(none read)"
+    # the newest posts are the context that matters: the budget is spent from the newest
+    # back, and the oldest are the ones left out
+    lines: list[str] = []
+    budget = CONTEXT_BYTES
+    for post in reversed(posts):
+        line = _cut(post_line(post), CONTEXT_LINE_BYTES)
+        budget -= len(line.encode()) + 1
+        if budget < 0:
+            lines.append(f"(the {len(posts) - len(lines)} older posts left out: the context is bounded)")
+            break
+        lines.append(line)
+    context = "\n".join(reversed(lines)) or "(none read)"
     return (f"Scheduled task in room {room}: not a wake, so there is no wake id and no `coop done`. "
             f"The room's newest posts, for context (run `coop read --room {room} --last 50` for more):\n"
             f"{context}\n\nTask: {task}\n\n"
@@ -360,7 +370,12 @@ class _Failed(Exception):
 
 
 def _cut(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit] + " …"
+    """``text`` within ``limit`` UTF-8 bytes (the argument limit is in bytes: 2000 CJK
+    characters are 6000), cut on a character boundary."""
+    encoded = text.encode()
+    if len(encoded) <= limit:
+        return text
+    return encoded[:limit].decode(errors="ignore") + " …"
 
 
 async def _output(process: asyncio.subprocess.Process, timeout: float | None) -> tuple[tuple[bytes, bytes] | None, bool]:
