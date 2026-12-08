@@ -72,7 +72,8 @@ async def test_typing_goes_through_the_connector_as_the_bot_in_this_room():
     fc, log = make_log()
     await fc.add_bot("a_bot", "tok")
     await log.typing("a_bot", "p9")
-    assert fc.typed == [("a_bot", "c1", "p9")]
+    await log.typing("a_bot", "p9", False)
+    assert fc.typed == [("a_bot", "c1", "p9")] and fc.typing_stopped == [("a_bot", "c1", "p9")]
 
 
 async def test_a_refused_or_archived_thread_raises_refused_post():

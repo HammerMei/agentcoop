@@ -250,6 +250,7 @@ class FakeConnector:
         self.rosters: dict[str, Roster] = {}
         self.refusing: set[str] = set()
         self.typed: list[tuple[str, str, str | None]] = []
+        self.typing_stopped: list[tuple[str, str, str | None]] = []
         self.started = False
         self._seq = 0
         self.now_ms = int(time.time() * 1000)  # posts are as old as they would be on the platform
@@ -369,8 +370,8 @@ class FakeConnector:
                 raise PlatformError(f"fake: file {file_id}: the connection dropped")
             yield data[start:start + self.chunk_size]
 
-    async def typing(self, username: str, room_id: str, thread: str | None) -> None:
-        self.typed.append((username, room_id, thread))
+    async def typing(self, username: str, room_id: str, thread: str | None, active: bool = True) -> None:
+        (self.typed if active else self.typing_stopped).append((username, room_id, thread))
 
 
 def classifier_request(text="who can look at the flaky deploy?", addressed=(), history=(), omitted=0, author="H",

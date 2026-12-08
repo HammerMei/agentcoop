@@ -197,6 +197,9 @@ class Connector(Protocol):
         have and ``PlatformError`` when it did not answer are raised by the first chunk."""
         ...
 
-    async def typing(self, username: str, room_id: str, thread: str | None) -> None:
-        """Best effort; never raises."""
+    async def typing(self, username: str, room_id: str, thread: str | None, active: bool = True) -> None:
+        """The indicator in the room and, when given, in ``thread`` (both clients key it by
+        thread: a frame for the thread shows in its pane, not in the room's view). ``active``
+        False is the stop, for a platform that keeps the indicator until told. Best effort;
+        never raises."""
         ...

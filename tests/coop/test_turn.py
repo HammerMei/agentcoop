@@ -34,14 +34,38 @@ async def test_a_wake_carries_metadata_and_no_text_and_the_lease_starts_at_the_p
     assert sb.trace.last("turn_end", bot="a").outcome == "normal"
 
 
-async def test_only_an_addressed_wakes_pick_up_sends_typing():
-    """A picked or catch-up turn was nobody's question: no indicator (design §3.2)."""
+async def test_a_picked_wakes_pick_up_sends_typing_too():
+    """Whatever woke the bot, the room sees it is on it (design §3.2)."""
     classifier = ScriptedClassifier(decisions={"p1": Decision(add=("b",))})
     sb = Sandbox(classifier=classifier, script=Script().on(reply(["H"], "sure"), bot="b"))
     await sb.human("could someone look?")
     await sb.run(2)
     assert sb.trace.last("turn_end", bot="b").outcome == "normal"
-    assert sb.trace.last("turn_start", bot="b").source == "picked" and sb.room.typed == []
+    assert sb.trace.last("turn_start", bot="b").source == "picked" and sb.room.typed == [("b", "main")]
+
+
+async def test_typing_is_renewed_while_the_turn_is_open_and_stopped_once_at_done():
+    sb = Sandbox(script=Script().on(reply(["H"], "hi"), bot="a"), duration=7)
+    await sb.human("@a hello")
+    await sb.run(7.5)
+    assert sb.trace.last("turn_end", bot="a").outcome == "normal"
+    assert sb.room.typed == [("a", "main")] * 3  # at 0, 3 and 6; the turn ended at 7
+    assert sb.room.typing_stopped == [("a", "main")]
+    assert len(sb.trace.of("typing", bot="a")) == 1  # the pick-up is traced, the renewals are not
+    await sb.run(10)
+    assert sb.room.typed == [("a", "main")] * 3  # nothing after the stop
+
+
+async def test_typing_stops_when_the_lease_expires():
+    params = replace(FAST, lease_seconds=5, failure_backoff_seconds=20)
+    sb = Sandbox(params=params, script=Script().on(Behaviour(replies=[], skip_done=True), bot="a"))
+    await sb.human("@a hello")
+    await sb.run(5)
+    end = sb.trace.last("turn_end", bot="a")
+    assert end.outcome == "backend_failure" and end.error == "lease expired"
+    assert sb.room.typed == [("a", "main")] * 2 and sb.room.typing_stopped == [("a", "main")]  # at 0 and 3
+    await sb.run(10)
+    assert sb.room.typed == [("a", "main")] * 2
 
 
 async def test_one_outstanding_wake_per_bot_a_second_poll_gets_nothing():

@@ -62,10 +62,11 @@ class Platform(Protocol):
         """The position of the newest post, or ``None`` in an empty room."""
         ...
 
-    async def typing(self, author: str, thread: str) -> None:
-        """The platform's typing indicator from ``author``'s account in ``thread``, best
-        effort (design §3.2): sent when an agent's poll picks up an ``addressed`` wake.
-        Mattermost shows it for a few seconds and clears it itself."""
+    async def typing(self, author: str, thread: str, active: bool = True) -> None:
+        """The platform's typing indicator from ``author``'s account, in the room and in
+        ``thread``, best effort (design §3.2): sent when an agent's poll picks up a wake
+        and every ``TYPING_RENEW_SECONDS`` while the turn is open; ``active=False`` at the
+        turn's end clears it on a platform that keeps it until told (Rocket.Chat)."""
         ...
 
     def fetch_attachment(self, file_id: str) -> AsyncIterator[bytes]:

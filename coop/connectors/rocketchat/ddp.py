@@ -107,10 +107,11 @@ class RocketChatDDP:
                 setattr(self, name, None)
         await self._close()
 
-    async def typing(self, room_id: str, thread: str | None = None) -> None:
+    async def typing(self, room_id: str, thread: str | None = None, active: bool = True) -> None:
         """The ``user-typing`` activity on the room, in ``thread`` when given (the
-        method's ``extras``); the result is not awaited."""
-        params: list[Any] = [f"{room_id}/user-activity", self._username, ["user-typing"]]
+        method's ``extras``); ``active=False`` is the stop, an empty activity list, as
+        the client sends it. The result is not awaited."""
+        params: list[Any] = [f"{room_id}/user-activity", self._username, ["user-typing"] if active else []]
         if thread:
             params.append({"tmid": thread})
         await self._send({"msg": "method", "method": "stream-notify-room", "id": self._next_id(), "params": params})

@@ -308,12 +308,16 @@ class MattermostConnector:
         except httpx.HTTPError as exc:
             raise PlatformError(f"{self.name}: file {file_id}: {exc}") from exc
 
-    async def typing(self, username: str, room_id: str, thread: str | None) -> None:
+    async def typing(self, username: str, room_id: str, thread: str | None, active: bool = True) -> None:
+        """``user_typing`` has no stop: the client clears the indicator itself a few seconds
+        after the last frame, so ``active=False`` sends nothing."""
         bot = self._bots.get(username)
-        if bot is None or bot.ws is None:
+        if bot is None or bot.ws is None or not active:
             return
         try:
-            await bot.ws.typing(room_id, thread)
+            await bot.ws.typing(room_id)
+            if thread:
+                await bot.ws.typing(room_id, thread)
         except Exception as exc:  # noqa: BLE001 - best effort by contract
             logger.debug("%s: typing not sent: %s", self.name, exc)
 
