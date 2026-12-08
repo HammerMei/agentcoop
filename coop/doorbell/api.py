@@ -6,7 +6,7 @@ The endpoints and what each answers:
 ```
 GET  /v1/agents/me/wake?wait=S          {"wake": <wake> | null}; waits up to S seconds
 GET  /v1/agents/me/posts?wake=W         {"wake": <wake>, "posts": [<post>]}
-GET  /v1/agents/me/posts?room=R         {"posts": [<post>]}
+GET  /v1/agents/me/posts?room=R         {"posts": [<post>]}; &after=ID from that post, &last=N the newest N
 POST /v1/agents/me/posts                {"post": <post> | null, "warnings": [..]}; body is a reply, plus "room";
                                         or multipart: the reply as the part "reply", then one "file" part per
                                         entry of its "files" list ({name, content_type, size}), in order
@@ -178,8 +178,13 @@ async def read(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     after = request.query.get("after")
+    last = request.query.get("last")
+    if last is not None and not (last.isascii() and last.isdigit() and len(last) <= 9 and int(last) >= 1):
+        return _error(400, "last: a count of posts, 1 or more")
+    if after is not None and last is not None:
+        return _error(400, "after and last: one or the other")
     try:
-        posts = gateway.read_room(agent, room, after)
+        posts = gateway.read_room(agent, room, after, None if last is None else int(last))
     except KeyError:
         return _error(404, f"no post {after!r} in room {room!r}")
     return web.json_response({"posts": _posts(gateway, agent, room, posts)})

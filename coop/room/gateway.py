@@ -308,12 +308,12 @@ class Gateway:
         core, bot = self._room_of_wake(agent, wake_id)
         return core.read(bot, wake_id)
 
-    def read_room(self, agent: str, room: str, after: str | None = None) -> list[Post]:
+    def read_room(self, agent: str, room: str, after: str | None = None, last: int | None = None) -> list[Post]:
         core = self._room(room)
         bot = self._bot(core, agent)
         if bot is None:
             raise PermissionError(f"{agent} is not in the roster of room {room!r}")
-        return core.read_room(bot, after)
+        return core.read_room(bot, after, last)
 
     async def send(self, agent: str, reply: Reply, room: str | None = None) -> Sent:
         core, bot = self.room_for(agent, reply, room)

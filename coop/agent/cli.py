@@ -1,12 +1,13 @@
 """The agent-facing commands (design §3.3), thin clients of the doorbell API:
 
 ```
-coop read  (--wake W | --room R)
+coop read  (--wake W | --room R [--after ID | --last N])
 coop send  (--wake W | --unsolicited) [--room R | --thread T] [--to a,b] [--control mute=a,b] [--attach PATH]... [TEXT]
 coop done  --wake W [--answered T1,T2] [--failed REASON]
 coop bio   --file bio.md
 coop attachment ID [--out PATH]
-coop agent run --kind claude|opencode|codex [--program P] [--workdir D] [--state D] [--wait S]
+coop agent run  --kind claude|opencode|codex [--program P] [--workdir D] [--state D] [--wait S]
+coop agent once --kind claude|opencode|codex --room R [--history N] [--timeout S] [--program P] [--workdir D] [--state D] TEXT
 ```
 
 They are the ``coop`` binary's agent family (coop/entry.py); ``python -m coop <command>`` is the same.
@@ -97,7 +98,9 @@ def parser() -> argparse.ArgumentParser:
     where = read.add_mutually_exclusive_group(required=True)
     where.add_argument("--wake", metavar="W")
     where.add_argument("--room", metavar="R")
-    read.add_argument("--after", metavar="ID", help="with --room: start after this post instead of the cursor")
+    start = read.add_mutually_exclusive_group()
+    start.add_argument("--after", metavar="ID", help="with --room: start after this post instead of the cursor")
+    start.add_argument("--last", type=positive_count, metavar="N", help="with --room: the newest N posts, whatever the cursor")
 
     send = sub.add_parser("send", help="one reply, as the bot")
     mode = send.add_mutually_exclusive_group(required=True)
@@ -133,6 +136,17 @@ def parser() -> argparse.ArgumentParser:
     run_.add_argument("--state", type=Path, help="where the sessions and the rules are kept "
                       "(default: ~/.coop/agents/<id>, the id derived from the connection, so two agents on one host do not share)")
     run_.add_argument("--wait", type=positive_seconds, default=30.0, metavar="S", help="the long-poll wait (default 30)")
+    once = asub.add_parser("once", help="one command for a scheduled task in a room, outside any wake (design §3.4)")
+    once.add_argument("--kind", required=True, choices=sorted(ADAPTERS), help="which CLI runs the task")
+    once.add_argument("--room", required=True, metavar="R", help="the room the task is about: its handle, as list shows it")
+    once.add_argument("--history", type=count_from_zero, default=10, metavar="N",
+                      help="the room's newest N posts go in the prompt as context (default 10; 0 for none)")
+    once.add_argument("--timeout", type=positive_seconds, default=600.0, metavar="S",
+                      help="the command is ended after S seconds (default 600)")
+    once.add_argument("--program", help="the CLI's program (default: its name on PATH)")
+    once.add_argument("--workdir", type=Path, default=Path.cwd(), help="the command's working directory (default: here)")
+    once.add_argument("--state", type=Path, help="where the rules are kept (default: run's directory for this kind and connection)")
+    once.add_argument("text", help="the task")
     return top
 
 
@@ -159,8 +173,8 @@ async def run(argv: list[str] | None = None) -> int:
 
 async def cmd_read(doorbell: HttpDoorbell, args) -> int:
     trigger = None
-    if args.wake is not None and args.after is not None:
-        parser().error("read --after goes with --room")
+    if args.wake is not None and (args.after is not None or args.last is not None):
+        parser().error("read --after and --last go with --room")
     if args.wake is not None:
         wake, posts = await doorbell.read(args.wake)
         trigger = wake.trigger.post_id if wake.trigger is not None else None
@@ -168,7 +182,7 @@ async def cmd_read(doorbell: HttpDoorbell, args) -> int:
         print(render_hint(wake.hint))
         print()
     else:
-        posts = await doorbell.read_room(args.room, args.after)
+        posts = await doorbell.read_room(args.room, args.after, args.last)
     for post in posts:
         print(post_line(post, trigger))
         for found in post.attachments:
@@ -258,6 +272,23 @@ def positive_seconds(text: str) -> float:
     return value
 
 
+def positive_count(value: str) -> int:
+    count = count_from_zero(value)
+    if count < 1:
+        raise argparse.ArgumentTypeError("a count is 1 or more")
+    return count
+
+
+def count_from_zero(value: str) -> int:
+    try:
+        count = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a count") from None
+    if count < 0:
+        raise argparse.ArgumentTypeError("a count is 0 or more")
+    return count
+
+
 def default_state(kind: str, gateway: str, token: str) -> Path:
     """``~/.coop/agents/<id>``, the id from the CLI kind and the connection: two agents
     on one host, or one agent switched to another CLI, never share a session file."""
@@ -284,9 +315,10 @@ def plain_http_off_loopback(address: str) -> bool:
 
 
 async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
-    """``coop agent run``: the utility's loop until SIGTERM/SIGINT."""
+    """``coop agent run``: the utility's loop until SIGTERM/SIGINT. ``coop agent once``:
+    one command for a scheduled task, then exit."""
     from .adapters import DEFAULT_PROGRAM
-    from .run import Runner
+    from .run import Once, Runner
 
     adapter = ADAPTERS[args.kind](args.program or DEFAULT_PROGRAM[args.kind])
     env = {"COOP_GATEWAY": args.gateway, "COOP_TOKEN": args.token, "COOP_TRANSFER_TIMEOUT": str(args.transfer_timeout),
@@ -302,8 +334,14 @@ async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
         env["COOP_FINGERPRINT"] = args.fingerprint
     state = args.state or default_state(args.kind, args.gateway, args.token)
     # absolute: the command runs in ``--workdir``, and the rules path is passed to it
-    runner = Runner(doorbell, adapter, state.expanduser().resolve(), args.workdir.expanduser().resolve(), env)
+    state, workdir = state.expanduser().resolve(), args.workdir.expanduser().resolve()
     loop = asyncio.get_running_loop()
+    if args.what == "once":
+        once = Once(doorbell, adapter, state, workdir, env)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, once.stop)
+        return await once.run(args.room, args.text, history=args.history, timeout=args.timeout)
+    runner = Runner(doorbell, adapter, state, workdir, env)
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, runner.stop)
     print(f"coop agent run: {adapter.kind} ({adapter.program}) in {runner.workdir}, state in {runner.state_dir}",

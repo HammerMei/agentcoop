@@ -515,6 +515,19 @@ async def test_a_room_read_after_a_post_id_starts_there_and_an_unknown_id_is_404
     assert r.status_code == 404 and "no post 'nope'" in r.json()["error"]
 
 
+async def test_a_room_read_of_the_last_n_is_the_newest_n_whatever_the_cursor(api, sb):
+    for text in ("one", "two", "three"):
+        await sb.human(text)
+    sb.gateway.rooms["team"].persisted["a"].cursor = sb.room.last_position()  # everything delivered
+    r = await api.get("/v1/agents/me/posts", params={"room": "team"}, headers=as_("a"))
+    assert r.json()["posts"] == []
+    r = await api.get("/v1/agents/me/posts", params={"room": "team", "last": "2"}, headers=as_("a"))
+    assert r.status_code == 200 and [p["text"] for p in r.json()["posts"]] == ["two", "three"]
+    for bad in ({"last": "0"}, {"last": "x"}, {"last": "1", "after": "p1"}):
+        r = await api.get("/v1/agents/me/posts", params={"room": "team", **bad}, headers=as_("a"))
+        assert r.status_code == 400, bad
+
+
 async def test_a_platform_that_does_not_answer_is_504_and_a_turn_still_ends(api, sb, monkeypatch):
     from coop.room.platform import PlatformError
 

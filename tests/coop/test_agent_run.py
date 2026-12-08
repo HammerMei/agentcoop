@@ -15,10 +15,10 @@ from pathlib import Path
 import pytest
 
 from coop.agent import run as run_module
-from coop.agent.adapters import ADAPTERS, Turn
+from coop.agent.adapters import ADAPTERS, Adapter, Turn
 from coop.agent.cli import plain_http_off_loopback, run
 from coop.agent.client import HttpDoorbell
-from coop.agent.run import Runner, wake_text
+from coop.agent.run import Once, Runner, wake_text
 from coop.errors import DoorbellError
 from coop.room.clock import AsyncioClock
 from coop.room.model import Hint, Wake
@@ -83,8 +83,11 @@ here = Path(__file__).resolve().parent
 (here / "argv.json").write_text(json.dumps(sys.argv[1:]))
 text = sys.argv[-1]
 mode = here.name
-wake = re.search(r"wake (w-[^ ]+) ", text).group(1)
-if mode == "answers":
+found = re.search(r"wake (w-[^ ]+) ", text)
+wake = found.group(1) if found else None  # a scheduled task's text names no wake
+if mode == "echo":
+    print(json.dumps({"type": "result", "session_id": "fresh", "result": "ran"}))
+elif mode == "answers":
     subprocess.run([sys.executable, "-m", "coop", "read", "--wake", wake], capture_output=True, text=True, check=True)
     r = subprocess.run([sys.executable, "-m", "coop", "done", "--wake", wake, "--answered", "t1"], capture_output=True, text=True)
     (here / "done.txt").write_text(r.stdout + r.stderr + f"exit {r.returncode}")
@@ -128,13 +131,117 @@ async def served(request):
             yield sb, doorbell, url
 
 
-def runner_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Runner:
+def _parts(url: str, tmp_path: Path, mode: str, kind: str) -> tuple[Adapter, dict[str, str]]:
     program = fake_cli(tmp_path, mode)
     adapter = ADAPTERS[kind](sys.executable)  # the fake script is the first argument: see ``program`` below
     adapter = replace(adapter, argv=lambda p, turn, inner=adapter.argv: [sys.executable, program, *inner(p, turn)[1:]])
     env = {"COOP_GATEWAY": url, "COOP_TOKEN": "tok-a", "PATH": os.environ.get("PATH", ""),
            "PYTHONPATH": str(Path(__file__).resolve().parents[2])}
+    return adapter, env
+
+
+def runner_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Runner:
+    adapter, env = _parts(url, tmp_path, mode, kind)
     return Runner(doorbell, adapter, tmp_path / "state", tmp_path, env)
+
+
+def once_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Once:
+    adapter, env = _parts(url, tmp_path, mode, kind)
+    return Once(doorbell, adapter, tmp_path / "state", tmp_path, env)
+
+
+# ── coop agent once ─────────────────────────────────────────────────────────
+
+
+async def test_once_runs_the_task_with_the_rooms_newest_posts_in_a_fresh_session_and_no_done(served, tmp_path, capsys):
+    sb, doorbell, url = served
+    once = once_for(doorbell, url, tmp_path, "echo")
+    for n in range(12):
+        await sb.human(f"post {n}")
+    assert await once.run("team", "say hello", history=10) == 0
+    argv = json.loads((tmp_path / "echo" / "argv.json").read_text())
+    text = argv[-1]
+    assert "--session-id" in argv and "-r" not in argv  # a fresh session, named by the utility
+    assert "Task: say hello" in text and "coop send --unsolicited --room team" in text and "no `coop done`" in text
+    assert "post 2" in text and "post 11" in text and "post 1\n" not in text  # the newest 10 of 12
+    assert "coop read --room team --last 50" in text
+    assert (tmp_path / "state" / "rules.md").read_text() == "rules"
+    assert not (tmp_path / "state" / "sessions.json").exists()  # nothing kept: the next task is fresh too
+    out, err = capsys.readouterr()
+    assert json.loads(out)["result"] == "ran" and "[ERROR]" not in err
+
+
+async def test_once_with_no_history_reads_nothing_and_says_so_in_the_prompt(served, tmp_path):
+    sb, doorbell, url = served
+    once = once_for(doorbell, url, tmp_path, "echo")
+    await sb.human("post")
+    assert await once.run("team", "task", history=0) == 0
+    text = json.loads((tmp_path / "echo" / "argv.json").read_text())[-1]
+    assert "(none read)" in text and "post" not in text.split("Task:")[0].split("context")[1]
+
+
+def _errors(capsys) -> list[str]:
+    return [line for line in capsys.readouterr().err.splitlines() if line.startswith("[ERROR]")]
+
+
+async def test_once_is_one_error_line_on_a_failed_command_a_timeout_or_an_unknown_room(served, tmp_path, capsys):
+    sb, doorbell, url = served
+    assert await once_for(doorbell, url, tmp_path, "fails").run("team", "task") == 1
+    assert _errors(capsys) == ["[ERROR] the command exited 2"]
+    started = time.monotonic()
+    assert await once_for(doorbell, url, tmp_path, "sleeps").run("team", "task", timeout=1) == 1
+    assert time.monotonic() - started < 15 and _errors(capsys) == ["[ERROR] the command was ended after 1 s"]
+    heartbeat = tmp_path / "sleeps" / "heartbeat"
+    size = heartbeat.stat().st_size
+    await asyncio.sleep(0.5)
+    assert heartbeat.stat().st_size == size  # the grandchild went with the group
+    assert await once_for(doorbell, url, tmp_path, "echo").run("nowhere", "task") == 1
+    assert len(_errors(capsys)) == 1 and not (tmp_path / "echo" / "argv.json").exists()  # nothing ran
+
+
+async def test_once_ends_at_the_commands_exit_not_the_timeout_when_a_tool_it_left_holds_the_pipes(served, tmp_path, capsys):
+    sb, doorbell, url = served
+    started = time.monotonic()
+    assert await once_for(doorbell, url, tmp_path, "stubborn").run("team", "task", timeout=30) == 0
+    assert time.monotonic() - started < 10 and _errors(capsys) == []  # exit 0 is the verdict, not "ended after 30 s"
+
+
+async def test_once_stopped_during_the_fetch_starts_nothing_and_stopped_during_the_command_ends_its_group(
+        served, tmp_path, capsys, monkeypatch):
+    sb, doorbell, url = served
+    once = once_for(doorbell, url, tmp_path, "echo")
+    slow = doorbell.rules
+
+    async def stalled():
+        await asyncio.sleep(5)
+        return await slow()
+
+    monkeypatch.setattr(doorbell, "rules", stalled)
+    started = time.monotonic()
+    asyncio.get_running_loop().call_later(0.2, once.stop)
+    assert await once.run("team", "task") == 1
+    assert time.monotonic() - started < 2 and _errors(capsys) == ["[ERROR] stopped"]
+    assert not (tmp_path / "echo" / "argv.json").exists()  # the command never started
+    monkeypatch.undo()
+    once = once_for(doorbell, url, tmp_path, "sleeps")
+    asyncio.get_running_loop().call_later(0.5, once.stop)
+    started = time.monotonic()
+    assert await once.run("team", "task", timeout=30) == 1
+    assert time.monotonic() - started < 10 and _errors(capsys) == ["[ERROR] stopped"]
+    heartbeat = tmp_path / "sleeps" / "heartbeat"
+    size = heartbeat.stat().st_size
+    await asyncio.sleep(0.5)
+    assert heartbeat.stat().st_size == size  # the grandchild went with the group
+
+
+async def test_once_bounds_the_context_it_puts_on_the_command_line(served, tmp_path):
+    sb, doorbell, url = served
+    for n in range(4):
+        await sb.human(f"log {n} " + "x" * 50_000)
+    once = once_for(doorbell, url, tmp_path, "echo")
+    assert await once.run("team", "task", history=4) == 0
+    text = json.loads((tmp_path / "echo" / "argv.json").read_text())[-1]
+    assert len(text) < run_module.CONTEXT_CHARS + 1000 and "log 3" in text and text.count(" …") >= 4
 
 
 @pytest.mark.parametrize("served", [10], indirect=True)
@@ -205,8 +312,8 @@ async def test_a_stubborn_grandchild_holding_stdout_is_killed_with_the_group_and
     await sb.human("@a hello", "t1")
     started = time.monotonic()
     await runner.take(await doorbell.poll())
-    assert time.monotonic() - started < 20  # the lease (2 s) + the grace (5 s) + the bounded read (5 s), never 60
-    assert "lease expired" in capsys.readouterr().err  # the kill reached the grandchild: the pipes closed, the read ended
+    assert time.monotonic() - started < 10  # the command exited at once: the group is ended then, not at the lease (2 s)
+    assert "no done from agent (exit 0)" in capsys.readouterr().err  # the kill reached the grandchild: the pipes closed, the read ended
 
 
 async def test_codex_names_its_thread_on_the_first_turn_resumes_it_and_a_reset_forgets_it(served, tmp_path):

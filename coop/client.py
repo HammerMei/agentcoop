@@ -28,9 +28,9 @@ class Doorbell(Protocol):
         read --wake``)."""
         ...
 
-    async def read_room(self, room: str, after: str | None = None) -> list[Post]:
+    async def read_room(self, room: str, after: str | None = None, last: int | None = None) -> list[Post]:
         """The posts after the cursor, or after the post ``after`` names, through the
-        latest, outside a wake (``coop read --room [--after ID]``)."""
+        latest, or the newest ``last``, outside a wake (``coop read --room [--after ID | --last N]``)."""
         ...
 
     async def send(self, reply: Reply, room: str | None = None) -> Sent:
@@ -59,8 +59,9 @@ class InProcessDoorbell:
         wake, posts = self.gateway.read(self.agent, wake_id)
         return wake, [self.gateway.deliverable(self.agent, wake.room, p, wake_id) for p in posts]
 
-    async def read_room(self, room: str, after: str | None = None) -> list[Post]:
-        return [self.gateway.deliverable(self.agent, room, p) for p in self.gateway.read_room(self.agent, room, after)]
+    async def read_room(self, room: str, after: str | None = None, last: int | None = None) -> list[Post]:
+        return [self.gateway.deliverable(self.agent, room, p)
+                for p in self.gateway.read_room(self.agent, room, after, last)]
 
     async def send(self, reply: Reply, room: str | None = None) -> Sent:
         return await self.gateway.send(self.agent, reply, room)

@@ -2,6 +2,11 @@
 agent on the agent's host, a doorbell client that, on each wake, runs one command,
 waits for it to exit, and sends ``done --failed`` if the agent did not.
 
+``coop agent once``: one command for a scheduled task in a room, outside any wake —
+what the agent's own scheduler (cron, launchd) calls. A fresh session each time; the
+room's newest posts go in the prompt as context; the command sends with
+``coop send --unsolicited`` and there is no ``done``.
+
 State lives under one directory: ``sessions.json`` (the session or thread id per
 room) and ``rules.md`` (the room rules at the version the last wake carried).
 """
@@ -19,7 +24,7 @@ from pathlib import Path
 import httpx
 
 from ..errors import DoorbellError
-from ..room.model import Wake
+from ..room.model import Post, Wake
 from .adapters import Adapter, Turn
 from .client import HttpDoorbell
 
@@ -27,6 +32,9 @@ TERMINATE_GRACE_SECONDS = 5.0  # between SIGTERM and SIGKILL to the command's pr
 LEASE_MARGIN_SECONDS = 1.0  # the command is stopped this long before the lease ends, so the done lands under it
 RETRY_SECONDS = (2.0, 4.0, 8.0, 16.0, 32.0, 60.0)  # the gateway unreachable: wait, poll again
 STOPPED = "utility stopped"
+OUTPUT_POLL_SECONDS = 0.5  # how often a read in flight is checked against the command's exit and the timeout
+CONTEXT_LINE_CHARS = 2000  # a scheduled task's prompt is one argv element: one post line at most this long,
+CONTEXT_CHARS = 60_000  # and the context at most this (Linux caps one argument at 128 KiB)
 
 
 @dataclass
@@ -169,20 +177,13 @@ class Runner:
             return f"command failed to start: {exc}", ""
         self._process, self._ended_by_stop = process, False
         timeout = None if wake.lease_expires_at is None else max(0.0, wake.lease_expires_at - LEASE_MARGIN_SECONDS - _now())
-        # never cancel ``communicate()``: a cancelled read drops what the command printed
-        reading = asyncio.ensure_future(process.communicate())
-        done, _ = await asyncio.wait({reading}, timeout=timeout)
-        reason = None
-        if not done:
-            reason = "lease expired"
-            await _end_group(process)
-            done, _ = await asyncio.wait({reading}, timeout=TERMINATE_GRACE_SECONDS)
+        output, timed_out = await _output(process, timeout)
+        reason = "lease expired" if timed_out else None
         self._process = None
-        if not done:  # a survivor holds the pipes: the group was killed, the output is unreadable
-            reading.cancel()
+        if output is None:  # a survivor holds the pipes: the group was killed, the output is unreadable
             print(f"[WARNING] wake {wake.wake_id}: the command's output could not be read after the kill", file=sys.stderr)
             return STOPPED if self._ended_by_stop else reason or "lease expired", ""
-        out, err = reading.result()
+        out, err = output
         stdout = out.decode(errors="replace")
         if err.strip():
             print(f"[{self.adapter.kind}] stderr for {wake.wake_id}:\n{err.decode(errors='replace').rstrip()}", file=sys.stderr)
@@ -246,6 +247,150 @@ class Runner:
 
     def _save_sessions(self) -> None:
         _atomic_write(self.state_dir / "sessions.json", json.dumps(self.sessions, indent=1, sort_keys=True) + "\n")
+
+
+@dataclass
+class Once:
+    """``coop agent once``: one command for a task in a room, outside any wake."""
+
+    doorbell: HttpDoorbell
+    adapter: Adapter
+    state_dir: Path
+    workdir: Path
+    env: dict[str, str] = field(default_factory=dict)
+    _process: asyncio.subprocess.Process | None = field(default=None, repr=False)
+    _fetch: asyncio.Task | None = field(default=None, repr=False)
+    _stopped: bool = field(default=False, repr=False)
+
+    async def run(self, room: str, task: str, history: int = 10, timeout: float = 600.0) -> int:
+        """The rules fetched, the room's newest ``history`` posts read, the command run
+        to its exit or ``timeout``. Exit 0 when the command exited 0; one ``[ERROR]``
+        line and 1 otherwise. No retry here: that is the scheduler's (design §5.3)."""
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        rules = self.state_dir / "rules.md"
+        try:
+            posts = await self._fetched(room, history, rules)
+            session = None if self.adapter.new_session is None else self.adapter.new_session()
+            process = await self._started(Turn(task_text(room, task, posts), rules, session, True))
+            output, timed_out = await _output(process, timeout)
+            self._process = None
+            return self._verdict(process, output, timed_out, timeout)
+        except _Failed as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return 1
+
+    async def _fetched(self, room: str, history: int, rules: Path) -> list[Post]:
+        """The context, or ``_Failed``: the gateway's refusal, or a stop during the fetch
+        (nothing is started for it)."""
+        self._fetch = asyncio.ensure_future(self._context(room, history, rules))
+        try:
+            posts = await self._fetch
+        except asyncio.CancelledError:
+            if not self._stopped:
+                raise
+            raise _Failed("stopped") from None
+        except (DoorbellError, httpx.HTTPError, OSError) as exc:
+            raise _Failed(str(exc)) from exc
+        finally:
+            self._fetch = None
+        if self._stopped:
+            raise _Failed("stopped")
+        return posts
+
+    async def _started(self, turn: Turn) -> asyncio.subprocess.Process:
+        try:
+            command = self.adapter.command(turn)
+            process = await asyncio.create_subprocess_exec(
+                *command, cwd=self.workdir, env={**os.environ, **self.env}, stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
+        except OSError as exc:
+            raise _Failed(f"the command could not start: {exc}") from exc
+        self._process = process
+        if self._stopped:  # a signal between the fetch's check and the process being known
+            await _end_group(process)
+        return process
+
+    def _verdict(self, process: asyncio.subprocess.Process, output: tuple[bytes, bytes] | None, timed_out: bool,
+                 timeout: float) -> int:
+        if output is None:
+            raise _Failed("the command's output could not be read after the kill")
+        out, err = output
+        sys.stdout.write(out.decode(errors="replace"))
+        if err.strip():
+            print(f"[{self.adapter.kind}] stderr:\n{err.decode(errors='replace').rstrip()}", file=sys.stderr)
+        if self._stopped:
+            raise _Failed("stopped")
+        if timed_out:
+            raise _Failed(f"the command was ended after {timeout:.0f} s")
+        if process.returncode != 0:
+            raise _Failed(f"the command exited {process.returncode}")
+        return 0
+
+    async def _context(self, room: str, history: int, rules: Path) -> list[Post]:
+        version, text = await self.doorbell.rules()
+        _atomic_write(rules, text)
+        _atomic_write(self.state_dir / "rules.version", f"{version}\n")
+        return await self.doorbell.read_room(room, last=history) if history > 0 else []
+
+    def stop(self) -> None:
+        """SIGTERM/SIGINT: the fetch in flight is cancelled, the command's group ended."""
+        self._stopped = True
+        if self._fetch is not None:
+            self._fetch.cancel()
+        if self._process is not None:
+            asyncio.ensure_future(_end_group(self._process))
+
+
+def task_text(room: str, task: str, posts: list[Post]) -> str:
+    """The prompt a scheduled task becomes: the room, the newest posts as context, the
+    task, and how to answer — an unsolicited send; there is no wake and no ``done``."""
+    from .cli import post_line  # the same line a read prints
+
+    lines = [_cut(post_line(p), CONTEXT_LINE_CHARS) for p in posts]
+    context = _cut("\n".join(lines), CONTEXT_CHARS) or "(none read)"
+    return (f"Scheduled task in room {room}: not a wake, so there is no wake id and no `coop done`. "
+            f"The room's newest posts, for context (run `coop read --room {room} --last 50` for more):\n"
+            f"{context}\n\nTask: {task}\n\n"
+            f"If there is something to say, post it with `coop send --unsolicited --room {room} …` "
+            f"(`--thread <id>` instead of `--room` to answer in a thread). Otherwise say nothing.")
+
+
+class _Failed(Exception):
+    """``once``'s one error line."""
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + " …"
+
+
+async def _output(process: asyncio.subprocess.Process, timeout: float | None) -> tuple[tuple[bytes, bytes] | None, bool]:
+    """The command's output, read to its exit or ``timeout``: ``(output, timed_out)``.
+    The group is ended when the timeout passes, and when the command has exited but a
+    tool it left holds the pipes (the read would otherwise wait on the tool, not the
+    command; ``process.wait()`` would too, it waits for the pipes as well, so the exit is
+    seen on ``returncode``); the read then gets ``TERMINATE_GRACE_SECONDS`` more, and
+    ``output`` is None when a survivor still holds the pipes after the kill."""
+    # never cancel ``communicate()``: a cancelled read drops what the command printed
+    reading = asyncio.ensure_future(process.communicate())
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
+    timed_out = False
+    while True:
+        remaining = None if deadline is None else max(0.0, deadline - loop.time())
+        done, _ = await asyncio.wait({reading}, timeout=OUTPUT_POLL_SECONDS if remaining is None else min(OUTPUT_POLL_SECONDS, remaining))
+        if done:
+            return reading.result(), False
+        if process.returncode is not None:  # exited; a tool it left holds the pipes
+            break
+        if remaining is not None and remaining <= 0:
+            timed_out = True
+            break
+    await _end_group(process)
+    done, _ = await asyncio.wait({reading}, timeout=TERMINATE_GRACE_SECONDS)
+    if not done:
+        reading.cancel()
+        return None, timed_out
+    return reading.result(), timed_out
 
 
 def _key(wake: Wake) -> str:
