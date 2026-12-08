@@ -44,16 +44,27 @@ async def test_a_picked_wakes_pick_up_sends_typing_too():
     assert sb.trace.last("turn_start", bot="b").source == "picked" and sb.room.typed == [("b", "main")]
 
 
-async def test_typing_is_renewed_while_the_turn_is_open_and_stopped_once_at_done():
+async def test_typing_is_renewed_while_the_turn_is_open_and_stopped_once_before_the_reply_lands():
     sb = Sandbox(script=Script().on(reply(["H"], "hi"), bot="a"), duration=7)
     await sb.human("@a hello")
     await sb.run(7.5)
     assert sb.trace.last("turn_end", bot="a").outcome == "normal"
-    assert sb.room.typed == [("a", "main")] * 3  # at 0, 3 and 6; the turn ended at 7
-    assert sb.room.typing_stopped == [("a", "main")]
+    assert sb.room.typed == [("a", "main")] * 3  # at 0, 3 and 6; the reply was sent at 7
+    assert sb.room.typing_stopped == [("a", "main")]  # once: at the send, not again at done
+    assert sb.room.posts_at_stop == [1]  # the room had the question only: the stop went before the reply
     assert len(sb.trace.of("typing", bot="a")) == 1  # the pick-up is traced, the renewals are not
     await sb.run(10)
     assert sb.room.typed == [("a", "main")] * 3  # nothing after the stop
+
+
+async def test_a_turn_that_posts_nothing_stops_typing_at_done():
+    # measure mode: the silent turn ends normal and is not retried, so the count below is one turn's
+    sb = Sandbox(params=replace(FAST, enforce=False), script=Script().on(Behaviour(replies=[]), bot="a"), duration=4)
+    await sb.human("@a hello")
+    await sb.run(4.5)
+    assert len(sb.turns("a")) == 1 and sb.trace.last("turn_end", bot="a").outcome == "normal"
+    assert sb.room.typed == [("a", "main")] * 2 and sb.room.typing_stopped == [("a", "main")]  # at 0 and 3; done at 4
+    assert sb.room.posts_at_stop == [1]
 
 
 async def test_typing_stops_when_the_lease_expires():

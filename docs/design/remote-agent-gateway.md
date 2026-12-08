@@ -274,8 +274,10 @@ seconds until the turn ends (`done`, the lease's expiry, the bot removed), so th
 room sees the bot is on it for as long as it is. The frame goes to the room and to
 the wake's starting thread, because both clients key the indicator by thread: one
 sent for the thread shows in its pane only. Mattermost clears the indicator itself
-a few seconds after the last frame; Rocket.Chat keeps it 15 s, so the turn's end
-sends it the stop.
+a few seconds after the last frame; Rocket.Chat keeps it 15 s, so the stop is sent:
+just before the turn's first post lands (the reply is what the indicator promised,
+and it must not outlive it on the screen), or at the turn's end when it posted
+nothing.
 
 ### 3.3 The agent CLI and skill
 

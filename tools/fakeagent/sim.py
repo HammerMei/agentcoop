@@ -95,6 +95,7 @@ class FakePlatform:
         self.files: dict[str, bytes] = {}
         self.typed: list[tuple[str, str]] = []  # (author, thread) per typing indicator sent
         self.typing_stopped: list[tuple[str, str]] = []  # (author, thread) per stop
+        self.posts_at_stop: list[int] = []  # how many posts the room had at each stop: before the reply, or not
 
     # membership
     def members(self) -> dict[str, Member]:
@@ -178,6 +179,8 @@ class FakePlatform:
 
     async def typing(self, author: str, thread: str, active: bool = True) -> None:
         (self.typed if active else self.typing_stopped).append((author, thread))
+        if not active:
+            self.posts_at_stop.append(len(self.posts))
 
     async def fetch_attachment(self, file_id: str) -> AsyncIterator[bytes]:
         data = self.files[file_id]

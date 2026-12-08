@@ -140,7 +140,7 @@ class TurnRun:
     leased: bool = False
     expires_at: float | None = None
     expiry: Handle | None = None
-    typing: Handle | None = None  # the next renewal of the indicator; cancelled by ``_finish``
+    typing: Handle | None = None  # the next renewal of the indicator; None once ``_stop_typing`` ran
     # The agent fetched [cursor, hwm] through ``read``; a wake with nothing to read, its
     # own posts counted, records an empty complete read (design §3.3).
     read_complete: bool = False
@@ -1037,10 +1037,20 @@ class RoomCore:
         tick already queued when it did. With ``lease_seconds: 0`` the turn has no expiry
         and the indicator is renewed until ``done``: that is what is true of the turn."""
         state = self.volatile.get(bot)
-        if state is None or state.turn is not run or not run.leased:
+        if state is None or state.turn is not run or not run.leased or run.typing is None:
             return
         run.typing = self.clock.at(TYPING_RENEW_SECONDS, self._typing_tick, bot, run)
         await self.platform.typing(bot, run.wake.starting_thread)
+
+    async def _stop_typing(self, run: TurnRun) -> None:
+        """The indicator's stop, once: before the turn's first post (the reply is what
+        the indicator promised, and it must not outlive it on the screen), else at the
+        turn's end. ``run.typing`` None afterwards keeps a tick already queued quiet."""
+        if run.typing is None:
+            return
+        run.typing.cancel()
+        run.typing = None
+        await self.platform.typing(run.wake.bot, run.wake.starting_thread, False)
 
     def _live(self, bot: str, wake_id: str) -> TurnRun:
         state = self.volatile.get(bot)
@@ -1110,6 +1120,8 @@ class RoomCore:
         if run is None:
             self._count_reply_rules(bot, reply, rules)
             self.volatile[bot].unsolicited_sends += 1
+        else:
+            await self._stop_typing(run)  # the reply passed; the indicator goes before it lands
         post = await self._post_reply(bot, reply, run)
         if run is not None and reply.thread is not None:
             run.ledger.add(reply.thread)  # a reply was given (5.6, 5.9); ``_post_failed`` says which failures count too
@@ -1336,9 +1348,7 @@ class RoomCore:
         bot = run.wake.bot
         state = self.volatile[bot]
         state.turn = None
-        if run.typing is not None:
-            run.typing.cancel()
-            self.clock.at(0, self.platform.typing, bot, run.wake.starting_thread, False)
+        self.clock.at(0, self._stop_typing, run)  # a turn that posted nothing
         state.refused = tuple(run.refused)
         if outcome == "normal":
             state.retry_after, state.backoff_level, state.backoff_notice_sent = 0.0, 0, False
