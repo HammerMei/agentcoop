@@ -5,6 +5,7 @@ nothing with this one on purpose: the agent side stays small.
 
     coop start [--config PATH] [--foreground]
     coop stop
+    coop restart [--config PATH]  stop, then start on the file; a file the loader refuses stops nothing
     coop status
     coop list
     coop pause  AGENT ROOM        ROOM is the handle `list` shows: <server>:<room name>, <server>:dm:<bot>:<person>, <server>:gdm:<digest>
@@ -47,6 +48,9 @@ def parser() -> argparse.ArgumentParser:
     start.add_argument("--foreground", action="store_true", help="run in this terminal, log to stderr")
     start.set_defaults(run=cmd_start)
     sub.add_parser("stop", help="stop the daemon").set_defaults(run=cmd_stop)
+    restart = sub.add_parser("restart", help="stop the daemon, then start it on the configuration")
+    restart.add_argument("--config", type=Path, default=paths.CONFIG_FILE)
+    restart.set_defaults(run=cmd_restart)
     sub.add_parser("status", help="what the daemon hosts and who is online").set_defaults(run=cmd_status)
     sub.add_parser("list", help="the hosted rooms and their bots").set_defaults(run=cmd_list)
     for name, doc in (("pause", "no wake for the bot in the room until resume"),
@@ -96,6 +100,23 @@ def cmd_stop(args) -> int:
     from . import daemon
 
     return daemon.stop_daemon()
+
+
+def cmd_restart(args) -> int:
+    from . import daemon
+    from .config import load
+
+    # the file is checked before the stop, not by the start half: a file the loader
+    # refuses would otherwise take a running daemon down and then not bring it back
+    try:
+        load(args.config)
+    except (ConfigError, OSError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+    code = daemon.stop_daemon()
+    if code != 0:
+        return code
+    return daemon.start_daemon(args.config)
 
 
 def cmd_status(args) -> int:
