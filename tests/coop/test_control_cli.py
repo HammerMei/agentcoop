@@ -116,6 +116,35 @@ def test_the_cli_without_a_daemon_is_an_error_line(tmp_path, monkeypatch, capsys
     assert "[ERROR] cannot reach the daemon" in capsys.readouterr().err
 
 
+def _restart(tmp_path, monkeypatch, stop_code: int = 0) -> tuple[Path, list]:
+    """``coop restart`` against recorded stop and start halves: what it called, in order."""
+    calls: list = []
+    monkeypatch.setattr("coop.daemon.stop_daemon", lambda: calls.append("stop") or stop_code)
+    monkeypatch.setattr("coop.daemon.start_daemon", lambda path: calls.append(("start", path)) or 0)
+    config = tmp_path / "config.yaml"
+    config.write_text("servers:\n  lab:\n    type: mattermost\n    url: https://mm\n    team: t\n    owners: [glin]\n")
+    return config, calls
+
+
+def test_restart_stops_then_starts_on_the_file(tmp_path, monkeypatch):
+    config, calls = _restart(tmp_path, monkeypatch)
+    assert cli.main(["restart", "--config", str(config)]) == 0
+    assert calls == ["stop", ("start", config)]
+
+
+def test_restart_on_a_file_the_loader_refuses_stops_nothing(tmp_path, monkeypatch, capsys):
+    config, calls = _restart(tmp_path, monkeypatch)
+    config.write_text("servers: 3\n")
+    assert cli.main(["restart", "--config", str(config)]) == 1
+    assert calls == [] and "[ERROR]" in capsys.readouterr().err
+
+
+def test_restart_does_not_start_over_a_daemon_that_did_not_stop(tmp_path, monkeypatch):
+    config, calls = _restart(tmp_path, monkeypatch, stop_code=1)
+    assert cli.main(["restart", "--config", str(config)]) == 1
+    assert calls == ["stop"]
+
+
 def test_config_add_agent_writes_the_entry_the_token_and_prints_what_the_host_needs(tmp_path, capsys):
     config = tmp_path / "config.yaml"
     config.write_text("servers:\n  lab:\n    type: mattermost\n    url: https://mm\n    team: t\n    owners: [glin]\n")
