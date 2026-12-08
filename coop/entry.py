@@ -1,7 +1,7 @@
 """The ``coop`` command: one binary, three families of commands (design §3.3, §7).
 
 ```
-coop start | stop | status | list | pause | resume | reset | reload | config …   the operator's daemon (coop.cli)
+coop start | stop | restart | status | list | pause | resume | reset | reload | config …   the operator's daemon (coop.cli)
 coop read | send | done | bio | attachment | agent run …                         the agent's side (coop.agent.cli)
 coop legacy <command> …                                                          the current gateway's whole CLI (gateway.cli)
 ```
@@ -26,7 +26,7 @@ LEGACY = "legacy"
 USAGE = """\
 usage: coop <command> ...
 
-  the daemon, for the operator:   start stop status list pause resume reset reload config     coop <command> --help
+  the daemon, for the operator:   start stop restart status list pause resume reset reload config   coop <command> --help
   the room, for an agent:         read send done bio attachment, agent run (the utility)       coop read --help
   the current gateway's commands: coop legacy <command> ...                                   coop legacy --help
 """

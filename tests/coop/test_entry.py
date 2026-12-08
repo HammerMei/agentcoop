@@ -23,7 +23,7 @@ def test_the_console_script_is_the_dispatcher():
 def test_no_arguments_or_help_prints_the_three_families(capsys):
     assert main([]) == 2
     err = capsys.readouterr().err
-    assert "coop legacy <command>" in err and "read send done bio attachment" in err and "start stop status" in err
+    assert "coop legacy <command>" in err and "read send done bio attachment" in err and "start stop restart status" in err
     assert main(["--help"]) == 0 and "coop legacy" in capsys.readouterr().out
 
 
