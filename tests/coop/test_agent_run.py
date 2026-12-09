@@ -106,11 +106,13 @@ elif mode == "stubborn":
 elif mode == "codex":
     print(json.dumps({"type": "thread.started", "thread_id": "thread-" + ("resumed" if sys.argv[1:3] == ["exec", "resume"] else "fresh")}))
     print(json.dumps({"type": "turn.completed"}))
-elif mode == "bio":
+elif mode in ("bio", "bio-then-fails"):
     (here / "bio.md").write_text("I run the deploys")
     r = subprocess.run([sys.executable, "-m", "coop", "bio", "--file", str(here / "bio.md")], capture_output=True, text=True)
     (here / "pushed.txt").write_text(r.stdout + r.stderr + f"exit {r.returncode}")
     print(json.dumps({"type": "result", "session_id": "fresh", "result": "pushed"}))
+    if mode == "bio-then-fails":
+        sys.exit(3)
 elif mode == "fails":
     sys.exit(2)
 '''
@@ -186,7 +188,16 @@ async def test_agent_bio_is_one_error_line_when_the_command_exits_0_without_push
     assert err.strip().splitlines()[-1] == "[ERROR] the command exited 0 but pushed no bio: the version is still 0"
     assert "a" not in sb.gateway.bios
     assert await bio_for(doorbell, url, tmp_path, "fails").run() == 1
-    assert capsys.readouterr().err.strip().splitlines()[-1] == "[ERROR] the command exited 2"
+    assert capsys.readouterr().err.strip().splitlines()[-1] == "[ERROR] the command exited 2; the version is still 0"
+
+
+async def test_agent_bio_says_the_bio_moved_when_the_command_pushed_and_then_failed(served, tmp_path, capsys):
+    """The scheduler's log and ``coop status`` must not contradict: a push that landed
+    before the command failed is named on the error line, and the retry is informed."""
+    sb, doorbell, url = served
+    assert await bio_for(doorbell, url, tmp_path, "bio-then-fails").run() == 1
+    assert capsys.readouterr().err.strip().splitlines()[-1] == "[ERROR] the command exited 3; the bio moved to v1 anyway"
+    assert sb.gateway.bios["a"] == "I run the deploys"
 
 
 # ── coop agent once ─────────────────────────────────────────────────────────

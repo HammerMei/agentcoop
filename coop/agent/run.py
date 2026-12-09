@@ -377,11 +377,13 @@ def task_text(room: str, task: str, posts: list[Post]) -> str:
 class Bio(Once):
     """``coop agent bio``: one command that writes the agent's bio and pushes it, for
     the agent's scheduler (design §3.4). The bio version is read before and after: a
-    command that exited without moving it pushed nothing, and says so."""
+    command that exited 0 without moving it pushed nothing, and says so; every other
+    failure line says whether the version moved, so a scheduler's retry is informed."""
 
     async def run(self, timeout: float = 600.0) -> int:  # type: ignore[override]
         self.state_dir.mkdir(parents=True, exist_ok=True)
         rules = self.state_dir / "rules.md"
+        before: int | None = None
         try:
             rooms, before = await self._fetched(self._bio_context(rules))
             session = None if self.adapter.new_session is None else self.adapter.new_session()
@@ -389,17 +391,26 @@ class Bio(Once):
             output, timed_out = await _output(process, timeout)
             self._process = None
             self._verdict(process, output, timed_out, timeout)
-            _, after = await self.doorbell.me()
+            _, after = await self._fetched(self.doorbell.me())
             if after == before:
-                raise _Failed(f"the command exited 0 but pushed no bio: the version is still {before}")
+                before = None  # this line says where the version is; no note after it
+                raise _Failed(f"the command exited 0 but pushed no bio: the version is still {after}")
             print(f"bio v{after}")
             return 0
         except _Failed as exc:
-            print(f"[ERROR] {exc}", file=sys.stderr)
+            print(f"[ERROR] {exc}{await self._version_note(before)}", file=sys.stderr)
             return 1
-        except (DoorbellError, httpx.HTTPError, OSError) as exc:  # the version read after the command
-            print(f"[ERROR] {exc}", file=sys.stderr)
-            return 1
+
+    async def _version_note(self, before: int | None) -> str:
+        """For a failure after the command started: whether the bio moved anyway, so the
+        scheduler's log does not contradict ``coop status``. Best effort, nothing on a stop."""
+        if before is None or self._stopped:
+            return ""
+        try:
+            _, after = await self.doorbell.me()
+        except (DoorbellError, httpx.HTTPError, OSError):
+            return "; whether the bio moved could not be read"
+        return f"; the bio moved to v{after} anyway" if after != before else f"; the version is still {before}"
 
     async def _bio_context(self, rules: Path) -> tuple[list[str], int]:
         version, text = await self.doorbell.rules()

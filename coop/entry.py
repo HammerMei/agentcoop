@@ -2,7 +2,7 @@
 
 ```
 coop start | stop | restart | status | list | pause | resume | reset | reload | config …   the operator's daemon (coop.cli)
-coop read | send | done | bio | attachment | agent run | agent once …            the agent's side (coop.agent.cli)
+coop read | send | done | bio | rooms | attachment | agent run | once | bio …     the agent's side (coop.agent.cli)
 coop legacy <command> …                                                          the current gateway's whole CLI (gateway.cli)
 ```
 

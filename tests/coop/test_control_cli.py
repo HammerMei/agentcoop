@@ -96,12 +96,19 @@ async def test_the_cli_prints_status_list_and_holds(daemon, capsys):
     assert "server fake: bots a, b" in out and "agent a: offline, bio v0 (never)" in out and "room fake:team: a (a_bot)" in out
     assert "[WARNING] agent a: no bio pushed; the classifier sees it as `no profile`" in out
     # a bio older than the limit is said; one within it is not
-    svc.gateway.agents["a"] = AgentState(bio="x", bio_version=1, bio_pushed_at=time.time() - 8 * 86400)
-    svc.gateway.agents["b"] = AgentState(bio="y", bio_version=2, bio_pushed_at=time.time() - 86400)
+    svc.gateway.agents["a"] = AgentState(bio="x", bio_version=1, bio_pushed_at=time.time() - 7.4 * 86400)
+    svc.gateway.agents["b"] = AgentState(bio="y", bio_version=2, bio_pushed_at=time.time() - 1.9 * 86400)
     assert await asyncio.to_thread(cli.main, ["status"]) == 0
     out = capsys.readouterr().out
-    assert "agent a: offline, bio v1 (8d)" in out and "agent b: offline, bio v2 (1d)" in out
+    assert "agent a: offline, bio v1 (7d)" in out and "agent b: offline, bio v2 (1d)" in out  # floored: 7.4 days
     assert "[WARNING] agent a: bio older than gateway.bio_max_age_days (7)" in out and "[WARNING] agent b" not in out
+    # a bio from before the gateway kept the push time (an agents.json of the previous release):
+    # the classifier has it, so not "no profile"; stale until pushed again
+    svc.gateway.agents["a"] = AgentState(bio="x", bio_version=3, bio_pushed_at=None)
+    assert await asyncio.to_thread(cli.main, ["status"]) == 0
+    out = capsys.readouterr().out
+    assert "agent a: offline, bio v3 (age unknown)" in out and "no profile" not in out
+    assert "[WARNING] agent a: bio push time unknown (pushed before the gateway kept it); stale until the agent pushes again" in out
     assert await asyncio.to_thread(cli.main, ["list"]) == 0
     assert "fake:team: hosted a, b; bots a_bot, b_bot, x_bot" in capsys.readouterr().out
     assert await asyncio.to_thread(cli.main, ["pause", "a", "fake:team"]) == 0

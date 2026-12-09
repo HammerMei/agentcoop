@@ -51,6 +51,7 @@ def parsed(text: str = FULL):
 def test_the_bio_age_limit_defaults_to_a_week_and_parses_under_gateway():
     assert parsed().gateway.bio_max_age_days == 7
     assert parsed("gateway: {bio_max_age_days: 30}").gateway.bio_max_age_days == 30
+    assert parsed("gateway: {bio_max_age_days: null}").gateway.bio_max_age_days == 7  # null: the default, as tls and attachments
 
 
 def test_the_attachment_limits_default_to_the_platforms_and_parse_under_gateway():

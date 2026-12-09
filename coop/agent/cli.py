@@ -333,7 +333,8 @@ def plain_http_off_loopback(address: str) -> bool:
 
 async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
     """``coop agent run``: the utility's loop until SIGTERM/SIGINT. ``coop agent once``:
-    one command for a scheduled task, then exit."""
+    one command for a scheduled task, then exit. ``coop agent bio``: one command that
+    writes and pushes the bio, then exit."""
     from .adapters import DEFAULT_PROGRAM
     from .run import Bio, Once, Runner
 

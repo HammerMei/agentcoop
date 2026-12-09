@@ -348,7 +348,9 @@ def _listen(entry: Any, base: Path) -> Listen:
     entry = _is_mapping(entry, where)
     _only_keys(entry, ("listen", "tls", "attachments", "bio_max_age_days"), where)
     limits = _attachments(entry.get("attachments"), f"{where}.attachments")
-    max_age = entry.get("bio_max_age_days", Listen.bio_max_age_days)
+    max_age = entry.get("bio_max_age_days")
+    if max_age is None:
+        max_age = Listen.bio_max_age_days
     if isinstance(max_age, bool) or not isinstance(max_age, int) or max_age < 1:
         raise ConfigError(f"{where}.bio_max_age_days: a whole number of days, at least 1")
     address = entry.get("listen", Listen.address)
