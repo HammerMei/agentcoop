@@ -104,10 +104,10 @@ class Runner:
             finally:
                 self._poll = None
             retry = 0
-            if not self._bio_checked:  # the gateway was unreachable at start: now it answers
-                await self._bio_at_start()
             if wake is not None and not self.stopping:
-                await self.take(wake)
+                await self.take(wake)  # its lease started at the poll: served before anything else
+            if not self._bio_checked and not self.stopping:  # the gateway was unreachable at start: now it answers
+                await self._bio_at_start()
         return 0
 
     async def _bio_at_start(self) -> None:

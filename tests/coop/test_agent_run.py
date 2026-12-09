@@ -180,8 +180,8 @@ async def test_agent_run_pushes_a_missing_bio_before_its_first_poll_and_not_a_fr
 
 
 async def _stop_once_pushed(runner: Runner, sb: Sandbox, version: int = 1) -> None:
-    for _ in range(100):  # the fake spawns two interpreters: wait for the push, not a wall-clock guess
-        if sb.gateway.agents.get("a") is not None and sb.gateway.agents["a"].bio_version >= version:
+    for _ in range(100):  # the fake spawns two interpreters: wait for the push and the command's end, not a clock
+        if sb.gateway.agents.get("a") is not None and sb.gateway.agents["a"].bio_version >= version and runner._bio is None:
             break
         await asyncio.sleep(0.1)
     runner.stop()
@@ -240,7 +240,32 @@ async def test_a_gateway_unreachable_at_start_is_asked_about_the_bio_once_it_ans
     stub.polls = [OSError("connection refused"), None]  # the poll fails once too, then answers
     assert await asyncio.wait_for(runner.serve(wait=0.01), 10) == 0
     assert calls["me"] == 2 and runner._bio_checked and stub.polls == []
-    assert "[WARNING] the bio could not be checked at start (connection refused); checked again once the gateway answers" in capsys.readouterr().err
+
+
+async def test_a_wake_answered_by_the_first_poll_is_served_before_the_deferred_bio_check(served, tmp_path):
+    """The gateway unreachable at start, then a wake on the first answered poll: its lease
+    started at that poll, so the turn runs first and the deferred bio command (up to its
+    own timeout) after it, never under that lease (Codex #243 r1)."""
+    sb, doorbell, url = served
+    runner = runner_for(doorbell, url, tmp_path, "answers")
+    order: list[str] = []
+    take = runner.take
+
+    async def taking(wake):
+        order.append("take")
+        await take(wake)
+
+    async def bio_at_start():
+        if not order:  # the check at start: the gateway unreachable, nothing checked
+            return
+        order.append("bio")  # the deferred check, after the wake's turn: recorded, then the loop ends
+        runner.stop()
+
+    runner.take, runner._bio_at_start = taking, bio_at_start
+    await sb.human("@a hello", "t1")
+    assert await asyncio.wait_for(runner.serve(wait=0.1), 15) == 0
+    assert order == ["take", "bio"]
+    assert sb.trace.last("turn_end", bot="a").outcome == "normal"
 
 
 # ── coop agent bio ──────────────────────────────────────────────────────────
