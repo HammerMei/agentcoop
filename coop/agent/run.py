@@ -7,6 +7,10 @@ what the agent's own scheduler (cron, launchd) calls. A fresh session each time;
 room's newest posts go in the prompt as context; the command sends with
 ``coop send --unsolicited`` and there is no ``done``.
 
+``coop agent bio``: the same for the agent's bio — one command in a fresh session
+that writes the bio as the rules say and pushes it with ``coop bio``; the bio version
+is read before and after, and a command that left it unchanged is a failure said aloud.
+
 State lives under one directory: ``sessions.json`` (the session or thread id per
 room) and ``rules.md`` (the room rules at the version the last wake carried).
 """
@@ -20,6 +24,7 @@ import signal
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Awaitable, TypeVar
 
 import httpx
 
@@ -27,6 +32,8 @@ from ..errors import DoorbellError
 from ..room.model import Post, Wake
 from .adapters import Adapter, Turn
 from .client import HttpDoorbell
+
+T = TypeVar("T")
 
 TERMINATE_GRACE_SECONDS = 5.0  # between SIGTERM and SIGKILL to the command's process group
 LEASE_MARGIN_SECONDS = 1.0  # the command is stopped this long before the lease ends, so the done lands under it
@@ -269,7 +276,7 @@ class Once:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         rules = self.state_dir / "rules.md"
         try:
-            posts = await self._fetched(room, history, rules)
+            posts = await self._fetched(self._context(room, history, rules))
             session = None if self.adapter.new_session is None else self.adapter.new_session()
             process = await self._started(Turn(task_text(room, task, posts), rules, session, True))
             output, timed_out = await _output(process, timeout)
@@ -279,10 +286,10 @@ class Once:
             print(f"[ERROR] {exc}", file=sys.stderr)
             return 1
 
-    async def _fetched(self, room: str, history: int, rules: Path) -> list[Post]:
+    async def _fetched(self, context: Awaitable[T]) -> T:
         """The context, or ``_Failed``: the gateway's refusal, or a stop during the fetch
         (nothing is started for it)."""
-        self._fetch = asyncio.ensure_future(self._context(room, history, rules))
+        self._fetch = asyncio.ensure_future(context)
         try:
             posts = await self._fetch
         except asyncio.CancelledError:
@@ -363,6 +370,52 @@ def task_text(room: str, task: str, posts: list[Post]) -> str:
             f"{context}\n\nTask: {task}\n\n"
             f"If there is something to say, post it with `coop send --unsolicited --room {room} …` "
             f"(`--thread <id>` instead of `--room` to answer in a thread). Otherwise say nothing.")
+
+
+
+
+class Bio(Once):
+    """``coop agent bio``: one command that writes the agent's bio and pushes it, for
+    the agent's scheduler (design §3.4). The bio version is read before and after: a
+    command that exited without moving it pushed nothing, and says so."""
+
+    async def run(self, timeout: float = 600.0) -> int:  # type: ignore[override]
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        rules = self.state_dir / "rules.md"
+        try:
+            rooms, before = await self._fetched(self._bio_context(rules))
+            session = None if self.adapter.new_session is None else self.adapter.new_session()
+            process = await self._started(Turn(bio_text(rooms), rules, session, True))
+            output, timed_out = await _output(process, timeout)
+            self._process = None
+            self._verdict(process, output, timed_out, timeout)
+            _, after = await self.doorbell.me()
+            if after == before:
+                raise _Failed(f"the command exited 0 but pushed no bio: the version is still {before}")
+            print(f"bio v{after}")
+            return 0
+        except _Failed as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return 1
+        except (DoorbellError, httpx.HTTPError, OSError) as exc:  # the version read after the command
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return 1
+
+    async def _bio_context(self, rules: Path) -> tuple[list[str], int]:
+        version, text = await self.doorbell.rules()
+        _atomic_write(rules, text)
+        _atomic_write(self.state_dir / "rules.version", f"{version}\n")
+        return await self.doorbell.me()
+
+
+def bio_text(rooms: list[str]) -> str:
+    """The prompt ``coop agent bio`` runs: write the bio as the rules say, push it."""
+    listed = "\n".join(f"- {handle}" for handle in rooms) or "(none yet)"
+    return ("Write your bio and push it to the gateway. This is not a wake: there is no wake id, "
+            "no `coop read` and no `coop done`, and nothing is posted to any room. "
+            "The `Your bio` section of the room rules says what the bio is for and what goes in it. "
+            f"The rooms you are in, by the handle to name them by:\n{listed}\n\n"
+            "Write the bio to a file, then run `coop bio --file <path>`; it prints `bio v<N>` when the push landed.")
 
 
 class _Failed(Exception):

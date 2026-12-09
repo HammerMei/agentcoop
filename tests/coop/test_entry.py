@@ -23,7 +23,7 @@ def test_the_console_script_is_the_dispatcher():
 def test_no_arguments_or_help_prints_the_three_families(capsys):
     assert main([]) == 2
     err = capsys.readouterr().err
-    assert "coop legacy <command>" in err and "read send done bio attachment" in err and "start stop restart status" in err
+    assert "coop legacy <command>" in err and "read send done bio rooms attachment" in err and "start stop restart status" in err
     assert main(["--help"]) == 0 and "coop legacy" in capsys.readouterr().out
 
 
@@ -31,7 +31,7 @@ def test_an_agent_command_goes_to_the_agent_cli_with_its_arguments():
     with patch("coop.agent.cli.main", return_value=7) as agent_main:
         assert main(["read", "--room", "team", "--gateway", "http://x", "--token", "t"]) == 7
     agent_main.assert_called_once_with(["read", "--room", "team", "--gateway", "http://x", "--token", "t"])
-    assert set(AGENT_COMMANDS) == {"read", "send", "done", "bio", "attachment", "agent"}
+    assert set(AGENT_COMMANDS) == {"read", "send", "done", "bio", "rooms", "attachment", "agent"}
 
 
 def test_an_agent_command_after_its_connection_options_is_still_the_agents(capsys):

@@ -37,7 +37,7 @@ async def test_read_prints_the_reminder_the_hint_and_the_posts(sb, coop, capsys)
     w = await wake_id(sb)
     assert await coop("read", "--wake", w) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == f"you are a in team, rules v5, reply with `send --wake {w}` or `done`"
+    assert out[0] == f"you are a in team, rules v6, reply with `send --wake {w}` or `done`"
     assert out[1] == "Turn source: addressed. Starting thread: t1."
     assert out[-2:] == ["[t1] #p1 b (agent): a bot speaks", "[t1] #p2 H (owner, trigger): @a hello"]
 
@@ -145,6 +145,11 @@ async def test_bio_pushes_the_file(sb, coop, capsys, tmp_path):
     path.write_text("I do graphs")
     assert await coop("bio", "--file", str(path)) == 0
     assert capsys.readouterr().out.strip() == "bio v1" and sb.gw.bios["a"] == "I do graphs"
+
+
+async def test_rooms_prints_one_handle_per_line(sb, coop, capsys):
+    assert await coop("rooms") == 0
+    assert capsys.readouterr().out == "team\n"
 
 
 async def test_read_lists_attachments_and_attachment_downloads_one(sb, coop, capsys, tmp_path, monkeypatch):

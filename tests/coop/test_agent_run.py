@@ -18,7 +18,7 @@ from coop.agent import run as run_module
 from coop.agent.adapters import ADAPTERS, Adapter, Turn
 from coop.agent.cli import plain_http_off_loopback, run
 from coop.agent.client import HttpDoorbell
-from coop.agent.run import Once, Runner, wake_text
+from coop.agent.run import Bio, Once, Runner, wake_text
 from coop.errors import DoorbellError
 from coop.room.clock import AsyncioClock
 from coop.room.model import Hint, Wake
@@ -106,6 +106,11 @@ elif mode == "stubborn":
 elif mode == "codex":
     print(json.dumps({"type": "thread.started", "thread_id": "thread-" + ("resumed" if sys.argv[1:3] == ["exec", "resume"] else "fresh")}))
     print(json.dumps({"type": "turn.completed"}))
+elif mode == "bio":
+    (here / "bio.md").write_text("I run the deploys")
+    r = subprocess.run([sys.executable, "-m", "coop", "bio", "--file", str(here / "bio.md")], capture_output=True, text=True)
+    (here / "pushed.txt").write_text(r.stdout + r.stderr + f"exit {r.returncode}")
+    print(json.dumps({"type": "result", "session_id": "fresh", "result": "pushed"}))
 elif mode == "fails":
     sys.exit(2)
 '''
@@ -148,6 +153,40 @@ def runner_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind
 def once_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Once:
     adapter, env = _parts(url, tmp_path, mode, kind)
     return Once(doorbell, adapter, tmp_path / "state", tmp_path, env)
+
+
+def bio_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Bio:
+    adapter, env = _parts(url, tmp_path, mode, kind)
+    return Bio(doorbell, adapter, tmp_path / "state", tmp_path, env)
+
+
+# ── coop agent bio ──────────────────────────────────────────────────────────
+
+
+async def test_agent_bio_runs_one_command_with_the_rooms_and_reports_the_version_the_agent_pushed(served, tmp_path, capsys):
+    sb, doorbell, url = served
+    assert await bio_for(doorbell, url, tmp_path, "bio").run() == 0
+    argv = json.loads((tmp_path / "bio" / "argv.json").read_text())
+    text = argv[-1]
+    assert "--session-id" in argv and "-r" not in argv  # a fresh session
+    assert "Write your bio" in text and "`Your bio` section" in text and "\n- team\n" in text
+    assert "coop bio --file" in text and "no `coop done`" in text
+    assert (tmp_path / "state" / "rules.md").read_text() == "rules"
+    assert (tmp_path / "bio" / "pushed.txt").read_text() == "bio v1\nexit 0"
+    assert sb.gateway.bios["a"] == "I run the deploys"
+    out, err = capsys.readouterr()
+    assert out.splitlines()[-1] == "bio v1" and "[ERROR]" not in err
+
+
+async def test_agent_bio_is_one_error_line_when_the_command_exits_0_without_pushing(served, tmp_path, capsys):
+    """A clean exit is not a push: the version did not move, so the run failed, loudly."""
+    sb, doorbell, url = served
+    assert await bio_for(doorbell, url, tmp_path, "echo").run() == 1
+    out, err = capsys.readouterr()
+    assert err.strip().splitlines()[-1] == "[ERROR] the command exited 0 but pushed no bio: the version is still 0"
+    assert "a" not in sb.gateway.bios
+    assert await bio_for(doorbell, url, tmp_path, "fails").run() == 1
+    assert capsys.readouterr().err.strip().splitlines()[-1] == "[ERROR] the command exited 2"
 
 
 # ── coop agent once ─────────────────────────────────────────────────────────

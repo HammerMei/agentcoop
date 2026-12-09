@@ -25,7 +25,7 @@ async def test_a_wake_carries_metadata_and_no_text_and_the_lease_starts_at_the_p
     wake = sb.bot.turns[-1].wake
     assert wake.source == "addressed" and wake.room == "team" and wake.bot == "a"
     assert wake.trigger.post_id == post.id and wake.trigger.author_role == "owner" and wake.trigger.relayed is False
-    assert wake.hwm == post.position and wake.rules_version == sb.gateway.rules_version == 5
+    assert wake.hwm == post.position and wake.rules_version == sb.gateway.rules_version == 6
     assert wake.lease_expires_at == 0.0 + FAST.lease_seconds  # polled at once, in process
     assert not hasattr(wake, "text") and [p.id for p in sb.bot.turns[-1].delivered] == ["p1", "p2"]
     assert sb.trace.last("lease_started", bot="a").wake == wake.wake_id
@@ -280,7 +280,7 @@ async def test_poll_is_the_liveness_signal_and_the_bio_reaches_the_classifier():
     await sb.run(0)
     agent = next(m for m in sb.classifier.calls[-1].agents if m.username == "a")
     assert agent.profile == "I run the deploys and the on-call"
-    assert sb.gateway.status()["agents"]["a"] == {"bio_version": 2, "last_seen": 3.0}
+    assert sb.gateway.status()["agents"]["a"] == {"bio_version": 2, "bio_pushed_at": 3.0, "last_seen": 3.0}
 
 
 # ── what the internal review found (PR #208) ────────────────────────────────

@@ -48,6 +48,11 @@ def parsed(text: str = FULL):
     return parse(yaml.safe_load(text), BASE)
 
 
+def test_the_bio_age_limit_defaults_to_a_week_and_parses_under_gateway():
+    assert parsed().gateway.bio_max_age_days == 7
+    assert parsed("gateway: {bio_max_age_days: 30}").gateway.bio_max_age_days == 30
+
+
 def test_the_attachment_limits_default_to_the_platforms_and_parse_under_gateway():
     assert parsed().gateway.attachments == Limits(max_size_mb=0, max_per_post=0, transfer_timeout_seconds=120)
     config = parsed("gateway: {attachments: {max_size_mb: 10.5, max_per_post: 3, transfer_timeout_seconds: 30}}")
@@ -126,6 +131,9 @@ def test_load_reads_yaml_and_an_empty_file_is_an_empty_config(tmp_path):
     ("gateway: {listen: 7474}", "host:port"),
     ("gateway: {tls: {cert: c}}", "gateway.tls.key"),
     ("gateway: {attachments: {max_size_mb: -1}}", "gateway.attachments.max_size_mb: a number of at least 0"),
+    ("gateway: {bio_max_age_days: 0}", "gateway.bio_max_age_days: a whole number of days, at least 1"),
+    ("gateway: {bio_max_age_days: true}", "gateway.bio_max_age_days: a whole number of days, at least 1"),
+    ("gateway: {bio_max_age_days: 1.5}", "gateway.bio_max_age_days: a whole number of days, at least 1"),
     ("gateway: {attachments: {max_per_post: 1.5}}", "gateway.attachments.max_per_post: a whole number"),
     ("gateway: {attachments: {max_per_post: true}}", "gateway.attachments.max_per_post: a number"),
     ("gateway: {attachments: {transfer_timeout_seconds: 0}}", "transfer_timeout_seconds: a number of at least 1"),

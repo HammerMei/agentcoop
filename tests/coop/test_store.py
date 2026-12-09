@@ -83,11 +83,11 @@ async def test_the_agents_document_restores_bios_and_versions_into_the_dict_the_
     sb.gateway.bio("a", "I run the deploys")
     sb.gateway.bio("a", "I run the deploys and the on-call")
     data = json.loads(json.dumps(dump_agents(sb.gateway)))
-    assert data["agents"] == {"a": {"bio": "I run the deploys and the on-call", "bio_version": 2}}  # b never pushed one
+    assert data["agents"] == {"a": {"bio": "I run the deploys and the on-call", "bio_version": 2, "bio_pushed_at": 0.0}}  # b never pushed one
 
     fresh = Sandbox(bots=("a", "b"))
     load_agents(fresh.gateway, data)
-    assert fresh.gateway.status()["agents"]["a"] == {"bio_version": 2, "last_seen": None}
+    assert fresh.gateway.status()["agents"]["a"] == {"bio_version": 2, "bio_pushed_at": 0.0, "last_seen": None}
     assert fresh.gateway.bios == {"a": "I run the deploys and the on-call"}
     assert fresh.gw.bios == {"a": "I run the deploys and the on-call"}  # the room's copy, under the bot's username
     assert fresh.gateway.bio("a", "now the backups too") == 3  # the version continues, it does not restart
@@ -115,3 +115,12 @@ async def test_a_turns_commit_prunes_the_threads_it_no_longer_needs():
     await sb.run(3)
     assert sb.trace.last("turn_end", bot="a").outcome == "normal"
     assert all(not s.is_default for s in sb.gw.settings.values())
+
+
+async def test_an_agents_document_from_before_the_push_time_was_kept_loads_the_bio_with_no_time():
+    """A bio with no push time is never fresh: ``coop status`` warns on it until the
+    agent pushes again, rather than showing an unknown age as a recent one."""
+    fresh = Sandbox(bots=("a",))
+    load_agents(fresh.gateway, {"format": 1, "agents": {"a": {"bio": "I run the deploys", "bio_version": 3}}})
+    assert fresh.gateway.status()["agents"]["a"] == {"bio_version": 3, "bio_pushed_at": None, "last_seen": None}
+    assert fresh.gw.bios == {"a": "I run the deploys"}

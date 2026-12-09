@@ -24,6 +24,7 @@ import json
 import secrets
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import yaml
@@ -119,6 +120,13 @@ def cmd_restart(args) -> int:
     return daemon.start_daemon(args.config)
 
 
+def bio_age(pushed_at: float | None) -> str:
+    """``never``, or the age of the last push in days, whole."""
+    if pushed_at is None:
+        return "never"
+    return f"{max(time.time() - pushed_at, 0.0) / 86400:.0f}d"
+
+
 def cmd_status(args) -> int:
     data = _ask({"cmd": "status"})
     if data is None:
@@ -126,9 +134,14 @@ def cmd_status(args) -> int:
     print(f"doorbell: {data['listening'] or 'not listening'}")
     for server, bots in data["servers"].items():
         print(f"server {server}: bots {', '.join(bots) or 'none'}")
+    limit = data["bio_max_age_days"]
     for name, state in data["agents"].items():
         print(f"agent {name}: {'online' if state['online'] else 'offline'}"
-              f"{', in a turn' if state['lease'] else ''}, bio v{state['bio_version']}")
+              f"{', in a turn' if state['lease'] else ''}, bio v{state['bio_version']} ({bio_age(state['bio_pushed_at'])})")
+        if state["bio_pushed_at"] is None:
+            print(f"[WARNING] agent {name}: no bio pushed; the classifier sees it as `no profile` (design §3.3)")
+        elif time.time() - state["bio_pushed_at"] > limit * 86400:
+            print(f"[WARNING] agent {name}: bio older than gateway.bio_max_age_days ({limit}); the agent pushes it again")
     for handle, room in data["rooms"].items():
         for bot, state in room["bots"].items():
             flags = [f for f, on in (("paused", state["paused"]), ("wake", state["wake"] is not None)) if on]
