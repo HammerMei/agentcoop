@@ -328,7 +328,7 @@ class Service:
         roster = self.config.roster_for(server, rule)
         for missing in self.config.missing_bots(server, rule):
             self._note(f"[WARNING] {handle}: {missing!r} is in the rule but has no bot on {server}")
-        log = RoomLog(connector, info, roster, [])
+        log = RoomLog(connector, info, roster, [], trace=self.trace, handle=handle)
         core = RoomCore(handle, log, self.clock, self.trace, [], roster, rule.params,
                         self._classifier_factory(self.config, handle) if rule.params.classifier_enabled else None,
                         name="coop", rules_version=self.gateway.rules_version, wake_seed=self.wake_seed,

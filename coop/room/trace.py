@@ -6,10 +6,13 @@ compares.
 
 Kinds and their fields:
 
-- ``post``            — id, thread, author, post_kind, mentions
+- ``post``            — room, id, thread, author, post_kind, mentions (the platform's: the room log for a live post new
+                       to it, backfilled history excluded; the fake platform for every post it creates)
 - ``control_applied`` — gateway, thread, by, control, value, post; ``control_ignored`` — gateway, thread, by, reason
-- ``classifier_call`` — gateway, post; ``classifier_decision`` — gateway, post, add, remove, fallback, reasons
-- ``classifier_retry`` — gateway, post, attempt, error; ``classifier_expired`` — gateway, post, bot
+- ``classifier_call`` — gateway, room, post; ``classifier_decision`` — gateway, room, post, add, remove, fallback, reasons
+- ``classifier_retry`` — gateway, room, post, attempt, error; ``classifier_expired`` — gateway, room, post, bot
+  (``room`` is the handle: the daemon's ``gateway`` is one name for every room, and a decision that adds
+  nobody starts no turn whose wake id would name the room)
 - ``turn_start``      — gateway, bot, source, thread, exempt, delivered, wake (the wake is issued)
 - ``lease_started``   — gateway, bot, wake, expires_at (an agent's poll picked the wake up)
 - ``typing``          — gateway, bot, thread (a wake's pick-up sends the indicator; its renewals are not traced)

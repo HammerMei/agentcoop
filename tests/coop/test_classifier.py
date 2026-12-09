@@ -68,6 +68,17 @@ async def test_no_classifier_call_for_dm_control_only_or_all_muted():
     assert sb.trace.count("classifier_call") == 1
 
 
+async def test_the_classifier_events_and_the_post_event_name_the_room_and_the_author():
+    sb = Sandbox(classifier=ScriptedClassifier(default=Decision(add=())))
+    post = await sb.human("how is everyone doing?", author="H")
+    await sb.run(2)
+    seen = sb.trace.last("post", id=post.id)
+    assert (seen.room, seen.author, seen.thread, seen.post_kind) == (sb.gw.room, "H", post.thread, post.kind)
+    for kind in ("classifier_call", "classifier_decision"):
+        assert sb.trace.last(kind, post=post.id).room == sb.gw.room
+    assert sb.trace.last("classifier_decision", post=post.id).add == []  # a decision that starts no turn still says where
+
+
 async def test_three_local_copies_produce_one_call_and_one_decision():
     classifier = ScriptedClassifier(default=Decision(add=("b", "c")))
     sb = Sandbox(classifier=classifier)
