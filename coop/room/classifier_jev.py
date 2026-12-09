@@ -32,10 +32,15 @@ logger = logging.getLogger(__name__)
 DEFAULT_BASE_URL = "https://api.typesafe.ai"
 DEFAULT_MODEL = "jev-latest"  # an alias that moves; pin a versioned id once the threshold is tuned
 DEFAULT_THRESHOLD = 0.5
+# Asked once per bot, each answer blind to the others: "exactly one bot answers a greeting"
+# made every bot in a room of two or three doubt it was the one (p 0.1-0.3, nobody added);
+# "at least one" keeps the best fit at p 0.6 and the rest near the threshold.
 QUESTION = ("Does bot {username} ({profile}) have something to add or revise on the new post? Yes if its "
             "role or knowledge gives the thread something it does not already have: a correction, an "
-            "addition, or a question or opinion that adds value. No for an acknowledgement (\"ok\", \"thanks\"); "
-            "yes for a greeting to the room if this bot is the one to answer it; and no if nothing in its role or knowledge bears on the topic.")
+            "addition, or a question or opinion that adds value. A greeting to the room (\"hello\", \"how is "
+            "everyone\") is answered by at least one bot: yes if this bot fits the room. No for an "
+            "acknowledgement (\"ok\", \"thanks\") and for a greeting to a named person; and no if nothing in "
+            "its role or knowledge bears on the topic.")
 
 
 class JevClassifier:
@@ -111,6 +116,8 @@ def _probability(value: object) -> float:
 def decision_from_probabilities(probabilities: dict[str, float], threshold: float) -> Decision:
     """Probabilities to a decision, for every backend that answers with numbers rather
     than names: a bot whose probability reaches ``threshold`` is added; nobody is
-    removed, since the addressed bots were not asked."""
+    removed, since the addressed bots were not asked. Every bot asked gets its
+    probability as its reason, the ones below the threshold too: a decision that adds
+    nobody is otherwise a bare ``add=[]`` in the trace, and 0.49 and 0.05 read the same."""
     add = tuple(b for b, p in probabilities.items() if p >= threshold)
-    return Decision(add=add, reasons={b: f"p(add or revise)={probabilities[b]:.2f}" for b in add})
+    return Decision(add=add, reasons={b: f"p(add or revise)={p:.2f}" for b, p in probabilities.items()})

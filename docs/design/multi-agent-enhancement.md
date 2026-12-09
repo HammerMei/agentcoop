@@ -265,7 +265,9 @@ The answer contains two username lists, each entry with a short reason:
 The question for each bot is whether its role or knowledge gives the thread
 something it does not already have: a correction, an addition, or a question
 or opinion that adds value. An acknowledgement ("ok", "thanks") needs nobody; a
-greeting to the room is answered by one bot, since people answer greetings. The
+greeting to the room is answered by one bot, since people answer greetings (Jev,
+asked once per bot with each answer blind to the others, is told "at least one":
+"exactly one" made every bot in a room of several doubt it was the one). The
 question is deliberately neutral: it does not ask the classifier whether the
 post is wrong, so it does not push a bot into finding something to correct.
 
