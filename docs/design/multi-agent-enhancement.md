@@ -264,7 +264,8 @@ The answer contains two username lists, each entry with a short reason:
 
 The question for each bot is whether its role or knowledge gives the thread
 something it does not already have: a correction, an addition, or a question
-or opinion that adds value. A greeting or an acknowledgement needs nobody. The
+or opinion that adds value. An acknowledgement ("ok", "thanks") needs nobody; a
+greeting to the room is answered by one bot, since people answer greetings. The
 question is deliberately neutral: it does not ask the classifier whether the
 post is wrong, so it does not push a bot into finding something to correct.
 
@@ -957,7 +958,7 @@ resolves to the same explicit bot set when their agent lists agree.
 |---|---|---|
 | Several scenarios in one room | Use `orchestrator:` and `mute: @all` only during structured meetings | Supported: casual talk, meeting, then casual talk again. |
 | Several scenarios in one thread | Change controls on that thread | Supported: a debugging thread can become a vote and return; there is no gateway-owned activity that must be "finished". |
-| Casual conversation | Classifier; periodic catch-up | Supported; a greeting or a thank-you starts nobody unless a bot's profile says it greets. |
+| Casual conversation | Classifier; periodic catch-up | Supported; a thank-you starts nobody; a greeting to the room starts one bot. |
 | Brainstorm | Orchestrator skill + `mute: @all` | Supported; costs more orchestrator turns and keeps no gateway round record. |
 | Status, decision, or roadmap meeting | Orchestrator addresses reporters or voters | Supported; the orchestrator mutes a bot that will not stop. |
 | Debugging | Classifier + larger thread limit | Supported; the likely experts speak first, and the periodic catch-up gives every other bot one look at the diagnosis. |

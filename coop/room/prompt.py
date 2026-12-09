@@ -50,8 +50,8 @@ CLASSIFIER_CONTRACT = """Answer with one JSON object and nothing else:
 Use empty lists when nobody should be added or removed. Name only bots from the list
 above. Add a bot when its role or knowledge gives the thread something it does not
 already have: a correction, an addition, or a question or opinion that adds value; not
-because it could answer. A greeting or an acknowledgement needs nobody. An addressed
-bot answers anyway; "remove" only records your doubt."""
+because it could answer. An acknowledgement ("ok", "thanks") needs nobody; a greeting to
+the room is answered by one bot. An addressed bot answers anyway; "remove" only records your doubt."""
 
 
 def render_classifier_state(request: ClassifierRequest, room: str) -> str:
