@@ -5,9 +5,11 @@ coop read  (--wake W | --room R [--after ID | --last N])
 coop send  (--wake W | --unsolicited) [--room R | --thread T] [--to a,b] [--control mute=a,b] [--attach PATH]... [TEXT]
 coop done  --wake W [--answered T1,T2] [--failed REASON]
 coop bio   --file bio.md
+coop rooms
 coop attachment ID [--out PATH]
 coop agent run  --kind claude|opencode|codex [--program P] [--workdir D] [--state D] [--wait S]
 coop agent once --kind claude|opencode|codex --room R [--history N] [--timeout S] [--program P] [--workdir D] [--state D] TEXT
+coop agent bio  --kind claude|opencode|codex [--timeout S] [--program P] [--workdir D] [--state D]
 ```
 
 They are the ``coop`` binary's agent family (coop/entry.py); ``python -m coop <command>`` is the same.
@@ -123,6 +125,7 @@ def parser() -> argparse.ArgumentParser:
 
     bio = sub.add_parser("bio", help="push the bot's bio")
     bio.add_argument("--file", required=True, type=Path)
+    sub.add_parser("rooms", help="the rooms you are in, one handle per line")
 
     attachment = sub.add_parser("attachment", help="download one attachment by the handle read printed")
     attachment.add_argument("id")
@@ -147,6 +150,13 @@ def parser() -> argparse.ArgumentParser:
     once.add_argument("--workdir", type=Path, default=Path.cwd(), help="the command's working directory (default: here)")
     once.add_argument("--state", type=Path, help="where the rules are kept (default: run's directory for this kind and connection)")
     once.add_argument("text", help="the task")
+    bio_ = asub.add_parser("bio", help="one command that writes the bio and pushes it, for the agent's scheduler (design §3.4)")
+    bio_.add_argument("--kind", required=True, choices=sorted(ADAPTERS), help="which CLI writes the bio")
+    bio_.add_argument("--timeout", type=positive_seconds, default=600.0, metavar="S",
+                      help="the command is ended after S seconds (default 600)")
+    bio_.add_argument("--program", help="the CLI's program (default: its name on PATH)")
+    bio_.add_argument("--workdir", type=Path, default=Path.cwd(), help="the command's working directory (default: here)")
+    bio_.add_argument("--state", type=Path, help="where the rules are kept (default: run's directory for this kind and connection)")
     return top
 
 
@@ -226,6 +236,13 @@ async def cmd_done(doorbell: HttpDoorbell, args) -> int:
 async def cmd_bio(doorbell: HttpDoorbell, args) -> int:
     version = await doorbell.bio(args.file.read_text())
     print(f"bio v{version}")
+    return 0
+
+
+async def cmd_rooms(doorbell: HttpDoorbell, args) -> int:
+    rooms, _ = await doorbell.me()
+    for handle in rooms:
+        print(handle)
     return 0
 
 
@@ -316,9 +333,10 @@ def plain_http_off_loopback(address: str) -> bool:
 
 async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
     """``coop agent run``: the utility's loop until SIGTERM/SIGINT. ``coop agent once``:
-    one command for a scheduled task, then exit."""
+    one command for a scheduled task, then exit. ``coop agent bio``: one command that
+    writes and pushes the bio, then exit."""
     from .adapters import DEFAULT_PROGRAM
-    from .run import Once, Runner
+    from .run import Bio, Once, Runner
 
     adapter = ADAPTERS[args.kind](args.program or DEFAULT_PROGRAM[args.kind])
     env = {"COOP_GATEWAY": args.gateway, "COOP_TOKEN": args.token, "COOP_TRANSFER_TIMEOUT": str(args.transfer_timeout),
@@ -341,6 +359,11 @@ async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, once.stop)
         return await once.run(args.room, args.text, history=args.history, timeout=args.timeout)
+    if args.what == "bio":
+        bio = Bio(doorbell, adapter, state, workdir, env)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, bio.stop)
+        return await bio.run(timeout=args.timeout)
     runner = Runner(doorbell, adapter, state, workdir, env)
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, runner.stop)
@@ -353,7 +376,7 @@ async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
     return await runner.serve(args.wait)
 
 
-COMMANDS = {"read": cmd_read, "send": cmd_send, "done": cmd_done, "bio": cmd_bio, "attachment": cmd_attachment,
+COMMANDS = {"read": cmd_read, "send": cmd_send, "done": cmd_done, "bio": cmd_bio, "rooms": cmd_rooms, "attachment": cmd_attachment,
             "agent": cmd_agent}
 
 

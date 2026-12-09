@@ -166,6 +166,7 @@ class Listen:
         it was given, which a proxy in front can make a different one."""
         return self.tls is None and not is_loopback_host(self.address.rpartition(":")[0].strip("[]"))
     attachments: Limits = Limits()  # applied on reload, but the drain of a refused send's body is sized at start
+    bio_max_age_days: int = 7  # `coop status` warns on a bio older than this, or never pushed (design §3.3)
 
 
 @dataclass(frozen=True)
@@ -345,8 +346,13 @@ def _room(pattern: str, entry: Any) -> RoomRule:
 def _listen(entry: Any, base: Path) -> Listen:
     where = "gateway"
     entry = _is_mapping(entry, where)
-    _only_keys(entry, ("listen", "tls", "attachments"), where)
+    _only_keys(entry, ("listen", "tls", "attachments", "bio_max_age_days"), where)
     limits = _attachments(entry.get("attachments"), f"{where}.attachments")
+    max_age = entry.get("bio_max_age_days")
+    if max_age is None:
+        max_age = Listen.bio_max_age_days
+    if isinstance(max_age, bool) or not isinstance(max_age, int) or max_age < 1:
+        raise ConfigError(f"{where}.bio_max_age_days: a whole number of days, at least 1")
     address = entry.get("listen", Listen.address)
     if not isinstance(address, str) or ":" not in address:
         raise ConfigError(f"{where}.listen: a `host:port` address")
@@ -355,11 +361,11 @@ def _listen(entry: Any, base: Path) -> Listen:
         raise ConfigError(f"{where}.listen: {port!r} is not a port (0-65535)")
     tls = entry.get("tls")
     if tls is None:
-        return Listen(address, None, limits)
+        return Listen(address, None, limits, max_age)
     tls = _is_mapping(tls, f"{where}.tls")
     _only_keys(tls, ("cert", "key"), f"{where}.tls")
     return Listen(address, (_path(_string(tls, "cert", f"{where}.tls"), base),
-                            _path(_string(tls, "key", f"{where}.tls"), base)), limits)
+                            _path(_string(tls, "key", f"{where}.tls"), base)), limits, max_age)
 
 
 def _attachments(entry: Any, where: str) -> Limits:

@@ -476,6 +476,16 @@ async def test_bio_is_versioned_per_agent(api, sb):
     assert bad.status_code == 400
 
 
+async def test_me_lists_the_agents_rooms_and_its_bio_version(api, sb):
+    """What ``coop rooms`` prints and what ``coop agent bio`` compares before and after
+    its command; an agent no room lists has no rooms and version 0."""
+    assert (await api.get("/v1/agents/me", headers=as_("a"))).json() == {"rooms": ["team"], "bio_version": 0}
+    await api.post("/v1/agents/me/bio", headers=as_("a"), json={"text": "I do graphs"})
+    assert (await api.get("/v1/agents/me", headers=as_("a"))).json() == {"rooms": ["team"], "bio_version": 1}
+    assert (await api.get("/v1/agents/me", headers=as_("z"))).json() == {"rooms": [], "bio_version": 0}
+    assert (await api.get("/v1/agents/me")).status_code == 401
+
+
 async def test_rules_carry_the_version_every_wake_names(api, sb):
     r = await api.get("/v1/rules", headers=as_("a"))
     assert r.json() == {"version": sb.gateway.rules_version, "text": "rules"}

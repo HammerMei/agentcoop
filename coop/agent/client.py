@@ -157,6 +157,12 @@ class HttpDoorbell:
                                     json={"wake_id": wake_id, "answered": list(answered), "failed": failed})
         return bool(self._answer(r)["done"])
 
+    async def me(self) -> tuple[list[str], int]:
+        """The agent's rooms, by handle, and its bio version."""
+        r = await (await self._http()).get("/v1/agents/me")
+        doc = self._answer(r)
+        return [str(h) for h in doc["rooms"]], int(doc["bio_version"])
+
     async def bio(self, text: str) -> int:
         r = await (await self._http()).post("/v1/agents/me/bio", json={"text": text})
         return int(self._answer(r)["version"])

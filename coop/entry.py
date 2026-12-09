@@ -2,7 +2,7 @@
 
 ```
 coop start | stop | restart | status | list | pause | resume | reset | reload | config …   the operator's daemon (coop.cli)
-coop read | send | done | bio | attachment | agent run | agent once …            the agent's side (coop.agent.cli)
+coop read | send | done | bio | rooms | attachment | agent run | once | bio …     the agent's side (coop.agent.cli)
 coop legacy <command> …                                                          the current gateway's whole CLI (gateway.cli)
 ```
 
@@ -20,14 +20,14 @@ from __future__ import annotations
 
 import sys
 
-AGENT_COMMANDS = ("read", "send", "done", "bio", "attachment", "agent")
+AGENT_COMMANDS = ("read", "send", "done", "bio", "rooms", "attachment", "agent")
 LEGACY = "legacy"
 
 USAGE = """\
 usage: coop <command> ...
 
   the daemon, for the operator:   start stop restart status list pause resume reset reload config   coop <command> --help
-  the room, for an agent:         read send done bio attachment, agent run|once (the utility)  coop read --help
+  the room, for an agent:         read send done bio rooms attachment, agent run|once|bio (the utility)  coop read --help
   the current gateway's commands: coop legacy <command> ...                                   coop legacy --help
 """
 

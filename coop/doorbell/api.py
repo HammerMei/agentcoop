@@ -12,6 +12,7 @@ POST /v1/agents/me/posts                {"post": <post> | null, "warnings": [..]
                                         entry of its "files" list ({name, content_type, size}), in order
 POST /v1/agents/me/done                 {"done": true | false}; body {wake_id, answered, failed}
 POST /v1/agents/me/bio                  {"version": N}; body {text}
+GET  /v1/agents/me                      {"rooms": [handle, ...], "bio_version": N}
 GET  /v1/rules                          {"version": N, "text": "..."}
 GET  /v1/agents/me/attachments/{id}     the file, streamed, by the handle a read printed
 ```
@@ -104,6 +105,7 @@ def build_app(gateway: Gateway, tokens: dict[str, str], rules_text: str | None =
     app.router.add_post("/v1/agents/me/posts", send)
     app.router.add_post("/v1/agents/me/done", done)
     app.router.add_post("/v1/agents/me/bio", bio)
+    app.router.add_get("/v1/agents/me", me)
     app.router.add_get("/v1/rules", rules)
     app.router.add_get("/v1/agents/me/attachments/{handle}", attachment)
     return app
@@ -332,6 +334,16 @@ async def bio(request: web.Request) -> web.Response:
     if body is None or not isinstance(body.get("text"), str):
         return _error(400, "bio: a JSON body with text")
     return web.json_response({"version": doorbell.gateway.bio(request[AGENT], body["text"])})
+
+
+async def me(request: web.Request) -> web.Response:
+    """The agent's rooms and its bio version: what ``coop rooms`` prints, and what
+    ``coop agent bio`` compares before and after its command (design §3.3, §3.4)."""
+    doorbell: _Doorbell = request.app[DOORBELL]
+    gateway = doorbell.gateway
+    state = gateway.agents.get(request[AGENT])
+    return web.json_response({"rooms": gateway.rooms_of(request[AGENT]),
+                              "bio_version": 0 if state is None else state.bio_version})
 
 
 async def rules(request: web.Request) -> web.Response:

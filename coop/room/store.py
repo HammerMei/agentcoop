@@ -98,7 +98,7 @@ def dump_agents(gateway: Gateway) -> dict:
     return {
         "format": AGENTS_FORMAT,
         "agents": {
-            agent: {"bio": state.bio, "bio_version": state.bio_version}
+            agent: {"bio": state.bio, "bio_version": state.bio_version, "bio_pushed_at": state.bio_pushed_at}
             for agent, state in gateway.agents.items()
             if state.bio is not None
         },
@@ -114,5 +114,7 @@ def load_agents(gateway: Gateway, data: dict) -> None:
         state = gateway.agents.setdefault(agent, AgentState())
         state.bio = raw.get("bio")
         state.bio_version = int(raw.get("bio_version", 0))
+        pushed = raw.get("bio_pushed_at")  # absent in a file from before the time was kept: never fresh
+        state.bio_pushed_at = None if pushed is None else float(pushed)
         if state.bio is not None:
             gateway.set_bio(agent, state.bio)

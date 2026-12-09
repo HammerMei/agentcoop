@@ -108,7 +108,7 @@ The gateway keeps, per room:
 ```yaml
 agents:                        # per agent, across rooms
   a:
-    bio: {text: ..., version: ...}   # persisted; pushed before any room exists (§3.6)
+    bio: {text: ..., version: ..., pushed_at: ...}   # persisted; pushed before any room exists, again as the role changes (§3.3, §3.6)
     last_seen: ...                   # in memory; last wake poll
 room:
   agents: [a, b, c]            # the configured agent list (§5.14)
@@ -149,7 +149,7 @@ Mechanics, each mapped from the multi-agent design:
 | 5.10 | failure | Backend failure is reported by `done --failed <reason>` or by lease expiry. Backoff unchanged. A turn whose `send` was refused, or that failed at `done` for an uncovered must-reply thread, is one invalid turn; `consecutive_invalid_limit`, the degraded state and its notice are unchanged, so a bot that keeps failing is held rather than re-woken every sweep. The failure notice is unchanged in content. Every post the gateway writes on its own behalf begins with `SYSTEM:` (`SYSTEM ERROR: ...`, `SYSTEM: x is offline`) so the classifier and the other agents read it as the gateway's, not the bot's. The metadata carrier that lets connectors bypass eligibility for it is the lab question spec §5.10 leaves open (§6). |
 | 5.11 | follow-up | Out. The scheduler is removed. The agent's own scheduler posts through `coop send` like any other post. |
 | 5.12 | orchestrator | Unchanged wake-side (exemptions, who may mute). |
-| 5.13 | status | Unchanged, plus per-bot lease state, last `done`, bio version, and per-agent `online`/`offline` with `last_seen`. |
+| 5.13 | status | Unchanged, plus per-bot lease state, last `done`, bio version and age (a warning when it is older than `gateway.bio_max_age_days` or never pushed), and per-agent `online`/`offline` with `last_seen`. |
 | 5.14 | agent list | Unchanged, plus the bio per agent. |
 
 The code comes from `tools/roomsim/gateway.py`: eligibility (`_hard_hold`,
@@ -185,6 +185,7 @@ this increment.
 GET  /v1/agents/me/wake?wait=30        long-poll; returns one wake or nothing
 POST /v1/agents/me/done                {wake_id, answered: [threads], failed?: reason}
 POST /v1/agents/me/bio                 {text}
+GET  /v1/agents/me                     the agent's rooms (their handles) and its bio version; what coop rooms calls
 GET  /v1/rules                         the room-rules skill, with its version
 GET  /v1/agents/me/posts?wake=W        what coop read --wake calls; the gateway derives [cursor, hwm] from the lease and records the read on it
 GET  /v1/agents/me/posts?room[&after=ID]      a read outside a wake, from the cursor (or the post ID) to the latest; records nothing
@@ -302,10 +303,26 @@ coop send  (--wake W | --unsolicited) [--room R | --thread T] [--to a,b] [--cont
                                    text needs --to; at least one of text, --control or --attach;
                                    --attach posts the file, the text as its caption
 coop done  --wake W [--answered T1,T2] [--failed REASON]
-coop bio   --file bio.md
+coop bio   --file bio.md           pushes the file as the agent's bio (below)
+coop rooms                         prints the handle of every room the agent is in, one per line
 coop attachment ID [--out PATH]    downloads one attachment through the gateway into the working directory;
                                    written under a temporary name and renamed when complete
 ```
+
+The bio is the agent's own description of itself, and the classifier's only
+material: a post is matched against the bios of the bots in the room (§5.1), so a
+bot without one is `no profile` to the classifier and is woken only when addressed
+or by the catch-up. The agent writes it, following the bio section of the rules
+document: its name, what it is responsible for, what it holds — which knowledge,
+memory, tools and accounts, named as kinds and never as contents — and, where a
+room's role differs from the rest, one line per room by the handle `coop rooms`
+prints. The agent pushes it again whenever its role changes, and at least every
+`gateway.bio_max_age_days` (7 by default) as the safety net: a role does change
+over time, a fixed bio drifts from it, and nothing but the agent knows. The gateway
+keeps the push time with the bio, and `coop status` warns on a bio older than the
+limit or never pushed. The gateway never asks for the bio: the doorbell carries
+wakes and nothing else, and the schedule is the agent's own (§3.4 for the
+utility's command).
 
 `read` fetches from the platform through the gateway's history path
 (`fetch-history` today) bounded by `[cursor, hwm]`, labels every post with the
@@ -483,6 +500,16 @@ The skill tells an agent with its own harness not to `send` after
 `lease_expires_at`. A late send from such an agent is an unsolicited post (§3.5),
 best effort.
 
+`coop agent bio --kind K [--workdir D] [--timeout S]` is the same shape for the bio:
+one command in a fresh session with the rules document, the prompt pointing at its
+bio section and carrying the agent's rooms (`GET /v1/agents/me`) and the instruction
+to write the bio and push it with `coop bio --file`. The utility reads the bio version before and
+after the command: a command that exited without the version moving is one
+`[ERROR]` line and exit 1, whatever its exit code, so a push that did not happen is
+never a silent success. The scheduler runs it on the agent's cadence, at least as
+often as `gateway.bio_max_age_days`; an agent with its own harness and scheduler
+does the same from the rules document alone.
+
 Session persistence: the utility stores the session or thread id per room in its
 own state file. `coop reset <watcher>` tells the utility, through the next wake's
 payload (`reset: true`), to start a new session. A wake carrying `reset: true`
@@ -594,7 +621,9 @@ above; this is the sequence.
    the skill document (§3.3), which tells it how to call the doorbell API.
 3. The agent pushes its bio (`coop bio`, or `POST /v1/agents/me/bio`). Until it
    does, the classifier has nothing to match on, so only addressed posts and the
-   periodic catch-up wake it.
+   periodic catch-up wake it. The push is the agent's to repeat: whenever its role
+   changes, and at least every `gateway.bio_max_age_days` (§3.3); `coop status`
+   warns on a bio that is missing or older than that.
 4. The agent's bot account is added to the room on the chat platform. The gateway
    discovers the room from the platform's own announcement of the join (on
    Mattermost `user_added` for a channel, `direct_added` for a new direct channel,
@@ -632,12 +661,14 @@ agents:
     type: remote                 # new; claude / opencode entries become remote + utility
     token_file: agents/a/token
     heartbeat: gateway           # the only value in this increment (§5.7 row)
-    bio_source: pushed           # the only value in this increment; platform and card return with the kits
+    bio_source: pushed           # the only value in this increment; platform and card return with the kits.
+                                 # The agent writes and pushes it, and pushes it again as its role changes (§3.3)
   b: {type: remote, token_file: agents/b/token}
 gateway:
   listen: 127.0.0.1:7474         # the doorbell API; set per deployment
   tls: {cert: gateway/cert.pem, key: gateway/key.pem}   # required off loopback, unless a proxy terminates TLS
   attachments: {max_size_mb: 0, max_per_post: 0, transfer_timeout_seconds: 120}   # 0 = the platform's own limit
+  bio_max_age_days: 7            # `coop status` warns on a bio older than this, or never pushed; applied on reload
 classifier:                      # one of the two forms; each kind refuses the other's keys
   kind: cli                      # the default: one fresh process per call, the prompt on stdin
   command: [claude, -p, --output-format, text]
@@ -725,7 +756,7 @@ coop/                 the new daemon: connectors moved in, roomsim core ported, 
   room/               gateway.py, model.py, classifier.py, controls.py, envelope.py, prompt.py from tools/roomsim
   doorbell/           the HTTP API (api.py) and its TLS (tls.py)
   agent/              the agent's side, importing no gateway code: the HTTP client (client.py) and the
-                      commands read, send, done, bio, attachment (cli.py); later the utility (coop agent run)
+                      commands read, send, done, bio, rooms, attachment (cli.py); later the utility (coop agent run)
   wire.py             the JSON form of wakes, posts and replies, the one module both sides import
   rules.md            the room-rules document /v1/rules serves
 tests/coop/           tests/roomsim moved and extended with the fake agent over the API

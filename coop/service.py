@@ -656,10 +656,12 @@ class Service:
                 "online": self.gateway.online(name, 30),
                 "lease": self.gateway.holds_lease(name),
                 "bio_version": 0 if state is None else state.bio_version,
+                "bio_pushed_at": None if state is None else state.bio_pushed_at,
                 "last_seen": None if state is None else state.last_seen,
             }
         return {
             "listening": None if self.listening is None else f"{self.listening[0]}:{self.listening[1]}",
+            "bio_max_age_days": self.config.gateway.bio_max_age_days,
             "servers": {name: sorted(agents_) for name, agents_ in self._connected.items()},
             "agents": agents,
             "rooms": {handle: self._room_status(run) for handle, run in sorted(self.rooms.items())},

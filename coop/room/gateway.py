@@ -33,13 +33,14 @@ Listener = Callable[[Wake], Awaitable[None]]
 # The version of the room-rules document (``coop/rules.md``) every wake carries
 # (design §3.3): an agent refetches the document when a wake carries a newer one.
 # Bumped with every change to the document; a test pins the pair.
-RULES_VERSION = 5
+RULES_VERSION = 6
 
 
 @dataclass
 class AgentState:
     bio: str | None = None
     bio_version: int = 0
+    bio_pushed_at: float | None = None  # wall-clock time of the last push; persisted with the bio
     last_seen: float | None = None  # the agent's last wake poll (design §3.2, liveness)
     listeners: list[Listener] = field(default_factory=list)
 
@@ -395,10 +396,15 @@ class Gateway:
         state = self.agents.setdefault(agent, AgentState())
         state.bio = text
         state.bio_version += 1
+        state.bio_pushed_at = self.clock.now()
         self.set_bio(agent, text)
         if self.on_bio is not None:
             self.on_bio()
         return state.bio_version
+
+    def rooms_of(self, agent: str) -> list[str]:
+        """The rooms the agent is bound in, by handle (what ``coop rooms`` prints)."""
+        return sorted(room for room, bound in self._username if bound == agent)
 
     def set_bio(self, agent: str, text: str) -> None:
         """The agent's bio, into every room it is bound in; no version, no save."""
@@ -409,6 +415,7 @@ class Gateway:
     def status(self) -> dict:
         return {
             "gateway": self.name,
-            "agents": {a: {"bio_version": s.bio_version, "last_seen": s.last_seen} for a, s in self.agents.items()},
+            "agents": {a: {"bio_version": s.bio_version, "bio_pushed_at": s.bio_pushed_at, "last_seen": s.last_seen}
+                       for a, s in self.agents.items()},
             "rooms": {r: c.status() for r, c in self.rooms.items()},
         }
