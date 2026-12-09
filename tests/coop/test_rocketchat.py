@@ -533,10 +533,18 @@ async def test_a_stream_frame_becomes_a_normalised_post_delivered_as_written(con
     assert found.text == "@laomei_bot and @muse: please look\nmute: @wavebro_bot"
     assert found.mentions == {"laomei_bot", "muse"} and found.controls.mute == ("wavebro_bot",)
     assert found.thread == found.id and found.position == (to_ms(msg["ts"]), msg["_id"])
-    # a frame for a room nobody watches is dropped, a system message too
+    # a frame for a room nobody watches is dropped; a system message is not a post, and a
+    # person's join or leave (``uj``/``ul``: the user; ``au``/``ru``: the username in ``msg``)
+    # is a membership event the daemon refreshes the member list on; a roster bot's is not
     await rc.deliver(rc.message("r02", rc.ids["glin"], "x"))
     await rc.deliver(rc.message("r01", rc.ids["glin"], "", kind="uj"))
-    assert len(seen) == 1
+    await rc.deliver(rc.message("r01", rc.ids["glin"], "", kind="ul"))
+    await rc.deliver(rc.message("r01", rc.ids["glin"], "pat", kind="au"))
+    await rc.deliver(rc.message("r01", rc.ids["glin"], "pat", kind="ru"))
+    await rc.deliver(rc.message("r01", rc.ids["muse"], "", kind="uj"))
+    await rc.deliver(rc.message("r01", rc.ids["glin"], "", kind="rm"))  # another system message: nothing
+    assert seen[1:] == [Membership("r01", "glin", True), Membership("r01", "glin", False),
+                        Membership("r01", "pat", True), Membership("r01", "pat", False)]
 
 
 async def test_the_streams_copy_and_the_historys_copy_normalise_to_the_same_post(connected):

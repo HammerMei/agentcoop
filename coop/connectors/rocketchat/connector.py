@@ -43,6 +43,7 @@ KINDS = ("c", "p", "d")  # a public channel, a private group, a direct room (1:1
 # the server committed out of ``ts`` order (two concurrent posts) is new and goes through —
 # the log drops a re-sent copy it holds by id
 RESENT_AFTER_MS = 60_000
+PERSON_MEMBERSHIP = ("uj", "ul", "au", "ru")  # a user joined / left / was added / was removed: the member list moves
 RESYNC_ATTEMPTS = 3
 RESYNC_BACKOFF = 2.0  # seconds between attempts, times the attempt
 
@@ -419,29 +420,50 @@ class RocketChatConnector:
 
     # ── the websocket ───────────────────────────────────────────────────────
 
+    async def _person_membership(self, room_id: str, raw: dict) -> None:
+        """A person's join or leave, which the stream carries as a system message: the
+        daemon refreshes the room's member list on it (the classifier is shown the
+        members, design §5.1). ``uj``/``ul`` name the user in ``u``; ``au``/``ru`` name
+        the added or removed username in ``msg`` and the actor in ``u`` (Rocket.Chat's
+        system message types; unverified against a live server — a wrong name costs a
+        refresh, not a record). A bot in the roster is left to its own subscription."""
+        kind = raw["t"]
+        who = (raw.get("u") or {}).get("username", "") if kind in ("uj", "ul") else (raw.get("msg") or "")
+        if who and who not in self._rosters[room_id].bots:
+            await self.on_event(Membership(room_id, who, kind in ("uj", "au")))
+
+    async def _on_room_message(self, bot: _Bot, args: list) -> None:
+        """A ``stream-room-messages`` frame: a post delivered as written, a person's join
+        or leave as a membership event, anything else (another system message, a copy
+        sent again) dropped."""
+        raw, meta = args[0], (args[1] if len(args) > 1 and isinstance(args[1], dict) else {})
+        if meta.get("roomParticipant") is False:
+            return  # a public room the account can read without being in it
+        room_id = raw.get("rid", "")
+        if room_id not in self._rosters:
+            if room_id not in bot.rooms:  # a join this connection never saw: the resync will not walk it
+                logger.warning("%s: %r saw a message in %s, a room it was not told it joined", self.name,
+                               bot.username, room_id)
+            return
+        if raw.get("t") in PERSON_MEMBERSHIP:
+            await self._person_membership(room_id, raw)
+            return
+        post = await self._normalize(bot, room_id, raw)
+        if post is None:
+            return
+        last = self._last.get(room_id)
+        if last is not None and post.position[0] < last[0] - RESENT_AFTER_MS:
+            return  # sent again: an edit, a reaction, a thread's parent — the log holds it
+        self._seen_live(room_id, post)
+        await self.on_event(Posted(room_id, post, seen_by=bot.username))
+
     def _frame_handler(self, bot: _Bot):
         async def handle(frame: dict) -> None:
             fields = frame.get("fields") or {}
             args = fields.get("args") or []
             collection = frame.get("collection")
             if collection == "stream-room-messages" and args and isinstance(args[0], dict):
-                raw, meta = args[0], (args[1] if len(args) > 1 and isinstance(args[1], dict) else {})
-                if meta.get("roomParticipant") is False:
-                    return  # a public room the account can read without being in it
-                room_id = raw.get("rid", "")
-                if room_id not in self._rosters:
-                    if room_id not in bot.rooms:  # a join this connection never saw: the resync will not walk it
-                        logger.warning("%s: %r saw a message in %s, a room it was not told it joined", self.name,
-                                       bot.username, room_id)
-                    return
-                post = await self._normalize(bot, room_id, raw)
-                if post is None:
-                    return
-                last = self._last.get(room_id)
-                if last is not None and post.position[0] < last[0] - RESENT_AFTER_MS:
-                    return  # sent again: an edit, a reaction, a thread's parent — the log holds it
-                self._seen_live(room_id, post)
-                await self.on_event(Posted(room_id, post, seen_by=bot.username))
+                await self._on_room_message(bot, args)
             elif collection == "stream-notify-user" and str(fields.get("eventName", "")).endswith("/subscriptions-changed") \
                     and len(args) >= 2 and isinstance(args[1], dict):
                 # the bot's own memberships, from its own stream: ``inserted`` for a room it
