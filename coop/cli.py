@@ -145,7 +145,7 @@ def cmd_status(args) -> int:
             print(f"[WARNING] agent {name}: bio push time unknown (pushed before the gateway kept it); "
                   "stale until the agent pushes again")
         elif time.time() - state["bio_pushed_at"] > limit * 86400:
-            print(f"[WARNING] agent {name}: bio older than gateway.bio_max_age_days ({limit}); the agent pushes it again")
+            print(f"[WARNING] agent {name}: bio older than gateway.bio_max_age_days ({limit}); the runner pushes it again within an hour while the agent runs: this agent is down, or its bio command fails")
     for handle, room in data["rooms"].items():
         for bot, state in room["bots"].items():
             flags = [f for f, on in (("paused", state["paused"]), ("wake", state["wake"] is not None)) if on]
