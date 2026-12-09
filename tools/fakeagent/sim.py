@@ -160,7 +160,7 @@ class FakePlatform:
             attachments=tuple(files),
         )
         self.posts.append(post)
-        self.trace.add(self.clock.now(), "post", id=post.id, thread=thread, author=author,
+        self.trace.add(self.clock.now(), "post", room=self.name, id=post.id, thread=thread, author=author,
                        post_kind=post.kind, mentions=sorted(post.mentions))
         return post
 

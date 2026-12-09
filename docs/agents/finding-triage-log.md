@@ -2345,3 +2345,7 @@ Cost: one reviewer run (~10 min), seven findings, all fixed in one pass (~40 min
 ## 2026-12-08 — `coop agent once` (PR #238), Codex round 1 on `60136a9` (one finding; `chain-check.py`: no chain; security review: not run (the Codex account's credits); no blind second rater — the finding passed the `cheap` gate on its face, said so here)
 
 - H1 (P2) the context bound counted characters; the argument limit is bytes, so 30 posts of 2000 CJK characters (60 353 chars, 178 941 bytes) still fail the start with `Argument list too long`. True, loud, and reachable in this project's rooms (Chinese). `cheap` → **FIX**: `_cut` in UTF-8 bytes on a character boundary. Rater 1's own catch while fixing: the whole-context cut kept the oldest lines and dropped the newest (the test's CJK posts showed it), so the budget is now spent from the newest post back and the older ones are left out with a note. Severity as Codex's: P2 — loud at the start, every run until the room scrolls, a `--history` knob as the workaround.
+
+## 2026-12-08 — the room on the classifier's trace and the post event (PR #240), Codex round 1 on `44676e0` (no findings — "Didn't find any major issues", no review, no threads; `chain-check.py`: not applicable; security review: failed on Codex's side, no finding; no internal lens review before Codex — a field on four events and one event in the room log, with its tests; said here rather than presented as the method)
+
+Nothing to triage. **Status: closed pending the owner's word.** Adoption 0/0. Cost: one round, no rater.

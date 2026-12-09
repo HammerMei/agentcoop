@@ -728,7 +728,7 @@ class RoomCore:
         if not self._classifier_applies(post):
             return
         self.decisions[post.id] = CachedDecision(position=post.position)
-        self.trace.add(self.now(), "classifier_call", gateway=self.name, post=post.id)
+        self.trace.add(self.now(), "classifier_call", gateway=self.name, room=self.room, post=post.id)
         request = self._request(post, self._all_addressed(post))  # what the classifier sees is fixed now
         self.clock.at(0, self._classifier_attempt, request, 1)
 
@@ -787,7 +787,7 @@ class RoomCore:
         post, addressed = request.post, request.addressed
         if result.failed:
             if attempt <= self.params.classifier_retries:
-                self.trace.add(self.now(), "classifier_retry", gateway=self.name, post=post.id,
+                self.trace.add(self.now(), "classifier_retry", gateway=self.name, room=self.room, post=post.id,
                                attempt=attempt, error=result.error)
                 self.clock.at(0, self._classifier_attempt, request, attempt + 1)
                 return
@@ -798,7 +798,7 @@ class RoomCore:
 
     async def _decided(self, post: Post, addressed: tuple[str, ...], decision: Decision) -> None:
         self.decisions[post.id] = CachedDecision(decision, self.now(), post.position)
-        self.trace.add(self.now(), "classifier_decision", gateway=self.name, post=post.id,
+        self.trace.add(self.now(), "classifier_decision", gateway=self.name, room=self.room, post=post.id,
                        add=list(decision.add), remove=list(decision.remove), fallback=decision.fallback,
                        reasons=dict(decision.reasons))
         for bot in self.hosted:
@@ -815,7 +815,7 @@ class RoomCore:
         if ttl and self.now() - cached.time > ttl:
             if post.id not in self.volatile[bot].expired_decisions:
                 self.volatile[bot].expired_decisions.add(post.id)
-                self.trace.add(self.now(), "classifier_expired", gateway=self.name, post=post.id, bot=bot)
+                self.trace.add(self.now(), "classifier_expired", gateway=self.name, room=self.room, post=post.id, bot=bot)
             return False
         return True
 

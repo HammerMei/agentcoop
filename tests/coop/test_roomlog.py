@@ -8,6 +8,7 @@ from coop.connectors.base import MemberInfo, RoomInfo
 from coop.connectors.roomlog import RoomLog
 from coop.room.platform import RefusedPost
 from coop.room.roster import Roster
+from coop.room.trace import Trace
 
 from .helpers import FakeConnector
 
@@ -33,6 +34,22 @@ async def test_copies_of_one_post_make_one_entry_in_position_order():
     assert [p.id for p in log.posts] == [p1.id, p2.id]
     assert log.last_position() == p2.position and log.by_id(p1.id) is p1 and log.by_id("nope") is None
     assert log.backfill([p1, p2, fc.make_post("c1", "H", "third")]) == 1
+
+
+async def test_a_live_post_new_to_the_log_is_traced_with_the_room_and_the_author_once():
+    trace = Trace()
+    fc = FakeConnector()
+    info = fc.add_room("c1", "team", PEOPLE)
+    fc.watch("c1", ROSTER)
+    log = RoomLog(fc, info, ROSTER, ["a_bot"], trace=trace, handle="lab:team")
+    old = fc.make_post("c1", "H", "yesterday")
+    assert log.backfill([old]) == 1 and trace.count("post") == 0  # history: the core replays it, the log says nothing
+    p1 = fc.make_post("c1", "H", "hello @a_bot")
+    assert await log.admit(p1) and not await log.admit(p1)  # the second connection's copy
+    seen = trace.of("post")
+    assert len(seen) == 1 and seen[0].time == p1.time
+    assert (seen[0].room, seen[0].id, seen[0].author, seen[0].thread, seen[0].post_kind, seen[0].mentions) == \
+        ("lab:team", p1.id, "H", p1.thread, p1.kind, sorted(p1.mentions))
 
 
 async def test_reads_are_bounded_by_position_exclusive_below_inclusive_above():
