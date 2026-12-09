@@ -185,7 +185,7 @@ this increment.
 GET  /v1/agents/me/wake?wait=30        long-poll; returns one wake or nothing
 POST /v1/agents/me/done                {wake_id, answered: [threads], failed?: reason}
 POST /v1/agents/me/bio                 {text}
-GET  /v1/agents/me                     the agent's rooms (their handles) and its bio version; what coop rooms calls
+GET  /v1/agents/me                     the agent's rooms (their handles), its bio version, and whether the bio is missing or stale; what coop rooms calls
 GET  /v1/rules                         the room-rules skill, with its version
 GET  /v1/agents/me/posts?wake=W        what coop read --wake calls; the gateway derives [cursor, hwm] from the lease and records the read on it
 GET  /v1/agents/me/posts?room[&after=ID]      a read outside a wake, from the cursor (or the post ID) to the latest; records nothing
@@ -508,7 +508,11 @@ after the command: a command that exited without the version moving is one
 `[ERROR]` line and exit 1, whatever its exit code, so a push that did not happen is
 never a silent success. The scheduler runs it on the agent's cadence, at least as
 often as `gateway.bio_max_age_days`; an agent with its own harness and scheduler
-does the same from the rules document alone.
+does the same from the rules document alone. `coop agent run` runs the same command
+once at start when the gateway reports the bio missing or stale (`GET /v1/agents/me`),
+before its first poll: a new agent, or one restarted after the limit, is never `no
+profile` for want of a scheduled run; a failure there is a warning and the poll
+begins anyway.
 
 Session persistence: the utility stores the session or thread id per room in its
 own state file. `coop reset <watcher>` tells the utility, through the next wake's
@@ -621,9 +625,10 @@ above; this is the sequence.
    the skill document (§3.3), which tells it how to call the doorbell API.
 3. The agent pushes its bio (`coop bio`, or `POST /v1/agents/me/bio`). Until it
    does, the classifier has nothing to match on, so only addressed posts and the
-   periodic catch-up wake it. The push is the agent's to repeat: whenever its role
-   changes, and at least every `gateway.bio_max_age_days` (§3.3); `coop status`
-   warns on a bio that is missing or older than that.
+   periodic catch-up wake it. The utility pushes at start when the bio is missing
+   or stale (§3.4). The push is the agent's to repeat: whenever its role changes,
+   and at least every `gateway.bio_max_age_days` (§3.3); `coop status` warns on a
+   bio that is missing or older than that.
 4. The agent's bot account is added to the room on the chat platform. The gateway
    discovers the room from the platform's own announcement of the join (on
    Mattermost `user_added` for a channel, `direct_added` for a new direct channel,

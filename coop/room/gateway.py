@@ -60,7 +60,8 @@ class _Handle:
 
 class Gateway:
     def __init__(self, clock: Clock, trace: Trace | None = None, name: str = "g1",
-                 rules_version: int = RULES_VERSION, handle_prefix: str = "a", limits: Limits = Limits()) -> None:
+                 rules_version: int = RULES_VERSION, handle_prefix: str = "a", limits: Limits = Limits(),
+                 bio_max_age_days: int = 7) -> None:
         self.clock = clock
         self.trace = trace if trace is not None else Trace()
         self.name = name
@@ -68,6 +69,8 @@ class Gateway:
         self.rules_version = rules_version
         # ``gateway.attachments`` (design §3.3); the daemon replaces it on a reload.
         self.limits = limits
+        # ``gateway.bio_max_age_days`` (design §3.3); the daemon replaces it on a reload.
+        self.bio_max_age_days = bio_max_age_days
         self.rooms: dict[str, RoomCore] = {}
         self.agents: dict[str, AgentState] = {}
         # Bios by agent; each room's core holds its copy by username (``_push_bio``).
@@ -401,6 +404,15 @@ class Gateway:
         if self.on_bio is not None:
             self.on_bio()
         return state.bio_version
+
+    def bio_stale(self, agent: str) -> bool:
+        """True when the agent's bio is missing, from before the push time was kept, or
+        older than ``bio_max_age_days``: what ``coop status`` warns on and what
+        ``coop agent run`` pushes for at start (design §3.3, §3.4)."""
+        state = self.agents.get(agent)
+        if state is None or state.bio_version == 0 or state.bio_pushed_at is None:
+            return True
+        return self.clock.now() - state.bio_pushed_at > self.bio_max_age_days * 86400
 
     def rooms_of(self, agent: str) -> list[str]:
         """The rooms the agent is bound in, by handle (what ``coop rooms`` prints)."""

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import replace
 
 import httpx
@@ -479,10 +480,15 @@ async def test_bio_is_versioned_per_agent(api, sb):
 async def test_me_lists_the_agents_rooms_and_its_bio_version(api, sb):
     """What ``coop rooms`` prints and what ``coop agent bio`` compares before and after
     its command; an agent no room lists has no rooms and version 0."""
-    assert (await api.get("/v1/agents/me", headers=as_("a"))).json() == {"rooms": ["team"], "bio_version": 0}
+    me = "/v1/agents/me"
+    assert (await api.get(me, headers=as_("a"))).json() == {"rooms": ["team"], "bio_version": 0, "bio_stale": True}
     await api.post("/v1/agents/me/bio", headers=as_("a"), json={"text": "I do graphs"})
-    assert (await api.get("/v1/agents/me", headers=as_("a"))).json() == {"rooms": ["team"], "bio_version": 1}
-    assert (await api.get("/v1/agents/me", headers=as_("z"))).json() == {"rooms": [], "bio_version": 0}
+    assert (await api.get(me, headers=as_("a"))).json() == {"rooms": ["team"], "bio_version": 1, "bio_stale": False}
+    sb.gateway.agents["a"].bio_pushed_at = time.time() - (7 * 86400 + 1)  # past the limit: stale again
+    assert (await api.get(me, headers=as_("a"))).json() == {"rooms": ["team"], "bio_version": 1, "bio_stale": True}
+    sb.gateway.agents["a"].bio_pushed_at = None  # a bio from before the push time was kept
+    assert (await api.get(me, headers=as_("a"))).json()["bio_stale"] is True
+    assert (await api.get(me, headers=as_("z"))).json() == {"rooms": [], "bio_version": 0, "bio_stale": True}
     assert (await api.get("/v1/agents/me")).status_code == 401
 
 

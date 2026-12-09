@@ -162,6 +162,34 @@ def bio_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: s
     return Bio(doorbell, adapter, tmp_path / "state", tmp_path, env)
 
 
+async def test_agent_run_pushes_a_missing_bio_before_its_first_poll_and_not_a_fresh_one(served, tmp_path, capsys):
+    """A new agent is never `no profile` for want of a scheduled run: the bio command
+    runs once at start when the gateway says the bio is missing or stale."""
+    sb, doorbell, url = served
+    runner = runner_for(doorbell, url, tmp_path, "bio")
+    asyncio.get_running_loop().call_later(0.5, runner.stop)
+    assert await runner.serve(wait=0.1) == 0
+    assert sb.gateway.bios["a"] == "I run the deploys" and sb.gateway.agents["a"].bio_version == 1
+    err = capsys.readouterr().err
+    assert "coop agent run: the bio is missing; running the bio command first" in err and "[WARNING]" not in err
+    # fresh now: a second start runs no command (the fake writes argv.json on every run)
+    runner = runner_for(doorbell, url, tmp_path, "echo")
+    asyncio.get_running_loop().call_later(0.5, runner.stop)
+    assert await runner.serve(wait=0.1) == 0
+    assert not (tmp_path / "echo" / "argv.json").exists() and sb.gateway.agents["a"].bio_version == 1
+
+
+async def test_agent_run_warns_and_polls_anyway_when_the_bio_command_fails_at_start(served, tmp_path, capsys):
+    sb, doorbell, url = served
+    runner = runner_for(doorbell, url, tmp_path, "fails")
+    asyncio.get_running_loop().call_later(0.5, runner.stop)
+    assert await runner.serve(wait=0.1) == 0
+    err = capsys.readouterr().err
+    assert "[ERROR] the command exited 2; the version is still 0" in err
+    assert "[WARNING] the bio was not pushed at start; the classifier sees this bot as `no profile`" in err
+    assert "a" not in sb.gateway.bios
+
+
 # ── coop agent bio ──────────────────────────────────────────────────────────
 
 
@@ -394,6 +422,7 @@ async def test_stop_cancels_the_poll_ends_the_command_and_fails_its_wake_as_stop
     sb, doorbell, url = served
     runner = runner_for(doorbell, url, tmp_path, "sleeps")
     await sb.human("@a hello", "t1")
+    await doorbell.bio("fresh")  # no bio command at start: this test is about the loop
     serving = asyncio.ensure_future(runner.serve(wait=5))
     await asyncio.sleep(0.8)  # the wake is taken, the command sleeping
     assert runner._process is not None
@@ -451,6 +480,9 @@ class StubDoorbell:
     async def rules(self):
         self.rules_calls += 1
         return 7, f"rules v{self.rules_calls}"
+
+    async def me(self):
+        return [], 1, False  # a fresh bio: no bio command at start
 
     async def done(self, wake_id, answered=(), failed=None):
         self.done_calls.append((wake_id, failed))

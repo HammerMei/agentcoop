@@ -158,7 +158,8 @@ class Service:
         self.wake_seed = int(time.time() * 1000) if wake_seed is None else wake_seed
         # the handle prefix is this run's: a handle from before a restart names nothing (design §3.3)
         self.gateway = Gateway(self.clock, self.trace, name="coop", rules_version=rules_version,
-                               handle_prefix=f"a{secrets.token_hex(4)}-", limits=self.config.gateway.attachments)
+                               handle_prefix=f"a{secrets.token_hex(4)}-", limits=self.config.gateway.attachments,
+                               bio_max_age_days=self.config.gateway.bio_max_age_days)
         self.gateway.on_bio = self._save_agents
         self.tokens: dict[str, str] = {}  # bearer token -> agent, shared with the doorbell app
         self.connectors: dict[str, Connector] = {}
@@ -516,6 +517,7 @@ class Service:
         self.notes = notes
         self._note_listener_changes(config, notes)
         self.gateway.limits = config.gateway.attachments  # applied: the next transfer runs under them
+        self.gateway.bio_max_age_days = config.gateway.bio_max_age_days
         for connector in self.connectors.values():
             connector.transfer_timeout = config.gateway.attachments.transfer_timeout_seconds
         old = self.config

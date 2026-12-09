@@ -60,6 +60,7 @@ class Runner:
     _poll: asyncio.Task | None = field(default=None, repr=False)
     _process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _ended_by_stop: bool = field(default=False, repr=False)
+    _bio: Bio | None = field(default=None, repr=False)  # the bio command at start, while it runs
 
     def __post_init__(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -77,7 +78,10 @@ class Runner:
 
     async def serve(self, wait: float = 30.0) -> int:
         """Long-poll until stopped; one wake at a time. Returns the exit code: 0 when
-        stopped, 1 when the token is refused."""
+        stopped, 1 when the token is refused. First, the bio: a bot without one is `no
+        profile` to the classifier, so a missing or stale bio is pushed before the first
+        poll (design §3.4); a failure there is a warning, the scheduled run catches up."""
+        await self._bio_at_start()
         retry = 0
         while not self.stopping:
             self._poll = asyncio.ensure_future(self.doorbell.poll(wait))
@@ -103,6 +107,25 @@ class Runner:
                 await self.take(wake)
         return 0
 
+    async def _bio_at_start(self) -> None:
+        try:
+            _, version, stale = await self.doorbell.me()
+        except (DoorbellError, httpx.HTTPError, OSError) as exc:
+            print(f"[WARNING] the bio could not be checked at start ({exc}); polling anyway", file=sys.stderr)
+            return
+        if not stale or self.stopping:
+            return
+        print(f"coop agent run: the bio is {'missing' if version == 0 else 'stale'}; running the bio command first",
+              file=sys.stderr)
+        self._bio = Bio(self.doorbell, self.adapter, self.state_dir, self.workdir, self.env)
+        try:
+            code = await self._bio.run()
+        finally:
+            self._bio = None
+        if code != 0 and not self.stopping:
+            print("[WARNING] the bio was not pushed at start; the classifier sees this bot as `no profile` until "
+                  "`coop agent bio` or the next scheduled run pushes it", file=sys.stderr)
+
     async def _wait_out(self, exc: Exception, retry: int) -> int:
         seconds = RETRY_SECONDS[min(retry, len(RETRY_SECONDS) - 1)]
         print(f"[WARNING] the gateway did not answer the poll ({exc}); polling again in {seconds:.0f} s", file=sys.stderr)
@@ -117,6 +140,8 @@ class Runner:
         its wake fails with ``utility stopped``."""
         self.stopping = True
         self._stopped.set()
+        if self._bio is not None:
+            self._bio.stop()
         if self._poll is not None:
             self._poll.cancel()
         if self._process is not None:
@@ -391,7 +416,7 @@ class Bio(Once):
             output, timed_out = await _output(process, timeout)
             self._process = None
             self._verdict(process, output, timed_out, timeout)
-            _, after = await self._fetched(self.doorbell.me())
+            _, after, _ = await self._fetched(self.doorbell.me())
             if after == before:
                 before = None  # this line says where the version is; no note after it
                 raise _Failed(f"the command exited 0 but pushed no bio: the version is still {after}")
@@ -407,7 +432,7 @@ class Bio(Once):
         if before is None or self._stopped:
             return ""
         try:
-            _, after = await self.doorbell.me()
+            _, after, _ = await self.doorbell.me()
         except (DoorbellError, httpx.HTTPError, OSError):
             return "; whether the bio moved could not be read"
         return f"; the bio moved to v{after} anyway" if after != before else f"; the version is still {before}"
@@ -416,7 +441,8 @@ class Bio(Once):
         version, text = await self.doorbell.rules()
         _atomic_write(rules, text)
         _atomic_write(self.state_dir / "rules.version", f"{version}\n")
-        return await self.doorbell.me()
+        rooms, bio_version, _ = await self.doorbell.me()
+        return rooms, bio_version
 
 
 def bio_text(rooms: list[str]) -> str:
