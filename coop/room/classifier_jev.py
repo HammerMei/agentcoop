@@ -34,8 +34,8 @@ DEFAULT_MODEL = "jev-latest"  # an alias that moves; pin a versioned id once the
 DEFAULT_THRESHOLD = 0.5
 QUESTION = ("Does bot {username} ({profile}) have something to add or revise on the new post? Yes if its "
             "role or knowledge gives the thread something it does not already have: a correction, an "
-            "addition, or a question or opinion that adds value. No for a greeting or an acknowledgement, "
-            "and no if nothing in its role or knowledge bears on the topic.")
+            "addition, or a question or opinion that adds value. No for an acknowledgement (\"ok\", \"thanks\"); "
+            "yes for a greeting to the room if this bot is the one to answer it; and no if nothing in its role or knowledge bears on the topic.")
 
 
 class JevClassifier:
