@@ -9,7 +9,9 @@ from dataclasses import replace
 import pytest
 
 from coop.room.classifier import parse_decision
-from coop.room.model import Decision, Params
+from coop.room.model import Decision, Member, Params
+from coop.room.prompt import render_classifier_state
+from coop.room.roster import Roster
 from tests.coop.helpers import (
     FAST,
     InjectedFailures,
@@ -127,6 +129,25 @@ async def test_truncated_history_reports_the_omitted_count_and_profiles_reach_th
     assert [p.id for p in request.history] == ["p3", "p2"] and request.omitted == 1
     agent = next(m for m in request.agents if m.username == "a")
     assert (agent.display_name, agent.nickname, agent.profile) == ("A", "a-nick", "a profile")
+
+
+async def test_the_classifier_is_shown_the_rooms_people_by_the_platforms_names_and_the_bots_each_owns():
+    """A username in a post and a name in a bio meet on the room's people (design §5.1):
+    every human member, sorted by username, with the bots in the room they own by the
+    roster — per bot, not the member's room-wide role (G owns a only; W owns b only)."""
+    classifier = ScriptedClassifier()
+    people = (Member("G", "owner", "Gary Lin", "老哥"), Member("W", "owner", "Wave Chen"), Member("J", "guest", nickname="姐"))
+    roster = Roster(("a", "b"), {"a": frozenset({"G"}), "b": frozenset({"W"})})
+    sb = Sandbox(bots=("a", "b"), humans=(), extra_members=people, classifier=classifier, roster=roster)
+    await sb.human("who reviews code?", author="G")
+    await sb.run(1)
+    request = classifier.calls[-1]
+    assert [(p.member.username, p.member.display_name, p.member.nickname, p.owns) for p in request.people] == [
+        ("G", "Gary Lin", "老哥", ("a",)), ("J", "", "姐", ()), ("W", "Wave Chen", "", ("b",))]
+    state = render_classifier_state(request, "team")
+    assert "People in the room:\n- G (display name 'Gary Lin', nickname '老哥'): owner of a\n- J (nickname '姐')\n- W (display name 'Wave Chen'): owner of b\n" in state
+    assert state.index("Bots in the room:") < state.index("People in the room:") < state.index("New post:")
+    assert "People in the room:\n(none)\n" in render_classifier_state(classifier_request(), "team")  # a room with no people listed
 
 
 async def test_a_history_cap_of_zero_shows_the_whole_thread():

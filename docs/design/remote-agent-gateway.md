@@ -137,7 +137,7 @@ Mechanics, each mapped from the multi-agent design:
 
 | § | Mechanism | In this increment |
 |---|---|---|
-| 5.1 | classifier | Unchanged. One call per post, one question per unaddressed bot, using the bios. On error or timeout the fallback is `addressed-only` (addressed bots are woken, nobody is picked), and the periodic catch-up is the safety net for the rest. This is the specification's failure policy, not the wake-everyone fail-open some agents use for their own tagging. |
+| 5.1 | classifier | Unchanged. One call per post, one question per unaddressed bot, using the bios. The state also lists the room's people — every human member, by username, display name and nickname, with the bots in the room each owns (the roster's per-bot owners) — so a username in a post (`@j123`, the author) and a name in a bio ("Josie Lin (姐)") meet; the rules ask the agent to name people as the platform shows them. The list is the whole room (both connectors page through the platform's member list), refreshed at open and on a membership change; a display name edited in between is seen at the next of those. A room where the list is too much, or where nobody can answer (an announcement channel), takes `classifier_enabled: false`. On error or timeout the fallback is `addressed-only` (addressed bots are woken, nobody is picked), and the periodic catch-up is the safety net for the rest. This is the specification's failure policy, not the wake-everyone fail-open some agents use for their own tagging. |
 | 5.2 | mute | Wake-side as the simulator's `enforce` switch has it: in enforce mode a muted bot is not woken for that thread except by a human or orchestrator mention. In measure mode no wake is held for mute, rate or cooldown, since those are rules an agent could obey by itself, and the gateway counts whether it did (spec §8.1). Pause, backoff, degraded and one turn per bot hold in both modes. Post-side (refusing a muted bot's text) only in enforce mode. |
 | 5.3 | rate limit, cooldown | Wake-side holds unchanged, and the intent stated in §5.3 holds here: the limit slows a bot down so humans can keep up, and it never drops a post or ends a conversation. Counts come from the posts the gateway observes on the platform and from the posts it sends on a bot's behalf (§3.2), as the simulator's `_count_own_post` does. An unsolicited `send` is a turn the agent starts. It inherits the scheduled-job row of §5.3's exemptions, since the agent's own scheduler is what replaced the gateway's: exempt from rate and cooldown, and its post counts toward the window, so a burst of reports holds the other bots as the limit intends. The retry cap and backoff that bounded a gateway job now sit in the agent's own scheduler, outside the gateway. Mute and closed threads are not exempt. |
 | 5.4 | authority, settings | Unchanged. Controls are visible platform posts, parsed by the gateway. |
@@ -314,9 +314,10 @@ material: a post is matched against the bios of the bots in the room (§5.1), so
 bot without one is `no profile` to the classifier and is woken only when addressed
 or by the catch-up. The agent writes it, following the bio section of the rules
 document: its name, what it is responsible for, what it holds — which knowledge,
-memory, tools and accounts, named as kinds and never as contents — and, where a
-room's role differs from the rest, one line per room by the handle `coop rooms`
-prints. The agent pushes it again whenever it stops being true — its role, its rooms
+memory, tools and accounts, named as kinds and never as contents — the people it
+works for or with, by the names the platform shows for them (§5.1 puts the room's
+members in front of the classifier by those names), and, where a room's role differs
+from the rest, one line per room by the handle `coop rooms` prints. The agent pushes it again whenever it stops being true — its role, its rooms
 or what it holds change — and at least every `gateway.bio_max_age_days` (7 by
 default) as the safety net: a role does change over time, a fixed bio drifts from
 it, and nothing but the agent knows. The gateway keeps the push time with the bio,
@@ -691,7 +692,8 @@ classifier:                      # one of the two forms; each kind refuses the o
   # api_key_file: classifier/jev.key   # per unaddressed bot, a bot added at `threshold` (0.5). The
   # model: jev-latest            # classifier state (the room's name, the post with its author, the
   # threshold: 0.5               # thread's recent history, the bots' usernames, display names,
-  # base_url: https://api.typesafe.ai  # nicknames and bios) leaves the machine for `base_url`. The
+  # base_url: https://api.typesafe.ai  # nicknames and bios, and the room's people by username, display
+                                 # name and nickname) leaves the machine for `base_url`. The
                                  # key file is read at start, reload and each room open; a plain
                                  # http `base_url` off loopback is noted. Pin a versioned model once tuned.
 rooms:                           # keys are patterns over the room's handle (below);

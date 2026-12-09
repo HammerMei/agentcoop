@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, replace
 
 from ..errors import InvalidReply, NoLiveLease, RefusedSend
 from .attachments import AttachmentRefused, TransferTimeout
-from .classifier import Classifier, ClassifierRequest, ClassifierResult, fallback_decision
+from .classifier import Classifier, ClassifierRequest, ClassifierResult, Person, fallback_decision
 from .clock import Clock, Handle
 from .controls import is_control_only
 from .model import (
@@ -758,7 +758,15 @@ class RoomCore:
         members = self.platform.members()
         offered = [self._with_bio(members[b]) for b in self._bots_in_room() if not self._not_offered(b, post.thread)]
         self._warn_no_bio(offered)
-        return ClassifierRequest(post, addressed, shown, len(history) - len(shown), tuple(offered))
+        return ClassifierRequest(post, addressed, shown, len(history) - len(shown), tuple(offered), self._people(members))
+
+    def _people(self, members: dict[str, Member]) -> tuple[Person, ...]:
+        """The room's human members for the classifier, by username, each with the bots in
+        the room it owns (the roster's per-bot owners, not the member's room-wide role):
+        a username in a post and a name in a bio meet on the platform's names (design §5.1)."""
+        bots = self._bots_in_room()
+        return tuple(Person(m, tuple(b for b in bots if m.username in self.roster.owners.get(b, ())))
+                     for name, m in sorted(members.items()) if m.role in ("owner", "guest"))
 
     def _warn_no_bio(self, offered: list[Member]) -> None:
         """A hosted bot offered to the classifier with no bio is ``no profile`` to it and is

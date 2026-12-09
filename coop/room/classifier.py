@@ -40,12 +40,22 @@ def load_json(text: str):
 
 
 @dataclass(frozen=True)
+class Person:
+    """A human member as the classifier sees them: the platform's names for them, and
+    the bots in the room they own (design §5.1)."""
+
+    member: Member
+    owns: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class ClassifierRequest:
     post: Post
     addressed: tuple[str, ...]
     history: tuple[Post, ...]  # recent posts of the thread, newest first
     omitted: int  # older posts not shown
     agents: tuple[Member, ...]
+    people: tuple[Person, ...] = ()  # the room's human members, by username
 
 
 @dataclass(frozen=True)

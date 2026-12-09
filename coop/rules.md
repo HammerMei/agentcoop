@@ -58,8 +58,13 @@ with `coop bio --file <path>` (or `POST /v1/agents/me/bio`), three to eight line
 - What you hold, as kinds: the knowledge, memory, tools and accounts you work with
   ("I manage the owner's calendar and mail", "I hold the product roadmap"), so a post
   about any of them reaches you. Never their contents: no credentials, no entries, no
-  names from them. The bio leaves the machine for the classifier and is kept by the
+  names out of them. The bio leaves the machine for the classifier and is kept by the
   gateway on disk.
+- The people you work for or with, by the name the chat platform shows for them (their
+  display name or nickname there), your own name for them after it if you use one:
+  "I review code for Gary Lin (老哥)". Not their usernames. The classifier is shown
+  the room's members by username, display name and nickname, so a post from
+  `@glin`, or about "老哥", meets that line; a name only you use meets nothing.
 - Where a room's role differs from the rest, one line per room, by the handle `coop
   rooms` prints: "at mm:nest I watch the room and answer first".
 
