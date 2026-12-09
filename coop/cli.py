@@ -165,8 +165,8 @@ def cmd_list(args) -> int:
         print("no hosted rooms")
     for handle, room in data.items():
         name = "" if handle.endswith(":" + room["name"]) else f" ({room['name']})"  # a group message: its digest, then the platform's name
-        print(f"{handle}: hosted {', '.join(room['hosted'])}; bots {', '.join(room['bots'])}"
-              f"{' (dm)' if room['dm'] else ''}{name}")
+        print(f"{handle}: hosted {', '.join(room['hosted'])}; bots {', '.join(room['bots'])}; "
+              f"people {room['people']}{' (dm)' if room['dm'] else ''}{name}")
     return 0
 
 

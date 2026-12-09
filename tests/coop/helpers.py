@@ -375,7 +375,7 @@ class FakeConnector:
 
 
 def classifier_request(text="who can look at the flaky deploy?", addressed=(), history=(), omitted=0, author="H",
-                       agents=None) -> ClassifierRequest:
+                       agents=None, people=()) -> ClassifierRequest:
     """What a model-backed classifier is asked: one human post in ``main`` after ``history``,
     offered three bots — two with bios, one with the display name and nickname set."""
     seq = len(history) + 1
@@ -383,7 +383,7 @@ def classifier_request(text="who can look at the flaky deploy?", addressed=(), h
     if agents is None:
         agents = (Member("a", "bot", "Alice", "al", "backend engineer"), Member("b", "bot", profile="frontend engineer"),
                   Member("c", "bot"))
-    return ClassifierRequest(post, tuple(addressed), tuple(history), omitted, tuple(agents))
+    return ClassifierRequest(post, tuple(addressed), tuple(history), omitted, tuple(agents), tuple(people))
 
 
 class JevStub:

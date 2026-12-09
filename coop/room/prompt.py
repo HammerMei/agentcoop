@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .model import Hint
+from .model import Hint, Member
 
 if TYPE_CHECKING:
     from .classifier import ClassifierRequest
@@ -54,15 +54,23 @@ because it could answer. An acknowledgement ("ok", "thanks") needs nobody; a gre
 the room is answered by one bot. An addressed bot answers anyway; "remove" only records your doubt."""
 
 
+def _names(m: Member) -> str:
+    """``username (display name 'X', nickname 'Y')``, the parenthesis only with something in
+    it; a display name that is the username again (the connectors' fallback) is left out."""
+    parts = [f"display name {m.display_name!r}"] if m.display_name and m.display_name != m.username else []
+    if m.nickname:
+        parts.append(f"nickname {m.nickname!r}")
+    return m.username + (f" ({', '.join(parts)})" if parts else "")
+
+
 def render_classifier_state(request: ClassifierRequest, room: str) -> str:
     """What the speaker classifier sees (section 5.1): the post with its addressed bots,
-    recent thread history newest first, and the agent list with profiles. Nothing else."""
-    agents = "\n".join(
-        f"- {m.username}" + (f" (display name {m.display_name!r}" + (f", nickname {m.nickname!r}" if m.nickname else "")
-                             + ")" if m.display_name else (f" (nickname {m.nickname!r})" if m.nickname else ""))
-        + f": {m.profile or 'no profile'}"
-        for m in request.agents
-    ) or "(none)"
+    recent thread history newest first, the agent list with profiles, and the room's
+    people by the platform's names for them, so a username in a post and a name in a
+    bio meet. Nothing else."""
+    agents = "\n".join(f"- {_names(m)}: {m.profile or 'no profile'}" for m in request.agents) or "(none)"
+    people = "\n".join(f"- {_names(p.member)}" + (f": owner of {', '.join(p.owns)}" if p.owns else "")
+                        for p in request.people) or "(none)"
     post = request.post
     history = "\n".join(f"[{p.thread}] #{p.id} {p.author} ({p.kind}): {one_line(p.text)}"
                         for p in request.history) or "(none)"
@@ -70,7 +78,8 @@ def render_classifier_state(request: ClassifierRequest, room: str) -> str:
     addressed = ", ".join(request.addressed) or "none"
     return (
         f"You choose which bots should answer a new post in chat room #{room}.\n"
-        f"Bots in the room:\n{agents}\n\n"
+        f"Bots in the room:\n{agents}\n"
+        f"People in the room:\n{people}\n\n"
         f"New post:\n[{post.thread}] #{post.id} {post.author} ({post.kind}): {one_line(post.text)}\n"
         f"Addressed bots: {addressed}\n\n"
         f"Recent posts in this thread, newest first{omitted}:\n{history}"

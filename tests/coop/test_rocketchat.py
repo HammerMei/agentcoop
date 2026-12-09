@@ -500,20 +500,22 @@ def rooms_info(rid, name, kind, archived):
     return RoomInfo(rid, name, kind, archived=archived)
 
 
-async def test_members_use_the_kinds_endpoint_and_ask_the_platform_about_the_undecided_only(connected):
+async def test_members_use_the_kinds_endpoint_and_ask_the_platform_about_every_member_once(connected):
+    """Every member's document is asked for, once, and kept: the members row carries no
+    nickname, and the classifier is shown the nickname (design §5.1)."""
     connector, rc, seen, _ = connected
-    rc.calls.clear()
-    members = {m.username: m for m in await connector.members("r01")}
-    assert rc.calls == ["channels.members"]  # the undecided were looked up at the fixture's call and are cached
-    assert members["rocket.cat"].is_bot and not members["muse"].is_bot and not members["glin"].is_bot
-    assert not members["laomei_bot"].is_bot  # made with the bot role, which the server shows nobody: the roster's bot
-    assert members["glin"].display_name == "Glin"
+    rc.users[rc.ids["glin"]]["nickname"] = "老哥"
     connector._bots["laomei_bot"].rest._users.clear()
     rc.calls.clear()
+    members = {m.username: m for m in await connector.members("r01")}
+    assert rc.calls == ["channels.members"] + ["users.info"] * len(members)
+    assert members["rocket.cat"].is_bot and not members["muse"].is_bot and not members["glin"].is_bot
+    assert (members["glin"].display_name, members["glin"].nickname) == ("Glin", "老哥")
+    rc.calls.clear()
     await connector.members("r01")
-    assert rc.calls == ["channels.members", "users.info"]  # rocket.cat: the one member the configuration has no word on
+    assert rc.calls == ["channels.members"]  # the documents are cached for the daemon's life
     assert [m.username for m in await connector.members("r03")] == ["glin", "laomei_bot"]
-    assert "im.members" in rc.calls  # the DM's endpoint; its members, unwatched, are all looked up
+    assert "im.members" in rc.calls  # the DM's endpoint
     rc.members["r01"] = [rc.user(f"person{i}") for i in range(250)]
     assert len(await connector.members("r01")) == 250  # paged by offset
 
@@ -531,10 +533,18 @@ async def test_a_stream_frame_becomes_a_normalised_post_delivered_as_written(con
     assert found.text == "@laomei_bot and @muse: please look\nmute: @wavebro_bot"
     assert found.mentions == {"laomei_bot", "muse"} and found.controls.mute == ("wavebro_bot",)
     assert found.thread == found.id and found.position == (to_ms(msg["ts"]), msg["_id"])
-    # a frame for a room nobody watches is dropped, a system message too
+    # a frame for a room nobody watches is dropped; a system message is not a post, and a
+    # person's join or leave (``uj``/``ul``: the user; ``au``/``ru``: the username in ``msg``)
+    # is a membership event the daemon refreshes the member list on; a roster bot's is not
     await rc.deliver(rc.message("r02", rc.ids["glin"], "x"))
     await rc.deliver(rc.message("r01", rc.ids["glin"], "", kind="uj"))
-    assert len(seen) == 1
+    await rc.deliver(rc.message("r01", rc.ids["glin"], "", kind="ul"))
+    await rc.deliver(rc.message("r01", rc.ids["glin"], "pat", kind="au"))
+    await rc.deliver(rc.message("r01", rc.ids["glin"], "pat", kind="ru"))
+    await rc.deliver(rc.message("r01", rc.ids["muse"], "", kind="uj"))
+    await rc.deliver(rc.message("r01", rc.ids["glin"], "", kind="rm"))  # another system message: nothing
+    assert seen[1:] == [Membership("r01", "glin", True), Membership("r01", "glin", False),
+                        Membership("r01", "pat", True), Membership("r01", "pat", False)]
 
 
 async def test_the_streams_copy_and_the_historys_copy_normalise_to_the_same_post(connected):
