@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from ..room.model import Member, Position, Post, PostKind, Role, Upload
 from ..room.platform import RefusedPost
 from ..room.roster import Roster
+from ..room.trace import Trace
 from .base import Connector, MemberInfo, RoomInfo
 
 
@@ -24,8 +25,11 @@ class RoomLog:
     """``hosted`` are the usernames of the bots this gateway posts as in the room; a
     file is fetched through the first of them, since any member's token can read it."""
 
-    def __init__(self, connector: Connector, info: RoomInfo, roster: Roster, hosted: list[str]) -> None:
+    def __init__(self, connector: Connector, info: RoomInfo, roster: Roster, hosted: list[str],
+                 trace: Trace | None = None, handle: str = "") -> None:
         self.connector = connector
+        self.trace = trace  # a ``post`` event per live post new to the log, named by ``handle``
+        self.handle = handle
         self.info = info
         self.roster = roster
         self.hosted = list(hosted)
@@ -59,6 +63,9 @@ class RoomLog:
         holds, from another connection or the echo of the bot's own post, goes no further."""
         if not self.ingest(post):
             return False
+        if self.trace is not None:
+            self.trace.add(post.time, "post", room=self.handle, id=post.id, thread=post.thread, author=post.author,
+                           post_kind=post.kind, mentions=sorted(post.mentions))
         if self.on_new is not None:
             await self.on_new(post)
         return True
