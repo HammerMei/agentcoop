@@ -10,6 +10,9 @@ room's newest posts go in the prompt as context; the command sends with
 ``coop agent bio``: the same for the agent's bio — one command in a fresh session
 that writes the bio as the rules say and pushes it with ``coop bio``; the bio version
 is read before and after, and a command that left it unchanged is a failure said aloud.
+``coop agent run`` runs that command itself whenever the gateway reports the bio
+missing or stale — asked at start and then once per ``BIO_CHECK_SECONDS`` — so an agent
+it runs schedules no push of its own; the push is between polls, never under a lease.
 
 State lives under one directory: ``sessions.json`` (the session or thread id per
 room) and ``rules.md`` (the room rules at the version the last wake carried).
@@ -22,6 +25,7 @@ import json
 import os
 import signal
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, TypeVar
@@ -38,6 +42,7 @@ T = TypeVar("T")
 TERMINATE_GRACE_SECONDS = 5.0  # between SIGTERM and SIGKILL to the command's process group
 LEASE_MARGIN_SECONDS = 1.0  # the command is stopped this long before the lease ends, so the done lands under it
 RETRY_SECONDS = (2.0, 4.0, 8.0, 16.0, 32.0, 60.0)  # the gateway unreachable: wait, poll again
+BIO_CHECK_SECONDS = 3600.0  # how often the runner asks the gateway whether the bio is missing or stale
 STOPPED = "utility stopped"
 OUTPUT_POLL_SECONDS = 0.5  # how often a read in flight is checked against the command's exit and the timeout
 CONTEXT_LINE_BYTES = 2000  # a scheduled task's prompt is one argv element: one post line at most this long,
@@ -60,8 +65,9 @@ class Runner:
     _poll: asyncio.Task | None = field(default=None, repr=False)
     _process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _ended_by_stop: bool = field(default=False, repr=False)
-    _bio: Bio | None = field(default=None, repr=False)  # the bio command at start, while it runs
-    _bio_checked: bool = field(default=False, repr=False)  # the gateway answered the start check once
+    bio_check_seconds: float = BIO_CHECK_SECONDS
+    _bio: Bio | None = field(default=None, repr=False)  # the bio command, while it runs
+    _bio_checked_at: float | None = field(default=None, repr=False)  # monotonic; the gateway's last answer to the check
 
     def __post_init__(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -81,8 +87,9 @@ class Runner:
         """Long-poll until stopped; one wake at a time. Returns the exit code: 0 when
         stopped, 1 when the token is refused. First, the bio: a bot without one is `no
         profile` to the classifier, so a missing or stale bio is pushed before the first
-        poll (design §3.4); a failure there is a warning, the scheduled run catches up."""
-        await self._bio_at_start()
+        poll, and the gateway is asked again once per ``bio_check_seconds`` between polls
+        (design §3.4); a failure there is a warning, the next check tries again."""
+        await self._bio_check()
         retry = 0
         while not self.stopping:
             self._poll = asyncio.ensure_future(self.doorbell.poll(wait))
@@ -106,38 +113,45 @@ class Runner:
             retry = 0
             if wake is not None and not self.stopping:
                 await self.take(wake)  # its lease started at the poll: served before anything else
-            if not self._bio_checked and not self.stopping:  # the gateway was unreachable at start: now it answers
-                await self._bio_at_start()
+            if self._bio_due() and not self.stopping:  # the last check unanswered, or the interval passed
+                await self._bio_check()
         return 0
 
-    async def _bio_at_start(self) -> None:
-        checked = await self._me_at_start()
+    def _bio_due(self) -> bool:
+        return self._bio_checked_at is None or time.monotonic() - self._bio_checked_at >= self.bio_check_seconds
+
+    async def _bio_check(self) -> None:
+        """The gateway asked whether the bio is missing or stale; when it is, the bio
+        command runs before the next poll, so a wake issued meanwhile waits for it."""
+        checked = await self._me()
         if checked is None or self.stopping:
             return
         version, stale = checked
         if not stale:
             return
-        print(f"coop agent run: the bio is {'missing' if version == 0 else 'stale'}; running the bio command first",
-              file=sys.stderr)
+        print(f"coop agent run: the bio is {'missing' if version == 0 else 'stale'}; running the bio command "
+              "before the next poll", file=sys.stderr)
         self._bio = Bio(self.doorbell, self.adapter, self.state_dir, self.workdir, self.env)
         try:
             code = await self._bio.run()
         finally:
             self._bio = None
         if code != 0 and not self.stopping:
-            try:  # the error line said whether the version moved; this line says what that leaves
-                _, version, stale = await self.doorbell.me()
-            except (DoorbellError, httpx.HTTPError, OSError):
+            checked = await self._me()  # the error line said whether the version moved; this line says what that leaves
+            if checked is None:
                 return
+            version, stale = checked
             if stale:
                 print(f"[WARNING] the bio is still {'missing' if version == 0 else 'stale'}; "
                       f"{'the classifier sees this bot as `no profile`' if version == 0 else 'the classifier has the old one'} "
-                      "until `coop agent bio` or the next scheduled run pushes it", file=sys.stderr)
+                      f"until a push lands; checked again after {self.bio_check_seconds:.0f} s", file=sys.stderr)
 
-    async def _me_at_start(self) -> tuple[int, bool] | None:
-        """The bio's version and staleness from the gateway, or None: a stop, or the gateway
-        not answering (said once; asked again once a poll is answered). A refused token is
-        left to the poll, which says it and exits."""
+    async def _me(self) -> tuple[int, bool] | None:
+        """The bio's version and staleness from the gateway, or None: a stop, a gateway not
+        answering (said; asked again once a poll is answered, not on every poll: the polls
+        fail too), or a gateway answering with an error (said; asked again at the next
+        check, since the polls go on). A refused token is left to the poll, which says it
+        and exits."""
         if self.stopping:
             return None
         self._poll = asyncio.ensure_future(self.doorbell.me())  # cancelled by stop(), as a poll is
@@ -148,15 +162,18 @@ class Runner:
                 raise
             return None
         except (DoorbellError, httpx.HTTPError, OSError) as exc:
-            if isinstance(exc, DoorbellError) and exc.status == 401:
-                self._bio_checked = True
+            if isinstance(exc, DoorbellError):  # the gateway answered
+                self._bio_checked_at = time.monotonic()
+                if exc.status != 401:
+                    print(f"[WARNING] the bio could not be checked ({exc}); checked again after "
+                          f"{self.bio_check_seconds:.0f} s", file=sys.stderr)
             else:
-                print(f"[WARNING] the bio could not be checked at start ({exc}); checked again once the gateway "
-                      "answers", file=sys.stderr)
+                print(f"[WARNING] the bio could not be checked ({exc}); checked again once the gateway answers a "
+                      "poll", file=sys.stderr)
             return None
         finally:
             self._poll = None
-        self._bio_checked = True
+        self._bio_checked_at = time.monotonic()
         return version, stale
 
     async def _wait_out(self, exc: Exception, retry: int) -> int:
@@ -433,10 +450,12 @@ def task_text(room: str, task: str, posts: list[Post]) -> str:
 
 
 class Bio(Once):
-    """``coop agent bio``: one command that writes the agent's bio and pushes it, for
-    the agent's scheduler (design §3.4). The bio version is read before and after: a
-    command that exited 0 without moving it pushed nothing, and says so; every other
-    failure line says whether the version moved, so a scheduler's retry is informed."""
+    """``coop agent bio``: one command that writes the agent's bio and pushes it — what
+    ``coop agent run`` runs when the gateway reports the bio missing or stale, and what
+    a scheduler or an operator runs by hand (design §3.4). The bio version is read
+    before and after: a command that exited 0 without moving it pushed nothing, and
+    says so; every other failure line says whether the version moved, so the runner's
+    log and a scheduler's retry are informed."""
 
     async def run(self, timeout: float = 600.0) -> int:  # type: ignore[override]
         self.state_dir.mkdir(parents=True, exist_ok=True)

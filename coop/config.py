@@ -166,7 +166,7 @@ class Listen:
         it was given, which a proxy in front can make a different one."""
         return self.tls is None and not is_loopback_host(self.address.rpartition(":")[0].strip("[]"))
     attachments: Limits = Limits()  # applied on reload, but the drain of a refused send's body is sized at start
-    bio_max_age_days: int = 7  # `coop status` warns on a bio older than this, or never pushed (design §3.3)
+    bio_max_age_days: int = 7  # `coop status` warns on a bio older than this, or never pushed; `GET /v1/agents/me` reports it stale (design §3.3)
 
 
 @dataclass(frozen=True)

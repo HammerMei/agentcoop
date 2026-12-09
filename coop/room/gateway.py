@@ -33,7 +33,7 @@ Listener = Callable[[Wake], Awaitable[None]]
 # The version of the room-rules document (``coop/rules.md``) every wake carries
 # (design §3.3): an agent refetches the document when a wake carries a newer one.
 # Bumped with every change to the document; a test pins the pair.
-RULES_VERSION = 6
+RULES_VERSION = 7
 
 
 @dataclass
@@ -408,7 +408,7 @@ class Gateway:
     def bio_stale(self, agent: str) -> bool:
         """True when the agent's bio is missing, from before the push time was kept, or
         older than ``bio_max_age_days``: what ``coop status`` warns on and what
-        ``coop agent run`` pushes for at start (design §3.3, §3.4)."""
+        ``coop agent run`` pushes for, at start and at each check (design §3.3, §3.4)."""
         state = self.agents.get(agent)
         if state is None or state.bio_version == 0 or state.bio_pushed_at is None:
             return True

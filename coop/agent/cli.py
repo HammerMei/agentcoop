@@ -150,7 +150,7 @@ def parser() -> argparse.ArgumentParser:
     once.add_argument("--workdir", type=Path, default=Path.cwd(), help="the command's working directory (default: here)")
     once.add_argument("--state", type=Path, help="where the rules are kept (default: run's directory for this kind and connection)")
     once.add_argument("text", help="the task")
-    bio_ = asub.add_parser("bio", help="one command that writes the bio and pushes it, for the agent's scheduler (design §3.4)")
+    bio_ = asub.add_parser("bio", help="one command that writes the bio and pushes it, by hand or from a scheduler; what `coop agent run` runs when the gateway reports the bio missing or stale (design §3.4)")
     bio_.add_argument("--kind", required=True, choices=sorted(ADAPTERS), help="which CLI writes the bio")
     bio_.add_argument("--timeout", type=positive_seconds, default=600.0, metavar="S",
                       help="the command is ended after S seconds (default 600)")

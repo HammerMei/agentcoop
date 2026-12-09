@@ -145,7 +145,7 @@ def cmd_status(args) -> int:
             print(f"[WARNING] agent {name}: bio push time unknown (pushed before the gateway kept it); "
                   "stale until the agent pushes again")
         elif time.time() - state["bio_pushed_at"] > limit * 86400:
-            print(f"[WARNING] agent {name}: bio older than gateway.bio_max_age_days ({limit}); the agent pushes it again")
+            print(f"[WARNING] agent {name}: bio older than gateway.bio_max_age_days ({limit}); `coop agent run` pushes it again within about an hour of polling, so past that its bio command is failing (its stderr says); an agent on its own schedule has not pushed")
     for handle, room in data["rooms"].items():
         for bot, state in room["bots"].items():
             flags = [f for f, on in (("paused", state["paused"]), ("wake", state["wake"] is not None)) if on]
