@@ -9,13 +9,15 @@ import logging
 import httpx
 import pytest
 
+from coop.room.classifier import Person
 from coop.room.classifier_jev import JevClassifier, decision_from_probabilities
-from coop.room.model import Decision
+from coop.room.model import Decision, Member
 from tests.coop.helpers import JevStub, Sandbox, classifier_request, members
 
 
 def request(addressed=(), author="H"):
-    return classifier_request(addressed=addressed, author=author, agents=[m for m in members() if m.role == "bot"])
+    return classifier_request(addressed=addressed, author=author, agents=[m for m in members() if m.role == "bot"],
+                              people=(Person(Member("H", "owner", "Hank"), ("a",)),))
 
 
 async def test_one_yes_no_question_per_unaddressed_bot_with_the_state_and_the_model_and_the_key_in_the_header():
@@ -28,6 +30,7 @@ async def test_one_yes_no_question_per_unaddressed_bot_with_the_state_and_the_mo
     assert set(body["questions"]) == {"speak_b", "speak_c"} and body["model"] == "jev-1.14.0"
     assert body["questions"]["speak_b"]["type"] == "noul" and "b profile" in body["questions"]["speak_b"]["instructions"]
     assert body["state"].startswith("You choose which bots should answer a new post in chat room #team")
+    assert "People in the room:\n- H (display name 'Hank'): owner of a\n" in body["state"]  # the people leave with the state
     assert stub.urls == ["https://api.typesafe.ai/v1/systemone"] and stub.headers[0]["authorization"] == "Bearer key-1"
     assert "key-1" not in body["state"] and "key-1" not in stub.urls[0]
 

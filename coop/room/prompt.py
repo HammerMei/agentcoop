@@ -55,8 +55,9 @@ the room is answered by one bot. An addressed bot answers anyway; "remove" only 
 
 
 def _names(m: Member) -> str:
-    """``username (display name 'X', nickname 'Y')``, the parenthesis only with something in it."""
-    parts = [f"display name {m.display_name!r}"] if m.display_name else []
+    """``username (display name 'X', nickname 'Y')``, the parenthesis only with something in
+    it; a display name that is the username again (the connectors' fallback) is left out."""
+    parts = [f"display name {m.display_name!r}"] if m.display_name and m.display_name != m.username else []
     if m.nickname:
         parts.append(f"nickname {m.nickname!r}")
     return m.username + (f" ({', '.join(parts)})" if parts else "")

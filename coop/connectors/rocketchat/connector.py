@@ -220,15 +220,15 @@ class RocketChatConnector:
         return kind
 
     async def members(self, room_id: str) -> list[MemberInfo]:
-        """The platform's bot hint (``type``) is asked for the members the configuration
-        has no word on, one ``users.info`` each, cached across rooms."""
+        """Every member's user document, one ``users.info`` each, cached across rooms
+        for the daemon's life: the members row carries no ``nickname`` (8.5.1; its
+        ``name`` only), and the classifier is shown the nickname (design §5.1). The
+        document also carries the bot hint (``type``) for a member the configuration
+        has no word on."""
         bot = self._any_bot(room_id)
-        roster = self._rosters.get(room_id)
         try:
             rows = await bot.rest.members(room_id, await self._kind(bot, room_id))
-            undecided = [r["_id"] for r in rows if roster is None or not (r.get("username") in roster.bots
-                                                                             or roster.is_person(r.get("username", "")))]
-            users = {u["_id"]: u for u in await bot.rest.users(undecided)}
+            users = {u["_id"]: u for u in await bot.rest.users([r["_id"] for r in rows])}
         except (httpx.HTTPError, LookupError) as exc:
             raise PlatformError(f"{self.name}: members of {room_id}: {exc}") from exc
         found = []

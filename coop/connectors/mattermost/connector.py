@@ -206,7 +206,7 @@ class MattermostConnector:
     async def members(self, room_id: str) -> list[MemberInfo]:
         bot = self._any_bot(room_id)
         try:
-            users = await bot.rest.users(await bot.rest.channel_member_ids(room_id))
+            users = await bot.rest.users(await bot.rest.channel_member_ids(room_id), fresh=True)
         except httpx.HTTPError as exc:
             raise PlatformError(f"{self.name}: members of {room_id}: {exc}") from exc
         found = [MemberInfo(u["username"], display_name(u), u.get("nickname", ""), bool(u.get("is_bot")))

@@ -585,6 +585,16 @@ async def test_members_are_paged_past_two_hundred(connected):
     assert len(found) == 255 and any(m.username == "member249" for m in found)
 
 
+async def test_a_member_refresh_sees_a_nickname_edited_since_the_last_one(connected):
+    """The user documents are fetched again at each member refresh (one call for the
+    room), so a nickname set on the platform to make a name resolvable reaches the
+    classifier at the next join or leave, not at the next restart (design §5.1)."""
+    connector, mm, seen, _ = connected
+    assert {m.username: m.nickname for m in await connector.members("c01")}["glin"] == ""
+    mm.users[mm.ids["glin"]]["nickname"] = "老哥"
+    assert {m.username: m.nickname for m in await connector.members("c01")}["glin"] == "老哥"
+
+
 async def test_a_group_message_is_a_room_not_a_one_to_one_dm(mm):
     glin, laomei, wavebro = mm.ids["glin"], mm.ids["laomei"], mm.ids["wavebro"]
     mm.channel("glin, laomei_bot, wavebro_bot", kind="G", members=[glin, laomei, wavebro])

@@ -128,8 +128,10 @@ class MattermostREST:
             found = self._users[user_id] = await self._json("GET", f"/users/{user_id}")
         return found
 
-    async def users(self, user_ids: list[str]) -> list[dict]:
-        missing = [u for u in user_ids if u not in self._users]
+    async def users(self, user_ids: list[str], fresh: bool = False) -> list[dict]:
+        """The user documents, cached; ``fresh`` fetches them again (one call for all),
+        for a member refresh that must see an edited display name or nickname."""
+        missing = list(user_ids) if fresh else [u for u in user_ids if u not in self._users]
         if missing:
             for user in await self._json("POST", "/users/ids", json=missing):
                 self._users[user["id"]] = user

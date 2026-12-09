@@ -176,7 +176,8 @@ class ClassifierConfig:
     with the key in ``api_key_file`` (:mod:`coop.room.classifier_jev`), and the
     classifier state — the room's name, the post with its author, the thread's recent
     history, the bots' usernames, display names, nicknames and bios, and the room's
-    people by username, display name and nickname — leaves the machine for ``base_url``. Rooms with ``classifier_enabled: false`` never run either."""
+    people by username, display name and nickname, each with the bots it owns — leaves
+    the machine for ``base_url``. Rooms with ``classifier_enabled: false`` never run either."""
 
     kind: str = "cli"
     command: tuple[str, ...] = DEFAULT_CLASSIFIER_COMMAND  # cli

@@ -253,6 +253,9 @@ The classifier receives only:
   free-text profile describing its role and when it should be asked. Display
   names and nicknames let the classifier recognise a bot named in prose
   without `@`.
+- the room's people: every human member by username, display name and nickname,
+  with the bots in the room each owns, so a username in a post and a name in a
+  bot's profile meet.
 
 It does not receive backlog, busy state, cooldown, or rate-limit state. Those
 are gateway concerns.

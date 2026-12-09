@@ -5,8 +5,9 @@ its probability of having something to add reaches ``threshold``, and the probab
 is the reason the trace shows; nobody is removed, where the CLI contract may remove.
 The state is :func:`render_classifier_state` — what the CLI classifier sees in its
 prompt is what leaves the machine here: the room's name, the post with its author, the
-thread's recent history, and the bots' usernames, display names, nicknames and bios
-go to ``base_url``.
+thread's recent history, the bots' usernames, display names, nicknames and bios, and
+the room's people by username, display name and nickname with the bots each owns go
+to ``base_url``.
 
 Verified against the live API on 2026-12-02 (``jev eval --raw``): the body is
 ``{"state", "model", "questions"}`` with every field sent; the answer is

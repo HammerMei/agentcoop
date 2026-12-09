@@ -134,18 +134,22 @@ async def test_truncated_history_reports_the_omitted_count_and_profiles_reach_th
 async def test_the_classifier_is_shown_the_rooms_people_by_the_platforms_names_and_the_bots_each_owns():
     """A username in a post and a name in a bio meet on the room's people (design §5.1):
     every human member, sorted by username, with the bots in the room they own by the
-    roster — per bot, not the member's room-wide role (G owns a only; W owns b only)."""
+    roster — per bot, not the member's room-wide role (G owns a only; W owns b only),
+    and only the bots in the room (G owns x too, which is configured but not here). A
+    display name that repeats the username (the connectors' fallback) is not shown; an
+    integration account is not a person."""
     classifier = ScriptedClassifier()
-    people = (Member("G", "owner", "Gary Lin", "老哥"), Member("W", "owner", "Wave Chen"), Member("J", "guest", nickname="姐"))
-    roster = Roster(("a", "b"), {"a": frozenset({"G"}), "b": frozenset({"W"})})
+    people = (Member("G", "owner", "Gary Lin", "老哥"), Member("W", "owner", "Wave Chen"), Member("J", "guest", nickname="姐"),
+              Member("K", "guest", "K"), Member("hook", "integration", "Hook"))
+    roster = Roster(("a", "b", "x"), {"a": frozenset({"G"}), "b": frozenset({"W"}), "x": frozenset({"G"})})
     sb = Sandbox(bots=("a", "b"), humans=(), extra_members=people, classifier=classifier, roster=roster)
     await sb.human("who reviews code?", author="G")
     await sb.run(1)
     request = classifier.calls[-1]
     assert [(p.member.username, p.member.display_name, p.member.nickname, p.owns) for p in request.people] == [
-        ("G", "Gary Lin", "老哥", ("a",)), ("J", "", "姐", ()), ("W", "Wave Chen", "", ("b",))]
+        ("G", "Gary Lin", "老哥", ("a",)), ("J", "", "姐", ()), ("K", "K", "", ()), ("W", "Wave Chen", "", ("b",))]
     state = render_classifier_state(request, "team")
-    assert "People in the room:\n- G (display name 'Gary Lin', nickname '老哥'): owner of a\n- J (nickname '姐')\n- W (display name 'Wave Chen'): owner of b\n" in state
+    assert "People in the room:\n- G (display name 'Gary Lin', nickname '老哥'): owner of a\n- J (nickname '姐')\n- K\n- W (display name 'Wave Chen'): owner of b\n" in state
     assert state.index("Bots in the room:") < state.index("People in the room:") < state.index("New post:")
     assert "People in the room:\n(none)\n" in render_classifier_state(classifier_request(), "team")  # a room with no people listed
 
