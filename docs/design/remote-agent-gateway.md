@@ -108,7 +108,7 @@ The gateway keeps, per room:
 ```yaml
 agents:                        # per agent, across rooms
   a:
-    bio: {text: ..., version: ..., pushed_at: ...}   # persisted; pushed before any room exists, again as the role changes (§3.3, §3.6)
+    bio: {text: ..., version: ..., pushed_at: ...}   # persisted; pushed before any room exists, again whenever it stops being true (§3.3, §3.6)
     last_seen: ...                   # in memory; last wake poll
 room:
   agents: [a, b, c]            # the configured agent list (§5.14)
@@ -512,9 +512,12 @@ it asks the gateway whether the bio is missing or stale (`GET /v1/agents/me`) at
 start and then once an hour, between polls, and runs the same command when it is,
 so the agent schedules nothing — a new agent, or one restarted after the limit, is
 never `no profile` for want of a push, and a bio past `gateway.bio_max_age_days`
-is pushed again within the hour. A failure there is a warning and the polling goes
-on; the next check tries again, so a command that keeps failing is tried once an
-hour. A gateway unreachable at a check is asked again once it answers a poll. The
+is pushed again within about an hour: at the next check after the limit, which
+follows the poll in flight and any turn it brought, plus the command's time. A
+failure there is a warning and the polling goes on; the next check tries again, so
+a command that keeps failing is tried once an hour. A gateway unreachable at a
+check is asked again once it answers a poll (not on every poll: the polls fail
+too); one answering the check with an error is asked again at the next check. The
 next poll waits for the command, at most its timeout (600 s): a wake issued
 meanwhile is picked up when it ends, and `coop status` shows the agent offline for
 that long. An agent with its own harness and scheduler runs the push itself, from
@@ -631,11 +634,11 @@ above; this is the sequence.
    the skill document (§3.3), which tells it how to call the doorbell API.
 3. The agent pushes its bio (`coop bio`, or `POST /v1/agents/me/bio`). Until it
    does, the classifier has nothing to match on, so only addressed posts and the
-   periodic catch-up wake it. The utility pushes at start and whenever a check
-   finds the bio missing or stale (§3.4); an agent running its own process pushes
-   at least every `gateway.bio_max_age_days` itself. Either pushes again whenever
-   the bio stops being true (§3.3); `coop status` warns on a bio that is missing
-   or older than the limit.
+   periodic catch-up wake it. The utility pushes whenever a check — at start, then
+   hourly — finds the bio missing or stale (§3.4); an agent running its own process
+   pushes at least every `gateway.bio_max_age_days` itself. In either case the
+   agent itself pushes again, in a turn, whenever the bio stops being true (§3.3);
+   `coop status` warns on a bio that is missing or older than the limit.
 4. The agent's bot account is added to the room on the chat platform. The gateway
    discovers the room from the platform's own announcement of the join (on
    Mattermost `user_added` for a channel, `direct_added` for a new direct channel,
@@ -674,13 +677,13 @@ agents:
     token_file: agents/a/token
     heartbeat: gateway           # the only value in this increment (§5.7 row)
     bio_source: pushed           # the only value in this increment; platform and card return with the kits.
-                                 # The agent writes and pushes it, and pushes it again as its role changes (§3.3)
+                                 # The agent writes and pushes it, and pushes it again whenever it stops being true (§3.3)
   b: {type: remote, token_file: agents/b/token}
 gateway:
   listen: 127.0.0.1:7474         # the doorbell API; set per deployment
   tls: {cert: gateway/cert.pem, key: gateway/key.pem}   # required off loopback, unless a proxy terminates TLS
   attachments: {max_size_mb: 0, max_per_post: 0, transfer_timeout_seconds: 120}   # 0 = the platform's own limit
-  bio_max_age_days: 7            # `coop status` warns on a bio older than this, or never pushed; applied on reload
+  bio_max_age_days: 7            # `coop status` warns on a bio older than this or never pushed, and `GET /v1/agents/me` reports it stale, which `coop agent run` pushes on; applied on reload
 classifier:                      # one of the two forms; each kind refuses the other's keys
   kind: cli                      # the default: one fresh process per call, the prompt on stdin
   command: [claude, -p, --output-format, text]

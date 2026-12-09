@@ -137,19 +137,21 @@ class Runner:
         finally:
             self._bio = None
         if code != 0 and not self.stopping:
-            try:  # the error line said whether the version moved; this line says what that leaves
-                _, version, stale = await self.doorbell.me()
-            except (DoorbellError, httpx.HTTPError, OSError):
+            checked = await self._me()  # the error line said whether the version moved; this line says what that leaves
+            if checked is None:
                 return
+            version, stale = checked
             if stale:
                 print(f"[WARNING] the bio is still {'missing' if version == 0 else 'stale'}; "
                       f"{'the classifier sees this bot as `no profile`' if version == 0 else 'the classifier has the old one'} "
-                      f"until a push lands; checked again in {self.bio_check_seconds:.0f} s", file=sys.stderr)
+                      f"until a push lands; checked again after {self.bio_check_seconds:.0f} s", file=sys.stderr)
 
     async def _me(self) -> tuple[int, bool] | None:
-        """The bio's version and staleness from the gateway, or None: a stop, or the gateway
-        not answering (said once; asked again once a poll is answered). A refused token is
-        left to the poll, which says it and exits."""
+        """The bio's version and staleness from the gateway, or None: a stop, a gateway not
+        answering (said; asked again once a poll is answered, not on every poll: the polls
+        fail too), or a gateway answering with an error (said; asked again at the next
+        check, since the polls go on). A refused token is left to the poll, which says it
+        and exits."""
         if self.stopping:
             return None
         self._poll = asyncio.ensure_future(self.doorbell.me())  # cancelled by stop(), as a poll is
@@ -160,8 +162,11 @@ class Runner:
                 raise
             return None
         except (DoorbellError, httpx.HTTPError, OSError) as exc:
-            if isinstance(exc, DoorbellError) and exc.status == 401:
+            if isinstance(exc, DoorbellError):  # the gateway answered
                 self._bio_checked_at = time.monotonic()
+                if exc.status != 401:
+                    print(f"[WARNING] the bio could not be checked ({exc}); checked again after "
+                          f"{self.bio_check_seconds:.0f} s", file=sys.stderr)
             else:
                 print(f"[WARNING] the bio could not be checked ({exc}); checked again once the gateway answers a "
                       "poll", file=sys.stderr)
@@ -445,10 +450,12 @@ def task_text(room: str, task: str, posts: list[Post]) -> str:
 
 
 class Bio(Once):
-    """``coop agent bio``: one command that writes the agent's bio and pushes it, for
-    the agent's scheduler (design §3.4). The bio version is read before and after: a
-    command that exited 0 without moving it pushed nothing, and says so; every other
-    failure line says whether the version moved, so a scheduler's retry is informed."""
+    """``coop agent bio``: one command that writes the agent's bio and pushes it — what
+    ``coop agent run`` runs when the gateway reports the bio missing or stale, and what
+    a scheduler or an operator runs by hand (design §3.4). The bio version is read
+    before and after: a command that exited 0 without moving it pushed nothing, and
+    says so; every other failure line says whether the version moved, so the runner's
+    log and a scheduler's retry are informed."""
 
     async def run(self, timeout: float = 600.0) -> int:  # type: ignore[override]
         self.state_dir.mkdir(parents=True, exist_ok=True)
