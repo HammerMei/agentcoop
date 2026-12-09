@@ -2378,3 +2378,31 @@ Cost: three reviewer runs in parallel (~6 min), ten findings, seven fixed in one
 ## 2026-12-09 — the bio kept current by the agent (PR #242), Codex round 1 on `6c60a9c` (no findings — "Didn't find any major issues", no review, no threads; `chain-check.py`: not applicable; security review: failed on Codex's side, no finding; the internal round above preceded it)
 
 Nothing to triage. CI on that commit: one macOS 3.13 job failed in `test_the_lease_ends_the_command_and_its_process_group` — `os.killpg(…, SIGKILL)` in `_end_group` raised `PermissionError` on the runner, a path this PR does not touch (the lease kill in `coop agent run`); the other four jobs and the local full suite passed. Rerun requested; the kill path's handling of `EPERM` is noted for the owner, not fixed here. **Status: closed pending the owner's word and the rerun.** Adoption 0/0. Cost: one round, no rater.
+
+## 2026-12-09 — the bio pushed at the utility's start (`feat/coop-bio-at-start`), internal round (one lens reviewer on `8a5eb38` in a worktree: the start path's control flow, stop, 401, the rules version shared with `Bio`, `bio_stale`, the 2-tuple callers; probes against the `served` fixture; no blind second rater — every fix passed the `cheap` gate, the drops are decisions recorded here)
+
+Increment: a new or long-restarted agent is never `no profile` for want of a scheduled run — `coop agent run` pushes the bio once at start when the gateway says it is missing or stale, then polls. Plus the owner's ask: the room core logs a hosted bot offered to the classifier with no bio.
+
+- J1 the warning after a failed start-time bio command said "not pushed; `no profile`" even when the command had pushed and then exited non-zero (the `[ERROR]` line above it said the bio moved), and when the bio was stale, not missing (the classifier has the old one). Two consecutive lines contradicting each other. `cheap` → **FIX**: the version is re-read; "still missing → `no profile`" / "still stale → the classifier has the old one" / nothing when it moved. Tests for all three.
+- J2 the check was one-shot: a gateway unreachable at start (boot order) left the bio unchecked for the process's life, against the CHANGELOG's "never `no profile`". `cheap` → **FIX**: checked again on the first answered poll (not on every retry: one warning, no spam). Test with a stub.
+- J3 the first poll waits for the bio command, at most its 600 s timeout, and a wake issued meanwhile waits with it — a documented trade-off with an undocumented bound. **FIX** (doc): design §3.4 says so.
+- J4 the `me()` at start was not cancellable: SIGTERM there waited on the 30 s HTTP timeout. `cheap` → **FIX**: it runs as the poll task does, cancelled by `stop()`.
+- J5 a clean SIGTERM during the start-time command prints `[ERROR] stopped`. `once` does the same on a signal. **DROP**; reversal: an operator reads a clean shutdown as a failure; revisit 2027-03-09.
+- J6 the bio command's stdout and `bio vN` land on the runner's stdout where the wake path keeps its command's output. Consistent with `coop agent bio` run by a scheduler. **DROP**; reversal: a supervisor's log fills with a stream-json turn; revisit 2027-03-09.
+- J7 `bool(doc["bio_stale"])` was a `KeyError` against a gateway without the key (main between #242 and this PR; no tagged release). `cheap` → **FIX**: absent reads as stale.
+- J8 the two new `serve()` tests stopped the runner on a 0.5 s clock against a fake that spawns two interpreters. `cheap` → **FIX**: they wait for the push and the command's end. (It bit anyway — see the Codex round: the first fix waited for the push only, and ubuntu 3.13 stopped the fake between its push and its exit.)
+- J9 no test pinned a stop during the start-time command. **FIX**: one added (ends promptly, `[ERROR] stopped`, no warning).
+- Owner (2026-12-09): a bot the classifier sees as `no profile` breaks the collaboration model for that bot, so it is a bug worth a log line. **FIX**: `RoomCore._warn_no_bio`, once per bot per room, again if the bio goes away; on the pushed bio, not the platform's profile field (the fake platform gives every bot one, which the first draft tested against).
+
+Cost: one reviewer run (~11 min), nine findings, six fixed and one doc line (~45 min); 767 tests green. Adoption 7/9.
+
+## 2026-12-09 — the bio pushed at the utility's start (PR #243), Codex round 1 on `0093f8d` (one finding; `chain-check.py`: no chain; security review: not run (the Codex account's credits); no blind second rater — the finding passed the `cheap` gate on its face, said so here)
+
+- K1 (P2) the deferred check (J2) ran before `take()` on a poll that returned a wake: the wake's lease had started at that poll, and the bio command's 600 s could outlive the 300 s lease, leaving `_run` a zero-second timeout. True, reachable (gateway unreachable at start, a wake waiting), loud only as an expired wake. Consequence ranking agrees with P2. `cheap` → **FIX**: the wake is taken first, the check runs after the turn. Test added (the order `take`, then `bio`).
+- CI on `0093f8d`: ubuntu 3.13 failed in the J8 test — the fake had pushed but not yet exited when the stop fired; the wait now covers the command's end.
+
+Cost: one round, no rater. Adoption 1/1.
+
+## 2026-12-09 — the bio pushed at the utility's start (PR #243), Codex round 2 on `21d37f8` (no findings — "Didn't find any major issues", no new threads; `chain-check.py`: no chain; security review: not run (the Codex account's credits); no blind second rater — nothing to rate)
+
+Nothing to triage; CI five green on the same commit. **Status: closed pending the owner's word.** Adoption 0/0. Cost: one round, no rater.

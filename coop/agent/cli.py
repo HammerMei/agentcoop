@@ -240,7 +240,7 @@ async def cmd_bio(doorbell: HttpDoorbell, args) -> int:
 
 
 async def cmd_rooms(doorbell: HttpDoorbell, args) -> int:
-    rooms, _ = await doorbell.me()
+    rooms, _, _ = await doorbell.me()
     for handle in rooms:
         print(handle)
     return 0

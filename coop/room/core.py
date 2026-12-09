@@ -48,6 +48,7 @@ from .model import (
     RATE_WORDS,
     Decision,
     Hint,
+    Member,
     Params,
     Position,
     Post,
@@ -271,6 +272,7 @@ class RoomCore:
         # room, kept in step by the gateway; the classifier reads a member's bio in
         # place of the platform profile.
         self.bios: dict[str, str] = {}
+        self._warned_no_bio: set[str] = set()  # hosted bots said to have no bio, until they have one
         self.online = True
         self.started = False
         self.settings: dict[str, ThreadSettings] = {}
@@ -755,7 +757,23 @@ class RoomCore:
         shown = tuple(history[: self.params.classifier_posts or None])  # 0 disables the cap (3.1)
         members = self.platform.members()
         offered = [self._with_bio(members[b]) for b in self._bots_in_room() if not self._not_offered(b, post.thread)]
+        self._warn_no_bio(offered)
         return ClassifierRequest(post, addressed, shown, len(history) - len(shown), tuple(offered))
+
+    def _warn_no_bio(self, offered: list[Member]) -> None:
+        """A hosted bot offered to the classifier with no bio is ``no profile`` to it and is
+        picked only when addressed: the collaboration model does not work for that bot
+        (design §3.3). Said once per bot, again if its bio goes away after it had one."""
+        for member in offered:
+            bot = member.username
+            if bot not in self.hosted:
+                continue
+            if self.bios.get(bot):  # the pushed bio, not the platform's profile field
+                self._warned_no_bio.discard(bot)
+            elif bot not in self._warned_no_bio:
+                self._warned_no_bio.add(bot)
+                logger.warning("%s: %s is offered to the classifier with no bio: it is `no profile` and is picked only "
+                               "when addressed; push one (coop bio, or coop agent bio)", self.room, bot)
 
     def _with_bio(self, member):
         # A roster-only bot (hosted elsewhere, design §3.1) has no bio here, whatever the

@@ -491,7 +491,7 @@ RELOAD_CASES = [
     ("rooms:", "gateway: {listen: 127.0.0.1:1}\nrooms:", "warned", lambda svc, fc, notes: any("gateway.listen/tls" in n for n in notes)),
     ("rooms:", "classifier: {command: [echo]}\nrooms:", "applied", lambda svc, fc, notes: svc.config.classifier.command == ("echo",)),
     ("rooms:", "gateway: {attachments: {max_size_mb: 1}}\nrooms:", "applied", lambda svc, fc, notes: svc.gateway.limits.max_size_mb == 1),
-    ("rooms:", "gateway: {bio_max_age_days: 2}\nrooms:", "applied", lambda svc, fc, notes: svc.status()["bio_max_age_days"] == 2),
+    ("rooms:", "gateway: {bio_max_age_days: 2}\nrooms:", "applied", lambda svc, fc, notes: svc.status()["bio_max_age_days"] == 2 == svc.gateway.bio_max_age_days),
     ("rooms:", "gateway: {attachments: {transfer_timeout_seconds: 9}}\nrooms:", "warned",
      lambda svc, fc, notes: svc.gateway.limits.transfer_timeout_seconds == 9 == fc.transfer_timeout
      and any("drained for the old one" in n for n in notes)),

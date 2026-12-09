@@ -60,6 +60,8 @@ class Runner:
     _poll: asyncio.Task | None = field(default=None, repr=False)
     _process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _ended_by_stop: bool = field(default=False, repr=False)
+    _bio: Bio | None = field(default=None, repr=False)  # the bio command at start, while it runs
+    _bio_checked: bool = field(default=False, repr=False)  # the gateway answered the start check once
 
     def __post_init__(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -77,7 +79,10 @@ class Runner:
 
     async def serve(self, wait: float = 30.0) -> int:
         """Long-poll until stopped; one wake at a time. Returns the exit code: 0 when
-        stopped, 1 when the token is refused."""
+        stopped, 1 when the token is refused. First, the bio: a bot without one is `no
+        profile` to the classifier, so a missing or stale bio is pushed before the first
+        poll (design §3.4); a failure there is a warning, the scheduled run catches up."""
+        await self._bio_at_start()
         retry = 0
         while not self.stopping:
             self._poll = asyncio.ensure_future(self.doorbell.poll(wait))
@@ -100,8 +105,59 @@ class Runner:
                 self._poll = None
             retry = 0
             if wake is not None and not self.stopping:
-                await self.take(wake)
+                await self.take(wake)  # its lease started at the poll: served before anything else
+            if not self._bio_checked and not self.stopping:  # the gateway was unreachable at start: now it answers
+                await self._bio_at_start()
         return 0
+
+    async def _bio_at_start(self) -> None:
+        checked = await self._me_at_start()
+        if checked is None or self.stopping:
+            return
+        version, stale = checked
+        if not stale:
+            return
+        print(f"coop agent run: the bio is {'missing' if version == 0 else 'stale'}; running the bio command first",
+              file=sys.stderr)
+        self._bio = Bio(self.doorbell, self.adapter, self.state_dir, self.workdir, self.env)
+        try:
+            code = await self._bio.run()
+        finally:
+            self._bio = None
+        if code != 0 and not self.stopping:
+            try:  # the error line said whether the version moved; this line says what that leaves
+                _, version, stale = await self.doorbell.me()
+            except (DoorbellError, httpx.HTTPError, OSError):
+                return
+            if stale:
+                print(f"[WARNING] the bio is still {'missing' if version == 0 else 'stale'}; "
+                      f"{'the classifier sees this bot as `no profile`' if version == 0 else 'the classifier has the old one'} "
+                      "until `coop agent bio` or the next scheduled run pushes it", file=sys.stderr)
+
+    async def _me_at_start(self) -> tuple[int, bool] | None:
+        """The bio's version and staleness from the gateway, or None: a stop, or the gateway
+        not answering (said once; asked again once a poll is answered). A refused token is
+        left to the poll, which says it and exits."""
+        if self.stopping:
+            return None
+        self._poll = asyncio.ensure_future(self.doorbell.me())  # cancelled by stop(), as a poll is
+        try:
+            _, version, stale = await self._poll
+        except asyncio.CancelledError:
+            if not self.stopping:
+                raise
+            return None
+        except (DoorbellError, httpx.HTTPError, OSError) as exc:
+            if isinstance(exc, DoorbellError) and exc.status == 401:
+                self._bio_checked = True
+            else:
+                print(f"[WARNING] the bio could not be checked at start ({exc}); checked again once the gateway "
+                      "answers", file=sys.stderr)
+            return None
+        finally:
+            self._poll = None
+        self._bio_checked = True
+        return version, stale
 
     async def _wait_out(self, exc: Exception, retry: int) -> int:
         seconds = RETRY_SECONDS[min(retry, len(RETRY_SECONDS) - 1)]
@@ -117,6 +173,8 @@ class Runner:
         its wake fails with ``utility stopped``."""
         self.stopping = True
         self._stopped.set()
+        if self._bio is not None:
+            self._bio.stop()
         if self._poll is not None:
             self._poll.cancel()
         if self._process is not None:
@@ -391,7 +449,7 @@ class Bio(Once):
             output, timed_out = await _output(process, timeout)
             self._process = None
             self._verdict(process, output, timed_out, timeout)
-            _, after = await self._fetched(self.doorbell.me())
+            _, after, _ = await self._fetched(self.doorbell.me())
             if after == before:
                 before = None  # this line says where the version is; no note after it
                 raise _Failed(f"the command exited 0 but pushed no bio: the version is still {after}")
@@ -407,7 +465,7 @@ class Bio(Once):
         if before is None or self._stopped:
             return ""
         try:
-            _, after = await self.doorbell.me()
+            _, after, _ = await self.doorbell.me()
         except (DoorbellError, httpx.HTTPError, OSError):
             return "; whether the bio moved could not be read"
         return f"; the bio moved to v{after} anyway" if after != before else f"; the version is still {before}"
@@ -416,7 +474,8 @@ class Bio(Once):
         version, text = await self.doorbell.rules()
         _atomic_write(rules, text)
         _atomic_write(self.state_dir / "rules.version", f"{version}\n")
-        return await self.doorbell.me()
+        rooms, bio_version, _ = await self.doorbell.me()
+        return rooms, bio_version
 
 
 def bio_text(rooms: list[str]) -> str:
