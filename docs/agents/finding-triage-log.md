@@ -2353,3 +2353,7 @@ Nothing to triage. **Status: closed pending the owner's word.** Adoption 0/0. Co
 ## 2026-12-08 — the classifier's greeting rule (PR #239), Codex round 1 on `a60c622` (no findings — "Didn't find any major issues", no review, no threads; `chain-check.py`: not applicable; security review: failed on Codex's side, no finding; no internal lens review before Codex — a three-sentence prompt change, the Jev question and the design; no mechanism; said here rather than presented as the method)
 
 Nothing to triage. **Status: closed pending the owner's word.** Adoption 0/0. Cost: one round, no rater.
+
+## 2026-12-08 — the Jev greeting question and the probabilities as reasons (PR #241), Codex round 1 on `3857b24` (no findings — "Didn't find any major issues", no review, no threads; `chain-check.py`: not applicable; security review: failed on Codex's side, no finding; no internal lens review before Codex — one question string, one dict comprehension and three test expectations, with the wording measured against Jev first; said here rather than presented as the method)
+
+Nothing to triage. **Status: closed pending the owner's word.** Adoption 0/0. Cost: one round, no rater; the measurement that chose the wording (eleven Jev calls per variant) is in the PR body.
