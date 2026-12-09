@@ -113,7 +113,7 @@ elif mode in ("bio", "bio-then-fails"):
     print(json.dumps({"type": "result", "session_id": "fresh", "result": "pushed"}))
     if mode == "bio-then-fails":
         sys.exit(3)
-elif mode == "fails":
+elif mode in ("fails", "fails2"):
     sys.exit(2)
 '''
 
@@ -167,7 +167,7 @@ async def test_agent_run_pushes_a_missing_bio_before_its_first_poll_and_not_a_fr
     runs once at start when the gateway says the bio is missing or stale."""
     sb, doorbell, url = served
     runner = runner_for(doorbell, url, tmp_path, "bio")
-    asyncio.get_running_loop().call_later(0.5, runner.stop)
+    asyncio.get_running_loop().call_later(0.1, lambda: asyncio.ensure_future(_stop_once_pushed(runner, sb)))
     assert await runner.serve(wait=0.1) == 0
     assert sb.gateway.bios["a"] == "I run the deploys" and sb.gateway.agents["a"].bio_version == 1
     err = capsys.readouterr().err
@@ -179,6 +179,14 @@ async def test_agent_run_pushes_a_missing_bio_before_its_first_poll_and_not_a_fr
     assert not (tmp_path / "echo" / "argv.json").exists() and sb.gateway.agents["a"].bio_version == 1
 
 
+async def _stop_once_pushed(runner: Runner, sb: Sandbox, version: int = 1) -> None:
+    for _ in range(100):  # the fake spawns two interpreters: wait for the push, not a wall-clock guess
+        if sb.gateway.agents.get("a") is not None and sb.gateway.agents["a"].bio_version >= version:
+            break
+        await asyncio.sleep(0.1)
+    runner.stop()
+
+
 async def test_agent_run_warns_and_polls_anyway_when_the_bio_command_fails_at_start(served, tmp_path, capsys):
     sb, doorbell, url = served
     runner = runner_for(doorbell, url, tmp_path, "fails")
@@ -186,8 +194,53 @@ async def test_agent_run_warns_and_polls_anyway_when_the_bio_command_fails_at_st
     assert await runner.serve(wait=0.1) == 0
     err = capsys.readouterr().err
     assert "[ERROR] the command exited 2; the version is still 0" in err
-    assert "[WARNING] the bio was not pushed at start; the classifier sees this bot as `no profile`" in err
+    assert "[WARNING] the bio is still missing; the classifier sees this bot as `no profile` until" in err
     assert "a" not in sb.gateway.bios
+    # a command that pushed and then failed: the error line says the bio moved, and no second line contradicts it
+    runner = runner_for(doorbell, url, tmp_path, "bio-then-fails")
+    asyncio.get_running_loop().call_later(0.1, lambda: asyncio.ensure_future(_stop_once_pushed(runner, sb)))
+    assert await runner.serve(wait=0.1) == 0
+    err = capsys.readouterr().err
+    assert "[ERROR] the command exited 3; the bio moved to v1 anyway" in err and "[WARNING]" not in err
+    # stale, and the command fails: the classifier has the old one, not `no profile`
+    sb.gateway.agents["a"].bio_pushed_at = time.time() - 8 * 86400
+    runner = runner_for(doorbell, url, tmp_path, "fails2")
+    asyncio.get_running_loop().call_later(0.5, runner.stop)
+    assert await runner.serve(wait=0.1) == 0
+    err = capsys.readouterr().err
+    assert "the bio is stale; running the bio command first" in err
+    assert "[WARNING] the bio is still stale; the classifier has the old one until" in err
+
+
+async def test_a_stop_during_the_bio_command_at_start_ends_it_and_the_runner_promptly(served, tmp_path, capsys):
+    sb, doorbell, url = served
+    runner = runner_for(doorbell, url, tmp_path, "sleeps")  # the bio command would sleep 30 s
+    asyncio.get_running_loop().call_later(0.8, runner.stop)
+    assert await asyncio.wait_for(runner.serve(wait=0.1), 10) == 0
+    err = capsys.readouterr().err
+    assert "running the bio command first" in err and "[ERROR] stopped" in err and "[WARNING]" not in err
+    assert "a" not in sb.gateway.bios
+
+
+async def test_a_gateway_unreachable_at_start_is_asked_about_the_bio_once_it_answers_a_poll(tmp_path, capsys):
+    """Boot ordering: the runner up before the gateway. The start check fails, the
+    loop backs off, and the first answered poll runs the check again."""
+    stub = StubDoorbell()
+    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path)
+    calls = {"me": 0}
+
+    async def me():
+        calls["me"] += 1
+        if calls["me"] == 1:
+            raise OSError("connection refused")
+        runner.stopping = True  # the loop ends after this; stop() itself would cancel this very call
+        return [], 1, False
+
+    stub.me = me
+    stub.polls = [OSError("connection refused"), None]  # the poll fails once too, then answers
+    assert await asyncio.wait_for(runner.serve(wait=0.01), 10) == 0
+    assert calls["me"] == 2 and runner._bio_checked and stub.polls == []
+    assert "[WARNING] the bio could not be checked at start (connection refused); checked again once the gateway answers" in capsys.readouterr().err
 
 
 # ── coop agent bio ──────────────────────────────────────────────────────────

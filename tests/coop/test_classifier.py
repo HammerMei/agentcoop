@@ -247,6 +247,31 @@ async def test_a_bio_under_a_roster_only_name_is_not_shown_to_the_classifier():
     assert offered == {"a": "I run the deploys", "b": "b profile"}  # b: the roster's profile, not the gateway's bio
 
 
+async def test_a_hosted_bot_offered_with_no_bio_is_said_once_in_the_log_until_it_has_one(caplog):
+    """A bot without a bio is `no profile` to the classifier and is picked only when
+    addressed: the collaboration model does not work for it, so the log says so — once
+    per bot, not per post, and again if the bio goes away after it had one."""
+    sb = Sandbox(bots=("a", "b"), hosted=["a", "b"], agents=["a", "b", "c"])  # c: roster only, not ours to warn about
+    sb.gateway.bio("a", "I run the deploys")
+    with caplog.at_level("WARNING", logger="coop.room.core"):
+        await sb.human("who handles deploys?")
+        await sb.run(0)
+        await sb.human("and the on-call?")
+        await sb.run(0)
+    said = [r.getMessage() for r in caplog.records if "no bio" in r.getMessage()]
+    assert said == ["team: b is offered to the classifier with no bio: it is `no profile` and is picked only when "
+                    "addressed; push one (coop bio, or coop agent bio)"]
+    caplog.clear()
+    sb.gateway.bio("b", "I hold the on-call")
+    with caplog.at_level("WARNING", logger="coop.room.core"):
+        await sb.human("anyone?")
+        await sb.run(0)
+        sb.gw.bios.pop("b")  # the bio gone again (a reset of the gateway's document): said again
+        await sb.human("still anyone?")
+        await sb.run(0)
+    assert [r.getMessage()[:9] for r in caplog.records if "no bio" in r.getMessage()] == ["team: b i"]
+
+
 async def test_a_decision_is_evicted_once_every_hosted_cursor_has_passed_its_post():
     """The cache is bounded by the backlog, not by the room's life: an entry stays while
     any hosted bot could still read its post, and goes with the first turn end after the

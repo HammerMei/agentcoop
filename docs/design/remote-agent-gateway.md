@@ -512,7 +512,9 @@ does the same from the rules document alone. `coop agent run` runs the same comm
 once at start when the gateway reports the bio missing or stale (`GET /v1/agents/me`),
 before its first poll: a new agent, or one restarted after the limit, is never `no
 profile` for want of a scheduled run; a failure there is a warning and the poll
-begins anyway.
+begins anyway, and a gateway unreachable at start is asked again once it answers a
+poll. The first poll waits for that command, at most its timeout (600 s): a wake
+issued meanwhile is picked up when it ends.
 
 Session persistence: the utility stores the session or thread id per room in its
 own state file. `coop reset <watcher>` tells the utility, through the next wake's

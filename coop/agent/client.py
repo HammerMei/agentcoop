@@ -162,7 +162,8 @@ class HttpDoorbell:
         stale by the gateway's limit."""
         r = await (await self._http()).get("/v1/agents/me")
         doc = self._answer(r)
-        return [str(h) for h in doc["rooms"]], int(doc["bio_version"]), bool(doc["bio_stale"])
+        # a gateway from before the key answered without it: stale, the safe reading
+        return [str(h) for h in doc["rooms"]], int(doc["bio_version"]), bool(doc.get("bio_stale", True))
 
     async def bio(self, text: str) -> int:
         r = await (await self._http()).post("/v1/agents/me/bio", json={"text": text})
