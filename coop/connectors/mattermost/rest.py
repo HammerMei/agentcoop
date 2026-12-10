@@ -12,10 +12,11 @@ A login the server refuses (the password changed on the server, not in the file)
 the last one tried: every later call fails with :class:`PasswordRefused` without a
 request, since each failed login counts toward Mattermost's lockout (#227); the fix
 is the file and a restart (a reload keeps a connected bot's credentials). Not so a
-login refused because the account is deactivated (:data:`RETRIED_REFUSALS`): the
+login refused because the account is deactivated (:data:`RETRIED_REFUSALS`). The
 server refuses that before it looks at the password and counts nothing, so it is
-raised as the call's error and tried again by whatever asked, the websocket's
-reconnect at its backoff.
+raised as :class:`AccountRefused` and the next login is tried as if it had not
+happened: by the websocket's reconnect at its backoff, and by any REST call that draws
+a 401 meanwhile. Read in Mattermost ``master`` on 2026-12-10, not probed on 11.7.0.
 ``verify=False`` skips the certificate check (``verify_tls`` in the configuration),
 for a lab's self-signed certificate.
 """
@@ -29,7 +30,7 @@ from typing import Any
 
 import httpx
 
-from ..base import Credential, PasswordRefused
+from ..base import AccountRefused, Credential, PasswordRefused
 
 # ``id`` of a refused ``POST /users/login`` that is the account's state, not the password:
 # ``checkUserNotDisabled`` answers it in the preflight, before the password is compared
@@ -49,6 +50,7 @@ class MattermostREST:
                                          verify=verify)
         self._token = ""
         self._refused = ""  # the refusal's text once a login was refused; no login after that
+        self._said = ""  # the account refusal last said at WARNING, until a login succeeds
         if credential.token:
             self._use(credential.token)
         self._login_lock = asyncio.Lock()
@@ -77,10 +79,12 @@ class MattermostREST:
         if r.status_code in (401, 403):  # the body says whether the password is wrong or the account locked
             reason = _refusal_reason(r)
             if reason in RETRIED_REFUSALS:
-                logger.warning("%s: the login was refused for the account, not the password (%s); tried again at "
-                               "the next reconnect", self.username, reason)
-                raise httpx.HTTPStatusError(f"POST /users/login: {r.status_code}: {reason}", request=r.request,
-                                            response=r)
+                # said once per reason, DEBUG while it goes on: one a minute at the backoff
+                logger.log(logging.DEBUG if reason == self._said else logging.WARNING,
+                           "%s: the login was refused for the account, not the password (%s): tried again at "
+                           "the next reconnect", self.username, reason)
+                self._said = reason
+                raise AccountRefused(f"POST /users/login: {r.status_code}: {reason}")
             self._refused = f"POST /users/login: {r.status_code}: {r.text[:200]}"
             logger.error("%s: the password was refused (%s); not logging in again — each failed login counts "
                          "toward the account's lockout. Fix password_file and restart", self.username, self._refused)
@@ -92,6 +96,7 @@ class MattermostREST:
         if not token:
             raise httpx.DecodingError("POST /users/login: no Token header in the answer", request=r.request)
         self._use(token)
+        self._said = ""  # the account is back: its next refusal is news again
 
     async def _login_unless_replaced(self, sent: str) -> None:
         """A login, unless another call already replaced the token ``sent`` was made with."""

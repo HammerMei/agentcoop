@@ -48,6 +48,14 @@ class PasswordRefused(httpx.HTTPError):
     :class:`~coop.room.platform.PlatformError` turns this one too."""
 
 
+class AccountRefused(httpx.HTTPError):
+    """The server refused a bot's login for the account's state — deactivated, or
+    blocked for a while — not for the password: the next login is tried as if this
+    one had not happened. An ``HTTPError`` and not an ``HTTPStatusError``, so a post
+    or an upload that drew it is "the platform did not answer", never "the platform
+    refused the post"."""
+
+
 # the length of a group message's handle digest; the legacy gateway's choice, kept so a
 # room's handle reads the same under both
 _DIGEST_DIGITS = 16
@@ -163,9 +171,10 @@ class Connector(Protocol):
     async def remove_bot(self, username: str) -> None: ...
 
     def health(self) -> dict[str, str | None]:
-        """Per connected bot: ``None`` when its session and socket are up, else one line
-        saying why not, for ``coop status``. A line starting ``login refused`` needs the
-        operator (the credential file and a restart); any other heals by itself."""
+        """Per connected bot: ``None`` when the connector knows of nothing wrong, else one
+        line saying what is, for ``coop status``. A line starting ``login refused`` waits
+        for the operator (the credential file and a restart). Any other is tried again
+        without one: a reconnect, and the reason its last attempt failed."""
         ...
 
     def watch(self, room_id: str, roster: Roster) -> None:

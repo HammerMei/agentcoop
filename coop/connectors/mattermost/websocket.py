@@ -115,12 +115,13 @@ class MattermostWebSocket:
         await self._close()
 
     def health(self) -> str | None:
-        """``None`` while connected; while reconnecting, since when and the last attempt's
-        failure (for ``coop status``)."""
+        """``None`` while connected. While reconnecting, since when and the first line of
+        the last attempt's failure, for ``coop status``."""
         if self.down_since is None:
             return None
-        since = time.strftime("%H:%M:%S", time.localtime(self.down_since))
-        return f"reconnecting since {since}" + (f": {self.last_failure}" if self.last_failure else "")
+        since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.down_since))
+        reason = self.last_failure.splitlines()[0] if self.last_failure else ""
+        return f"reconnecting since {since}" + (f": {reason}" if reason else "")
 
     async def typing(self, channel_id: str, parent_id: str | None = None) -> None:
         data: dict[str, Any] = {"channel_id": channel_id}
@@ -204,8 +205,8 @@ class MattermostWebSocket:
             except Exception:  # noqa: BLE001
                 logger.exception("websocket listen failed")
             if self._running:
+                self.down_since = time.time()  # before the close, which can wait on a dead peer
                 await self._close()  # the dropped connection is no connection: its queued frames are not handled
-                self.down_since = time.time()
                 await self._reconnect()
 
     async def _dispatch_frames(self) -> None:

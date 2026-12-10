@@ -19,10 +19,10 @@ import yaml
 from aiohttp import web
 
 from coop.config import parse
-from coop.connectors.base import Credential, Membership, Posted
+from coop.connectors.base import AccountRefused, Credential, Membership, Posted
 from coop.connectors.mattermost.connector import MattermostConnector, insecure_context
 from coop.connectors.mattermost.normalize import normalize
-from coop.connectors.mattermost.rest import MattermostREST, PasswordRefused
+from coop.connectors.mattermost.rest import MattermostREST, PasswordRefused, _refusal_reason
 from coop.connectors.mattermost.websocket import AuthenticationRefused, MattermostWebSocket
 from coop.doorbell.tls import server_context
 from coop.room.attachments import AttachmentRefused
@@ -800,15 +800,23 @@ async def test_a_login_refused_because_the_account_is_deactivated_is_tried_again
     connector.watch("c01", ROSTER)
     mm.inactive.add("laomei_bot")
     mm.expire_sessions()
-    with caplog.at_level(logging.WARNING, logger="coop.connectors.mattermost.rest"):
+    with caplog.at_level(logging.DEBUG, logger="coop.connectors.mattermost.rest"):
         for _ in range(2):
-            with pytest.raises(httpx.HTTPStatusError, match="POST /users/login: 401: api.user.login.inactive.app_error"):
+            with pytest.raises(AccountRefused, match="POST /users/login: 401: api.user.login.inactive.app_error"):
                 await socket.refresh()
         with pytest.raises(PlatformError, match="api.user.login.inactive.app_error"):
             await connector.members("c01")
-    assert connector._bots["laomei_bot"].rest.refused == "" and mm.login_attempts == 4 and mm.logins == 1
-    assert "refused for the account, not the password" in caplog.text and "Fix password_file" not in caplog.text
+        with pytest.raises(PlatformError, match="api.user.login.inactive.app_error"):  # not a RefusedPost
+            await connector.post("laomei_bot", "c01", "x", None)
+    assert mm.login_attempts == 5 and mm.logins == 1
+    said = [r for r in caplog.records if "refused for the account, not the password" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING] + [logging.DEBUG] * 3  # said once, not once a minute
+    assert "Fix password_file" not in caplog.text
     assert connector.health() == {"laomei_bot": None}
+    socket.down = "reconnecting since 2026-12-10 13:14:50: AccountRefused: POST /users/login: 401: api.user.login.inactive.app_error"
+    assert connector.health() == {"laomei_bot": socket.down}  # the socket's line reaches status through the connector
+    socket.down = None
+    assert _refusal_reason(httpx.Response(401, text="<html>401</html>")) == ""  # a proxy's page: the password's, sticky
     mm.inactive.discard("laomei_bot")
     await socket.refresh()
     assert mm.logins == 2 and socket.token() == "sess-2"
@@ -839,7 +847,8 @@ async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_witho
         assert mm.requests == seen and mm.login_attempts == 2
     said = [r for r in caplog.records if "not logging in again" in r.getMessage()]
     assert len(said) == 1 and "Fix password_file and restart" in said[0].getMessage()
-    assert connector.health()["laomei_bot"].startswith("login refused, not tried again until a restart: POST /users/login: 401")
+    socket.down = "reconnecting since 2026-12-10 13:14:50: PasswordRefused: POST /users/login: 401"  # down for the same reason
+    assert connector.health()["laomei_bot"].startswith("login refused, not tried again until a restart: POST /users/login: 401")  # the refusal wins
     await connector.stop()
 
 
