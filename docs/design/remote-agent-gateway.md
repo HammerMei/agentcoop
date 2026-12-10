@@ -714,8 +714,18 @@ gives out no tokens: the connector logs in with it and logs in again when the
 session's token is refused — a REST call's 401, or the session check the websocket
 makes before each reconnect's challenge, so the challenge carries a live token (on
 11.7.0 the server drops a connection challenged with a dead one). A login the server
-refuses is the last one tried — each failed login counts toward the account's lockout
-— and the fix is the file and a restart. A server's `verify_tls: false` turns certificate checking
+refuses for the password is the last one tried — each failed login counts toward the
+account's lockout — and the fix is the file and a restart; one it refuses for the
+account — deactivated (`error-user-is-not-activated`, `api.user.login.inactive.app_error`),
+or temporarily blocked (`error-login-blocked-for-user`) — is tried again at each
+reconnect, so a reactivated account comes back on its own (Rocket.Chat counts a
+deactivated account's failures toward its lockout, ten per five minutes by default;
+the reconnect's backoff makes one a minute). `coop status` names, under its server,
+each bot whose login is refused (`[ERROR]`, on stderr: it waits for the operator) or
+whose socket is reconnecting (`[WARNING]`: since when, and the last attempt's
+failure). A session the platform revokes without closing the socket (Mattermost
+does) is not seen by either: the socket stays up and receives nothing. A server's
+`verify_tls: false` turns certificate checking
 off, for a lab behind a self-signed certificate; `coop start` and `coop status` say
 so. The daemon writes every trace event of the room core (`coop/room/trace.py`) to
 its log, one line each, so measure mode's `rule` events are read from `coop.log`.

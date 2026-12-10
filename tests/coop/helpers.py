@@ -254,6 +254,7 @@ class FakeConnector:
         self.started = False
         self._seq = 0
         self.now_ms = int(time.time() * 1000)  # posts are as old as they would be on the platform
+        self.health_of: dict[str, str | None] = {}  # a bot's ``health`` line, set by a test
 
     # test-side setup
     def add_room(self, room_id: str, name: str, members: list[MemberInfo], kind: RoomKind = "channel") -> RoomInfo:
@@ -329,6 +330,9 @@ class FakeConnector:
 
     async def remove_bot(self, username: str) -> None:
         self.bots.pop(username, None)
+
+    def health(self) -> dict[str, str | None]:
+        return {username: self.health_of.get(username) for username in self.bots}
 
     def watch(self, room_id: str, roster: Roster) -> None:
         self.rosters[room_id] = roster

@@ -9,7 +9,12 @@ once more. A personal access token is the auth token as it is, and its user id c
 from ``POST /login {"resume": <token>}``, the one call made before the first; a 401
 with a token is a dead token, raised. A login the server refuses is the last one
 tried: every later call fails with :class:`~coop.connectors.base.PasswordRefused`
-without a request (#227); the fix is the file and a restart.
+without a request (#227); the fix is the file and a restart. Not so a login refused
+for the account rather than the password — deactivated, or temporarily blocked
+(:data:`RETRIED_REFUSALS`): that one is raised as the call's error and tried again
+by whatever asked, the websocket's reconnect at its backoff (the server counts a
+deactivated account's failures toward its lockout, ten per user per five minutes by
+default; the backoff's one per minute stays under it).
 
 The server's rate limiter (on by default: 10 calls per endpoint, per user, per
 minute, probed) answers a 429 with ``x-ratelimit-reset``, the epoch millisecond the
@@ -39,6 +44,12 @@ from ..base import Credential, PasswordRefused
 from .normalize import to_iso
 
 logger = logging.getLogger(__name__)
+
+# ``error`` of a refused ``POST /login`` that is the account's state, not the password:
+# ``Accounts.validateLoginAttempt`` throws these after the password passed (develop,
+# read 2026-12-10). ``error-login-blocked-for-user`` is not counted as a failed attempt
+# by the server; ``error-user-is-not-activated`` is, one per try.
+RETRIED_REFUSALS = frozenset({"error-user-is-not-activated", "error-login-blocked-for-user"})
 
 RATE_WAIT_MAX = 65.0  # seconds: one limiter window and a little, however far the header says
 RATE_WAIT_TOTAL = 300.0  # seconds one call waits on the limiter in all before it gives up
@@ -98,6 +109,11 @@ class RocketChatREST:
             if not with_password:
                 raise httpx.HTTPStatusError(f"POST /login: {r.status_code}: the token is dead: {r.text[:200]}",
                                             request=r.request, response=r)
+            reason = _refusal_reason(r)
+            if reason in RETRIED_REFUSALS:
+                logger.warning("%s: the login was refused for the account, not the password (%s); tried again at "
+                               "the next reconnect", self.username, reason)
+                raise httpx.HTTPStatusError(f"POST /login: {r.status_code}: {reason}", request=r.request, response=r)
             self._refused = f"POST /login: {r.status_code}: {r.text[:200]}"
             logger.error("%s: the password was refused (%s); not logging in again — each failed login counts "
                          "toward the account's lockout. Fix password_file and restart", self.username, self._refused)
@@ -129,6 +145,11 @@ class RocketChatREST:
         renewed here (a password), or found dead here (a token: the 401 is raised), so
         the resume that follows carries a live token."""
         await self.me()
+
+    @property
+    def refused(self) -> str:
+        """The refusal that ended logins for this process, or ``""`` (for ``coop status``)."""
+        return self._refused
 
     # ── requests ────────────────────────────────────────────────────────────
 
@@ -296,6 +317,15 @@ class RocketChatREST:
         if self._refused:
             raise PasswordRefused(self._refused)
         return self._client.stream("GET", f"{self.url}/file-upload/{file_id}/file", timeout=self._transfer(timeout))
+
+
+def _refusal_reason(r: httpx.Response) -> str:
+    """The ``error`` of a refused login's body, ``""`` when the body is not that JSON."""
+    try:
+        body = r.json() if r.content else {}
+    except ValueError:
+        return ""
+    return str(body.get("error") or "") if isinstance(body, dict) else ""
 
 
 def _body(r: httpx.Response, what: str) -> dict:

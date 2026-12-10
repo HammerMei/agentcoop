@@ -213,6 +213,11 @@ async def test_operator_commands_and_status(running):
         svc.pause("x", "fake:team")
     status = svc.status()
     assert status["servers"] == {"fake": ["a", "b"]} and status["agents"]["a"]["online"] is False
+    assert status["health"] == {}  # every bot up: nothing to say
+    fc.health_of["a_bot"] = "login refused, not tried again until a restart: POST /login: 401"
+    assert svc.status()["health"] == {"fake": {"a": {"bot": "a_bot", "says": fc.health_of["a_bot"]}}}  # by agent, the username with it
+    fc.health_of.clear()
+    assert svc.status()["health"] == {}  # read live: a bot that recovered is gone
     assert status["listening"] is None and status["rooms"]["fake:team"]["agents"] == ["a_bot", "b_bot", "x_bot"]
 
 

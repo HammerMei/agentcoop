@@ -68,6 +68,8 @@ class FakeRocketChat:
         self.pats: dict[str, str] = {}  # personal access token -> user id
         self.passwords: dict[str, str] = {}  # username -> password
         self.sessions: dict[str, str] = {}  # session token -> user id
+        self.inactive: set[str] = set()  # usernames whose login the server refuses as not activated
+        self.blocked: set[str] = set()  # usernames whose login is temporarily blocked (too many failures)
         self.logins = 0  # successful, with a password
         self.resumes = 0  # ``/login {resume}``
         self.requests = 0
@@ -248,6 +250,14 @@ class FakeRocketChat:
         uid = next((u for u, d in self.users.items() if d["username"] == body.get("user")), None)
         if uid is None or self.passwords.get(body.get("user")) != body.get("password"):
             return httpx.Response(401, json={"status": "error", "message": "Unauthorized"})
+        if body["user"] in self.blocked:  # ``Accounts.validateLoginAttempt``'s refusals, the password having passed
+            return httpx.Response(401, json={"success": False, "error": "error-login-blocked-for-user", "status": "error",
+                                             "details": {"function": "Accounts.validateLoginAttempt"},
+                                             "message": "Login has been temporarily blocked For User [error-login-blocked-for-user]"})
+        if body["user"] in self.inactive:  # the body a deactivated account drew on 8.5.1 (the lab, 2026-12-10)
+            return httpx.Response(401, json={"success": False, "error": "error-user-is-not-activated", "status": "error",
+                                             "details": {"function": "Accounts.validateLoginAttempt"},
+                                             "message": "User is not activated [error-user-is-not-activated]"})
         self.logins += 1
         token = f"sess-{self.logins}"
         self.sessions[token] = uid
@@ -378,6 +388,7 @@ class FakeDDP:
         self.user_id = ""
         self.typed: list[tuple[str, str | None]] = []
         self.stopped = False
+        self.down: str | None = None  # what ``health`` answers: the real socket's "reconnecting since …"
         self.on_start: list[dict] = []  # frames the handshake hands over before ``start`` returns
 
     def __call__(self, url, user_id, username, token, on_frame, on_reconnect=None, tls=None, refresh=None):
@@ -396,6 +407,10 @@ class FakeDDP:
 
     async def typing(self, room_id: str, thread: str | None = None, active: bool = True) -> None:
         self.typed.append((room_id, thread, active))
+
+    def health(self) -> str | None:
+        return self.down
+
 
     async def feed(self, frame: dict) -> None:
         await self.on_frame(frame)
@@ -875,6 +890,30 @@ async def test_an_expired_session_is_renewed_once_and_the_call_made_again(rc, ca
     await connector.stop()
 
 
+@pytest.mark.parametrize("state, reason", [("inactive", "error-user-is-not-activated"), ("blocked", "error-login-blocked-for-user")])
+async def test_a_login_refused_for_the_account_not_the_password_is_tried_again(rc, caplog, state, reason):
+    """A deactivated or temporarily blocked account: the refusal is the call's error, not
+    the end of logins — the socket's next reconnect logs in again, and once the account
+    is back the login goes through with no restart (the lab, 2026-12-10)."""
+    connector, socket = _connector(rc)
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    getattr(rc, state).add("laomei_bot")
+    rc.expire_sessions()
+    with caplog.at_level(logging.WARNING, logger="coop.connectors.rocketchat.rest"):
+        for _ in range(2):  # every reconnect's refresh tries again; so does a REST call
+            with pytest.raises(httpx.HTTPStatusError, match=f"POST /login: 401: {reason}"):
+                await socket.refresh()
+        with pytest.raises(PlatformError, match=reason):
+            await connector.members("r01")
+    assert connector._bots["laomei_bot"].rest.refused == "" and rc.logins == 1
+    assert "refused for the account, not the password" in caplog.text and "Fix password_file" not in caplog.text
+    assert connector.health() == {"laomei_bot": None}  # the session is not refused; the socket's state is the socket's
+    getattr(rc, state).discard("laomei_bot")
+    await socket.refresh()
+    assert rc.logins == 2 and socket.token() == "sess-2"
+    await connector.stop()
+
+
 async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_without_a_request(rc, caplog):
     connector, socket = _connector(rc)
     await connector.add_bot("laomei_bot", Credential(password="hunter2"))
@@ -890,6 +929,7 @@ async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_witho
     with pytest.raises(PlatformError, match="POST /login: 401"):
         await anext(connector.fetch_file("laomei_bot", "f1"))
     assert rc.requests == before
+    assert connector.health()["laomei_bot"].startswith("login refused, not tried again until a restart: POST /login: 401")
     await connector.stop()
 
 

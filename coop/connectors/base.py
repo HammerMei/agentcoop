@@ -162,6 +162,12 @@ class Connector(Protocol):
 
     async def remove_bot(self, username: str) -> None: ...
 
+    def health(self) -> dict[str, str | None]:
+        """Per connected bot: ``None`` when its session and socket are up, else one line
+        saying why not, for ``coop status``. A line starting ``login refused`` needs the
+        operator (the credential file and a restart); any other heals by itself."""
+        ...
+
     def watch(self, room_id: str, roster: Roster) -> None:
         """From now on, posts in the room are normalised with ``roster``: it decides each
         author's kind."""
