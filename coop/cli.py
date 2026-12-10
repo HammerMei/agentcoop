@@ -128,13 +128,23 @@ def bio_age(version: int, pushed_at: float | None) -> str:
     return f"{int(max(time.time() - pushed_at, 0.0) // 86400)}d"
 
 
+def _print_servers(data: dict) -> None:
+    """Each server's bots, and under it every bot that is not up: a refused login is an
+    ``[ERROR]`` (it waits for the operator), a reconnect a ``[WARNING]`` (it heals)."""
+    for server, bots in data["servers"].items():
+        print(f"server {server}: bots {', '.join(bots) or 'none'}")
+        for agent, state in data.get("health", {}).get(server, {}).items():
+            level = "[ERROR]" if state["says"].startswith("login refused") else "[WARNING]"
+            print(f"{level} {server}: bot {agent!r} ({state['bot']}): {state['says']}",
+                  file=sys.stderr if level == "[ERROR]" else sys.stdout)
+
+
 def cmd_status(args) -> int:
     data = _ask({"cmd": "status"})
     if data is None:
         return 1
     print(f"doorbell: {data['listening'] or 'not listening'}")
-    for server, bots in data["servers"].items():
-        print(f"server {server}: bots {', '.join(bots) or 'none'}")
+    _print_servers(data)
     limit = data["bio_max_age_days"]
     for name, state in data["agents"].items():
         print(f"agent {name}: {'online' if state['online'] else 'offline'}"

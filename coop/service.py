@@ -665,10 +665,22 @@ class Service:
             "listening": None if self.listening is None else f"{self.listening[0]}:{self.listening[1]}",
             "bio_max_age_days": self.config.gateway.bio_max_age_days,
             "servers": {name: sorted(agents_) for name, agents_ in self._connected.items()},
+            "health": self._health(),
             "agents": agents,
             "rooms": {handle: self._room_status(run) for handle, run in sorted(self.rooms.items())},
             "notes": list(self.notes),
         }
+
+    def _health(self) -> dict[str, dict[str, dict[str, str]]]:
+        """Per server, the connected bots that are not up, by agent: the username and the
+        connector's line. Read live from the connectors: a bot that recovered is gone."""
+        health: dict[str, dict[str, dict[str, str]]] = {}
+        for server, agents_ in self._connected.items():
+            said = self.connectors[server].health()
+            for agent, username in agents_.items():
+                if said.get(username):
+                    health.setdefault(server, {})[agent] = {"bot": username, "says": said[username]}
+        return health
 
     def room(self, handle: str) -> RoomRun:
         try:

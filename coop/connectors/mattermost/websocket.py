@@ -30,6 +30,7 @@ import asyncio
 import json
 import logging
 import ssl
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -87,6 +88,8 @@ class MattermostWebSocket:
         self._frames: asyncio.Queue[tuple[Any, dict]] = asyncio.Queue()  # (its connection, frame), for the handler's task
         self._handler: asyncio.Task | None = None
         self._resync: asyncio.Task | None = None  # the last reconnect's, cancelled by the next or by ``stop``
+        self.down_since: float | None = None  # when the connection dropped, until the next reconnect
+        self.last_failure = ""  # the last reconnect attempt's, for ``health``
 
     async def start(self) -> None:
         """Connect and authenticate now (so a bad token fails the bot's ``add_bot``),
@@ -110,6 +113,15 @@ class MattermostWebSocket:
                     logger.exception("%s task failed", name.strip("_"))
                 setattr(self, name, None)
         await self._close()
+
+    def health(self) -> str | None:
+        """``None`` while connected. While reconnecting, since when and the first line of
+        the last attempt's failure, for ``coop status``."""
+        if self.down_since is None:
+            return None
+        since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.down_since))
+        reason = self.last_failure.splitlines()[0] if self.last_failure else ""
+        return f"reconnecting since {since}" + (f": {reason}" if reason else "")
 
     async def typing(self, channel_id: str, parent_id: str | None = None) -> None:
         data: dict[str, Any] = {"channel_id": channel_id}
@@ -193,6 +205,7 @@ class MattermostWebSocket:
             except Exception:  # noqa: BLE001
                 logger.exception("websocket listen failed")
             if self._running:
+                self.down_since = time.time()  # before the close, which can wait on a dead peer
                 await self._close()  # the dropped connection is no connection: its queued frames are not handled
                 await self._reconnect()
 
@@ -231,9 +244,11 @@ class MattermostWebSocket:
                 # WARNING, then DEBUG: the log says it once, not every backoff step
                 logger.log(logging.DEBUG if message == last else logging.WARNING, "reconnect failed: %s", message)
                 last = message
+                self.last_failure = message
                 delay = min(delay * 2, self._max_backoff)
                 continue
             logger.info("reconnected to %s", self.ws_url)
+            self.down_since, self.last_failure = None, ""
             if self._on_reconnect is not None:
                 # called here, before the reader takes a frame of the new connection, and
                 # not awaited on this task: the handler waits for it, the reader does not.

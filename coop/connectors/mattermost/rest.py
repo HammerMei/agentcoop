@@ -11,7 +11,12 @@ call fails and the next one works. A download's 401 is left to the next JSON cal
 A login the server refuses (the password changed on the server, not in the file) is
 the last one tried: every later call fails with :class:`PasswordRefused` without a
 request, since each failed login counts toward Mattermost's lockout (#227); the fix
-is the file and a restart (a reload keeps a connected bot's credentials).
+is the file and a restart (a reload keeps a connected bot's credentials). Not so a
+login refused because the account is deactivated (:data:`RETRIED_REFUSALS`). The
+server refuses that before it looks at the password and counts nothing, so it is
+raised as :class:`AccountRefused` and the next login is tried as if it had not
+happened: by the websocket's reconnect at its backoff, and by any REST call that draws
+a 401 meanwhile. Read in Mattermost ``master`` on 2026-12-10, not probed on 11.7.0.
 ``verify=False`` skips the certificate check (``verify_tls`` in the configuration),
 for a lab's self-signed certificate.
 """
@@ -25,7 +30,12 @@ from typing import Any
 
 import httpx
 
-from ..base import Credential, PasswordRefused
+from ..base import AccountRefused, Credential, PasswordRefused
+
+# ``id`` of a refused ``POST /users/login`` that is the account's state, not the password:
+# ``checkUserNotDisabled`` answers it in the preflight, before the password is compared
+# and before the failed-attempt counter is touched (master, read 2026-12-10).
+RETRIED_REFUSALS = frozenset({"api.user.login.inactive.app_error"})
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +50,7 @@ class MattermostREST:
                                          verify=verify)
         self._token = ""
         self._refused = ""  # the refusal's text once a login was refused; no login after that
+        self._said = ""  # the account refusal last said at WARNING, until a login succeeds
         if credential.token:
             self._use(credential.token)
         self._login_lock = asyncio.Lock()
@@ -66,6 +77,14 @@ class MattermostREST:
         r = await self._client.post("/users/login", json={"login_id": self.username,
                                                           "password": self._credential.password})
         if r.status_code in (401, 403):  # the body says whether the password is wrong or the account locked
+            reason = _refusal_reason(r)
+            if reason in RETRIED_REFUSALS:
+                # said once per reason, DEBUG while it goes on: one a minute at the backoff
+                logger.log(logging.DEBUG if reason == self._said else logging.WARNING,
+                           "%s: the login was refused for the account, not the password (%s): tried again at "
+                           "the next reconnect", self.username, reason)
+                self._said = reason
+                raise AccountRefused(f"POST /users/login: {r.status_code}: {reason}")
             self._refused = f"POST /users/login: {r.status_code}: {r.text[:200]}"
             logger.error("%s: the password was refused (%s); not logging in again — each failed login counts "
                          "toward the account's lockout. Fix password_file and restart", self.username, self._refused)
@@ -77,6 +96,7 @@ class MattermostREST:
         if not token:
             raise httpx.DecodingError("POST /users/login: no Token header in the answer", request=r.request)
         self._use(token)
+        self._said = ""  # the account is back: its next refusal is news again
 
     async def _login_unless_replaced(self, sent: str) -> None:
         """A login, unless another call already replaced the token ``sent`` was made with."""
@@ -94,6 +114,11 @@ class MattermostREST:
         renewed here (a password), or found dead here (a token: the 401 is raised), so
         the challenge that follows carries a live token."""
         await self.me()
+
+    @property
+    def refused(self) -> str:
+        """The refusal that ended logins for this process, or ``""`` (for ``coop status``)."""
+        return self._refused
 
     async def _json(self, method: str, path: str, **kw) -> Any:
         if self._refused:  # before any request: the dead session's token would only draw a 401
@@ -219,3 +244,12 @@ class MattermostREST:
         if timeout is None:
             return httpx.USE_CLIENT_DEFAULT
         return httpx.Timeout(self._client.timeout.connect, read=timeout, write=timeout, pool=self._client.timeout.pool)
+
+
+def _refusal_reason(r: httpx.Response) -> str:
+    """The ``id`` of a refused login's body, ``""`` when the body is not that JSON."""
+    try:
+        body = r.json() if r.content else {}
+    except ValueError:
+        return ""
+    return str(body.get("id") or "") if isinstance(body, dict) else ""

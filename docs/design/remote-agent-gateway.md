@@ -714,8 +714,29 @@ gives out no tokens: the connector logs in with it and logs in again when the
 session's token is refused — a REST call's 401, or the session check the websocket
 makes before each reconnect's challenge, so the challenge carries a live token (on
 11.7.0 the server drops a connection challenged with a dead one). A login the server
-refuses is the last one tried — each failed login counts toward the account's lockout
-— and the fix is the file and a restart. A server's `verify_tls: false` turns certificate checking
+refuses for the password is the last one tried, since each failed login counts toward
+the account's lockout, and the fix is the file and a restart. A login it refuses for
+the account is tried again at each reconnect and by any REST call that draws a 401:
+a deactivated account (Rocket.Chat `error-user-is-not-activated`, Mattermost
+`api.user.login.inactive.app_error`) or one blocked for a while (Rocket.Chat
+`error-login-blocked-for-user`, `error-login-blocked-for-ip`). Every other refusal,
+Mattermost's own lockout and a proxy's 403 included, is treated as the password's.
+A bot deactivated after it connected therefore comes back on its own once it is
+reactivated, on Rocket.Chat within minutes: the server closes the socket on
+deactivation and counts the failed logins, ten per user in five minutes by default,
+and past the tenth answers `error-login-blocked-for-user`, which it does not count
+and the connector tries again (read in Rocket.Chat `develop` and Mattermost `master`
+on 2026-12-10, not probed on the versions above). On Mattermost the server revokes
+the sessions without closing the socket, so the retry runs when the socket next drops
+for another reason. A bot deactivated before `coop start` is a `[ERROR] … not
+connected` note and is connected again by a reload or a restart. `coop status` names,
+under its server, each bot whose password is refused (`[ERROR]`, on stderr: it waits
+for the operator) and each bot whose socket is reconnecting (`[WARNING]`: since when,
+and the last attempt's failure). The daemon cannot tell a dead token from a
+deactivated account, so a token's 401 is the second kind: a `[WARNING]` that does not
+go away after the account is back means the token. A session the platform revokes
+without closing the socket shows in neither: the socket stays up and receives
+nothing. A server's `verify_tls: false` turns certificate checking
 off, for a lab behind a self-signed certificate; `coop start` and `coop status` say
 so. The daemon writes every trace event of the room core (`coop/room/trace.py`) to
 its log, one line each, so measure mode's `rule` events are read from `coop.log`.

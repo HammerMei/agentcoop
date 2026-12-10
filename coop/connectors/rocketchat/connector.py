@@ -192,6 +192,11 @@ class RocketChatConnector:
 
     # ── rooms ───────────────────────────────────────────────────────────────
 
+    def health(self) -> dict[str, str | None]:
+        return {username: (f"login refused, not tried again until a restart: {bot.rest.refused}" if bot.rest.refused
+                           else bot.ws.health() if bot.ws is not None else None)
+                for username, bot in self._bots.items()}
+
     def watch(self, room_id: str, roster: Roster) -> None:
         self._rosters[room_id] = roster
 

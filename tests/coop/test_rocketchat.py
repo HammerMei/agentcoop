@@ -27,13 +27,14 @@ import websockets
 import yaml
 
 from coop.config import parse
-from coop.connectors.base import Credential, Membership, PasswordRefused, Posted
+from coop.connectors.base import AccountRefused, Credential, Membership, PasswordRefused, Posted
 from coop.connectors.rocketchat import connector as connector_module
 from coop.connectors.rocketchat import ddp as ddp_module
 from coop.connectors.rocketchat import rest as rest_module
 from coop.connectors.rocketchat.connector import RocketChatConnector
 from coop.connectors.rocketchat.ddp import LoginRefused, RocketChatDDP
 from coop.connectors.rocketchat.normalize import normalize, to_iso, to_ms
+from coop.connectors.rocketchat.rest import _refusal_reason
 from coop.room.model import Upload
 from coop.room.platform import PlatformError, RefusedAttachment, RefusedPost
 from coop.room.roster import Roster
@@ -68,6 +69,9 @@ class FakeRocketChat:
         self.pats: dict[str, str] = {}  # personal access token -> user id
         self.passwords: dict[str, str] = {}  # username -> password
         self.sessions: dict[str, str] = {}  # session token -> user id
+        self.inactive: set[str] = set()  # usernames whose login the server refuses as not activated
+        self.blocked: set[str] = set()  # usernames whose login is temporarily blocked (too many failures)
+        self.blocked_ip: set[str] = set()  # usernames the server answers "blocked for IP" (by username here, for the test's seam)
         self.logins = 0  # successful, with a password
         self.resumes = 0  # ``/login {resume}``
         self.requests = 0
@@ -248,6 +252,18 @@ class FakeRocketChat:
         uid = next((u for u, d in self.users.items() if d["username"] == body.get("user")), None)
         if uid is None or self.passwords.get(body.get("user")) != body.get("password"):
             return httpx.Response(401, json={"status": "error", "message": "Unauthorized"})
+        if body["user"] in self.blocked_ip:  # ``Accounts.validateLoginAttempt``'s refusals; the two blocks come before the password
+            return httpx.Response(401, json={"success": False, "error": "error-login-blocked-for-ip", "status": "error",
+                                             "details": {"function": "Accounts.validateLoginAttempt"},
+                                             "message": "Login has been temporarily blocked For IP [error-login-blocked-for-ip]"})
+        if body["user"] in self.blocked:
+            return httpx.Response(401, json={"success": False, "error": "error-login-blocked-for-user", "status": "error",
+                                             "details": {"function": "Accounts.validateLoginAttempt"},
+                                             "message": "Login has been temporarily blocked For User [error-login-blocked-for-user]"})
+        if body["user"] in self.inactive:  # the body a deactivated account drew on 8.5.1 (the lab, 2026-12-10)
+            return httpx.Response(401, json={"success": False, "error": "error-user-is-not-activated", "status": "error",
+                                             "details": {"function": "Accounts.validateLoginAttempt"},
+                                             "message": "User is not activated [error-user-is-not-activated]"})
         self.logins += 1
         token = f"sess-{self.logins}"
         self.sessions[token] = uid
@@ -378,6 +394,7 @@ class FakeDDP:
         self.user_id = ""
         self.typed: list[tuple[str, str | None]] = []
         self.stopped = False
+        self.down: str | None = None  # what ``health`` answers: the real socket's "reconnecting since …"
         self.on_start: list[dict] = []  # frames the handshake hands over before ``start`` returns
 
     def __call__(self, url, user_id, username, token, on_frame, on_reconnect=None, tls=None, refresh=None):
@@ -396,6 +413,10 @@ class FakeDDP:
 
     async def typing(self, room_id: str, thread: str | None = None, active: bool = True) -> None:
         self.typed.append((room_id, thread, active))
+
+    def health(self) -> str | None:
+        return self.down
+
 
     async def feed(self, frame: dict) -> None:
         await self.on_frame(frame)
@@ -875,6 +896,47 @@ async def test_an_expired_session_is_renewed_once_and_the_call_made_again(rc, ca
     await connector.stop()
 
 
+@pytest.mark.parametrize("state, reason", [("inactive", "error-user-is-not-activated"), ("blocked", "error-login-blocked-for-user"),
+                                           ("blocked_ip", "error-login-blocked-for-ip")])
+async def test_a_login_refused_for_the_account_not_the_password_is_tried_again(rc, caplog, state, reason):
+    """A deactivated or blocked account: the refusal is the call's error, not the end of
+    logins. The socket's next reconnect logs in again, a post meanwhile is "the platform
+    did not answer" and not a refused post, and once the account is back the login goes
+    through with no restart (the lab, 2026-12-10)."""
+    connector, socket = _connector(rc)
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    connector.watch("r01", ROSTER)
+    getattr(rc, state).add("laomei_bot")
+    rc.expire_sessions()
+    with caplog.at_level(logging.DEBUG, logger="coop.connectors.rocketchat.rest"):
+        for _ in range(2):  # every reconnect's refresh tries again; so does a REST call
+            with pytest.raises(AccountRefused, match=f"POST /login: 401: {reason}"):
+                await socket.refresh()
+        with pytest.raises(PlatformError, match=reason):
+            await connector.members("r01")
+        with pytest.raises(PlatformError, match=reason):  # not a RefusedPost: the thread is not closed to the bot
+            await connector.post("laomei_bot", "r01", "x", None)
+    assert rc.logins == 1
+    said = [r for r in caplog.records if "refused for the account, not the password" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING] + [logging.DEBUG] * 3  # said once, not once a minute
+    assert "Fix password_file" not in caplog.text
+    assert connector.health() == {"laomei_bot": None}  # the session is not refused; the socket's state is the socket's
+    socket.down = "reconnecting since 2026-12-10 13:14:50: AccountRefused: POST /login: 401: " + reason
+    assert connector.health() == {"laomei_bot": socket.down}  # the socket's line reaches status through the connector
+    socket.down = None
+    getattr(rc, state).discard("laomei_bot")
+    await socket.refresh()
+    assert rc.logins == 2 and socket.token() == "sess-2"
+    await connector.stop()
+
+
+def test_a_refused_login_whose_body_is_not_json_is_the_passwords():
+    """A proxy's page on a 401 names no account state: sticky, as before this seam."""
+    assert _refusal_reason(httpx.Response(401, text="<html>401 Authorization Required</html>")) == ""
+    assert _refusal_reason(httpx.Response(401, json=["not", "a", "dict"])) == ""
+    assert _refusal_reason(httpx.Response(401, json={"error": "error-user-is-not-activated"})) == "error-user-is-not-activated"
+
+
 async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_without_a_request(rc, caplog):
     connector, socket = _connector(rc)
     await connector.add_bot("laomei_bot", Credential(password="hunter2"))
@@ -890,6 +952,8 @@ async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_witho
     with pytest.raises(PlatformError, match="POST /login: 401"):
         await anext(connector.fetch_file("laomei_bot", "f1"))
     assert rc.requests == before
+    socket.down = "reconnecting since 2026-12-10 13:14:50: PasswordRefused: POST /login: 401"  # the socket is down for the same reason
+    assert connector.health()["laomei_bot"].startswith("login refused, not tried again until a restart: POST /login: 401")  # the refusal wins
     await connector.stop()
 
 
@@ -1128,8 +1192,11 @@ async def test_a_reconnect_refreshes_the_session_first_resyncs_before_listening_
     async def on_frame(frame):
         events.append(("frame", frame["collection"]))
 
+    healths: list = []
+
     async def refresh():
         events.append(("refresh", None))
+        healths.append(ws.health())  # sampled while reconnecting: deterministic
         token["value"] = next(tokens, "tok")
 
     def resync():  # as the connector's: the floors taken at the call, the walk a coroutine
@@ -1157,8 +1224,10 @@ async def test_a_reconnect_refreshes_the_session_first_resyncs_before_listening_
                 if ("resync", None) in events:
                     break
         await asyncio.sleep(0.05)
+        assert ws.health() is None  # back: no line for ``coop status``
         await ws.stop()
     assert events == [("refresh", None)] * 3 + [("resync", None), ("frame", "stream-room-messages")]
+    assert healths[0].startswith("reconnecting since 20") and ": LoginRefused: login refused: " in healths[1]  # since when, and why
     # the first connection's message frame (sent after its readies) was handled before the drop
     failures = [r for r in caplog.records if "reconnect failed" in r.message]
     assert [r.levelno for r in failures] == [logging.WARNING, logging.DEBUG]  # the same refusal twice: said once

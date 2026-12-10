@@ -19,10 +19,10 @@ import yaml
 from aiohttp import web
 
 from coop.config import parse
-from coop.connectors.base import Credential, Membership, Posted
+from coop.connectors.base import AccountRefused, Credential, Membership, Posted
 from coop.connectors.mattermost.connector import MattermostConnector, insecure_context
 from coop.connectors.mattermost.normalize import normalize
-from coop.connectors.mattermost.rest import MattermostREST, PasswordRefused
+from coop.connectors.mattermost.rest import MattermostREST, PasswordRefused, _refusal_reason
 from coop.connectors.mattermost.websocket import AuthenticationRefused, MattermostWebSocket
 from coop.doorbell.tls import server_context
 from coop.room.attachments import AttachmentRefused
@@ -62,6 +62,7 @@ class FakeMattermost:
         self.login_attempts = 0
         self.requests = 0  # every request the server saw, logins included
         self.login_failure: int | None = None  # a status ``POST /users/login`` answers with instead
+        self.inactive: set[str] = set()  # usernames whose login the server refuses as deactivated
         self.channels: dict[str, dict] = {}
         self.members: dict[str, list[str]] = {}
         self.posts: dict[str, list[dict]] = {}
@@ -163,6 +164,9 @@ class FakeMattermost:
         uid = next((u for u, d in self.users.items() if d["username"] == body.get("login_id")), None)
         if uid is None or self.passwords.get(body["login_id"]) != body.get("password"):
             return httpx.Response(401, json={"message": "Enter a valid email or username and/or password."})
+        if body["login_id"] in self.inactive:  # ``checkUserNotDisabled``: the id is the server's, the text is not
+            return httpx.Response(401, json={"id": "api.user.login.inactive.app_error", "status_code": 401,
+                                             "message": "Login failed because your account has been deactivated."})
         self.logins += 1
         token = f"sess-{self.logins}"
         self.tokens[token] = uid
@@ -244,6 +248,7 @@ class FakeSocket:
         self.user_id = ""
         self.typed: list[tuple[str, str | None]] = []
         self.stopped = False
+        self.down: str | None = None  # what ``health`` answers: the real socket's "reconnecting since …"
         self.on_start: list[dict] = []  # frames the handshake hands over before ``start`` returns
 
     def __call__(self, url, token, on_frame, on_reconnect=None, tls=None, refresh=None):
@@ -262,6 +267,9 @@ class FakeSocket:
 
     async def typing(self, channel_id: str, parent_id: str | None = None) -> None:
         self.typed.append((channel_id, parent_id))
+
+    def health(self) -> str | None:
+        return self.down
 
     async def feed(self, frame: dict) -> None:
         await self.on_frame(frame)
@@ -782,6 +790,39 @@ async def test_the_socket_refreshes_the_session_before_it_reconnects_so_the_chal
     await connector.stop()
 
 
+async def test_a_login_refused_because_the_account_is_deactivated_is_tried_again(mm, caplog):
+    """The server refuses a deactivated account before it looks at the password and
+    counts nothing: the refusal is the call's error, logins go on, and once the account
+    is back the next reconnect's refresh logs in with no restart."""
+    mm.passwords["laomei_bot"] = "hunter2"
+    connector, socket = _connector(mm)
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    connector.watch("c01", ROSTER)
+    mm.inactive.add("laomei_bot")
+    mm.expire_sessions()
+    with caplog.at_level(logging.DEBUG, logger="coop.connectors.mattermost.rest"):
+        for _ in range(2):
+            with pytest.raises(AccountRefused, match="POST /users/login: 401: api.user.login.inactive.app_error"):
+                await socket.refresh()
+        with pytest.raises(PlatformError, match="api.user.login.inactive.app_error"):
+            await connector.members("c01")
+        with pytest.raises(PlatformError, match="api.user.login.inactive.app_error"):  # not a RefusedPost
+            await connector.post("laomei_bot", "c01", "x", None)
+    assert mm.login_attempts == 5 and mm.logins == 1
+    said = [r for r in caplog.records if "refused for the account, not the password" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING] + [logging.DEBUG] * 3  # said once, not once a minute
+    assert "Fix password_file" not in caplog.text
+    assert connector.health() == {"laomei_bot": None}
+    socket.down = "reconnecting since 2026-12-10 13:14:50: AccountRefused: POST /users/login: 401: api.user.login.inactive.app_error"
+    assert connector.health() == {"laomei_bot": socket.down}  # the socket's line reaches status through the connector
+    socket.down = None
+    assert _refusal_reason(httpx.Response(401, text="<html>401</html>")) == ""  # a proxy's page: the password's, sticky
+    mm.inactive.discard("laomei_bot")
+    await socket.refresh()
+    assert mm.logins == 2 and socket.token() == "sess-2"
+    await connector.stop()
+
+
 async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_without_a_request(mm, caplog):
     mm.passwords["laomei_bot"] = "hunter2"
     connector, socket = _connector(mm)
@@ -806,6 +847,8 @@ async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_witho
         assert mm.requests == seen and mm.login_attempts == 2
     said = [r for r in caplog.records if "not logging in again" in r.getMessage()]
     assert len(said) == 1 and "Fix password_file and restart" in said[0].getMessage()
+    socket.down = "reconnecting since 2026-12-10 13:14:50: PasswordRefused: POST /users/login: 401"  # down for the same reason
+    assert connector.health()["laomei_bot"].startswith("login refused, not tried again until a restart: POST /users/login: 401")  # the refusal wins
     await connector.stop()
 
 
@@ -943,10 +986,12 @@ async def test_a_reconnect_refreshes_the_session_before_its_challenge_and_says_a
         ws = MattermostWebSocket(url, lambda: tokens[-1], nothing, refresh=refresh)
         ws.reconnect_delay = 0.01
         await ws.start()
+        assert ws.health() is None
         for _ in range(100):
-            if len(record) >= 3:
+            if len(record) >= 3 and ws.health() is None:  # reconnected: the health line is gone
                 break
             await asyncio.sleep(0.02)
+        assert ws.health() is None
         await ws.stop()
     assert record == [("challenge", "t1"), ("refresh", "t1"), ("challenge", "t2")]
 
@@ -967,7 +1012,10 @@ async def test_a_reconnect_refreshes_the_session_before_its_challenge_and_says_a
                 if failures >= 3:
                     break
                 await asyncio.sleep(0.02)
+            health = ws.health()
             await ws.stop()
+    assert health is not None and health.startswith("reconnecting since ") \
+        and health.endswith(": PasswordRefused: POST /users/login: 401")  # ``coop status`` says since when, and why
     said = [r for r in caplog.records if "reconnect failed: PasswordRefused" in r.getMessage()]
     assert failures >= 3 and [r.levelno for r in said][:3] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
 
