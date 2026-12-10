@@ -9,7 +9,7 @@ once more. A personal access token is the auth token as it is, and its user id c
 from ``POST /login {"resume": <token>}``, the one call made before the first; a 401
 with a token is a dead token, raised. A login the server refuses is the last one
 tried: every later call fails with :class:`~coop.connectors.base.PasswordRefused`
-without a request (#227); the fix is the file and ``coop reload``, which logs a
+without a request (#227). The fix is the file and ``coop reload``, which logs a
 refused bot in again. Not so a login refused
 for the account rather than the password, deactivated or blocked for a while
 (:data:`RETRIED_REFUSALS`). That one is raised as :class:`AccountRefused` and the next
@@ -161,7 +161,7 @@ class RocketChatREST:
 
     @property
     def refused(self) -> str:
-        """The refusal that ended logins for this process, or ``""`` (for ``coop status``)."""
+        """The refusal that ended logins on this connection, or ``""`` (for ``coop status``)."""
         return self._refused
 
     # ── requests ────────────────────────────────────────────────────────────

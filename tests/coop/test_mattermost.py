@@ -774,21 +774,56 @@ async def test_an_upload_on_an_expired_session_fails_once_and_renews_the_session
 
 async def test_adding_a_connected_bot_again_swaps_its_credential_and_a_refused_one_leaves_it_as_it_was(mm):
     """`coop reload` with a changed credential file: the new session and socket come up
-    first, the old socket stops after; a credential the server refuses changes nothing."""
+    first, the old socket stops after. A credential the server refuses changes nothing.
+    What the old socket missed — a leave, a join, the posts since — comes as after any
+    outage."""
     mm.passwords["laomei_bot"] = "hunter2"
+    seen: list = []
+
+    async def on_event(event):
+        seen.append(event)
+
     # the fixture's one fake is every connection's socket; the swap needs one per connection, as in production
-    connector = MattermostConnector(SERVER, _no_event, transport=httpx.MockTransport(mm.handle),
+    connector = MattermostConnector(SERVER, on_event, transport=httpx.MockTransport(mm.handle),
                                     websocket=lambda *a, **k: FakeSocket(mm)(*a, **k))
     await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    connector.watch("c01", ROSTER)
+    await connector.members("c01")
+    await connector.history("c01")  # the startup read: the floor the outage is read from
     first = connector._bots["laomei_bot"]
     with pytest.raises(PasswordRefused):
         await connector.add_bot("laomei_bot", Credential(password="wrong"))
-    assert connector._bots["laomei_bot"] is first and not first.ws.stopped  # the old connection, untouched
+    assert connector._bots["laomei_bot"] is first and not first.ws.stopped and seen == []  # the old connection, untouched
+    glin, laomei = mm.ids["glin"], mm.ids["laomei"]
+    missed = mm.post("c01", glin, "@laomei_bot while you were out")  # the old socket was down for it
+    joined = mm.channel("joined-meanwhile", members=[glin, laomei])
+    mm.members["c03"].remove(laomei)
     mm.passwords["laomei_bot"] = "rotated"
     rooms = await connector.add_bot("laomei_bot", Credential(password="rotated"))
     second = connector._bots["laomei_bot"]
     assert second is not first and first.ws.stopped and not second.ws.stopped and second.rest.token == mm.sessions[-1]
     assert [r.name for r in rooms] and connector.health() == {"laomei_bot": None}
+    assert seen[:2] == [Membership("c03", "laomei_bot", False), Membership(joined, "laomei_bot", True, created=False)]
+    assert [e.post.id for e in seen[2:] if e.room_id == "c01"] == [missed["id"]]
+    with pytest.raises(RuntimeError, match="closed"):
+        await first.rest.me()  # the old client is closed, not left to the garbage collector
+    await connector.stop()
+
+
+async def test_a_swap_whose_new_socket_fails_to_start_leaves_the_old_connection_running(mm):
+    class _StartFails(FakeSocket):
+        async def start(self) -> None:
+            raise OSError("the socket was refused")
+
+    mm.passwords["laomei_bot"] = "hunter2"
+    sockets = [FakeSocket(mm), _StartFails(mm)]
+    connector = MattermostConnector(SERVER, _no_event, transport=httpx.MockTransport(mm.handle),
+                                    websocket=lambda *a, **k: sockets.pop(0)(*a, **k))
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    first = connector._bots["laomei_bot"]
+    with pytest.raises(OSError, match="refused"):
+        await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    assert connector._bots["laomei_bot"] is first and not first.ws.stopped and connector.health() == {"laomei_bot": None}
     await connector.stop()
 
 

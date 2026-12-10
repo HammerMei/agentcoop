@@ -97,8 +97,9 @@ class MattermostConnector:
                                      self._resync_handler(bot), tls=context, refresh=rest.check_session)
             await bot.ws.start()
             # and again once the socket is open: a channel joined during the handshake is
-            # in the list, where the daemon takes it from (its frame reached nobody: the
-            # bot is not hosted until ``add_bot`` returns)
+            # in the list, where the daemon takes it from (at a first connect its frame
+            # reached nobody: the bot is not hosted until ``add_bot`` returns; at a swap
+            # the frame was handled, and the resync below finds the same change again)
             rooms = await self._list(bot)
         except Exception:
             if bot.ws is not None:
@@ -111,6 +112,11 @@ class MattermostConnector:
             if old.ws is not None:
                 await old.ws.stop()
             await old.rest.close()
+            # and what the old socket missed is read as after any outage: the old
+            # connection's rooms are the baseline a join or a leave is found against, and
+            # the posts since its last live one are walked (the room log drops what it holds)
+            bot.served = set(old.served)
+            await self._resync_handler(bot)()
         return rooms
 
     async def _list(self, bot: _Bot) -> list[RoomInfo]:

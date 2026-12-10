@@ -484,20 +484,54 @@ async def test_a_personal_access_token_gets_its_user_id_from_a_resume_login(rc):
 
 async def test_adding_a_connected_bot_again_swaps_its_credential_and_a_refused_one_leaves_it_as_it_was(rc):
     """`coop reload` with a changed credential file: the new session and stream come up
-    first, the old stream stops after; a credential the server refuses changes nothing."""
+    first, the old stream stops after. A credential the server refuses changes nothing.
+    What the old stream missed — a leave, a join, the posts since — comes as after any
+    outage."""
+    seen: list = []
+
+    async def on_event(event):
+        seen.append(event)
+
     # the fixture's one fake is every connection's socket; the swap needs one per connection, as in production
-    connector = RocketChatConnector(SERVER, _no_event, transport=httpx.MockTransport(rc.handle),
+    connector = RocketChatConnector(SERVER, on_event, transport=httpx.MockTransport(rc.handle),
                                     websocket=lambda *a, **k: FakeDDP(rc)(*a, **k))
     await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    connector.watch("r01", ROSTER)
+    await connector.members("r01")
+    await connector.history("r01")  # the startup read: the floor the outage is read from
     first = connector._bots["laomei_bot"]
     with pytest.raises(PasswordRefused):
         await connector.add_bot("laomei_bot", Credential(password="wrong"))
-    assert connector._bots["laomei_bot"] is first and not first.ws.stopped
+    assert connector._bots["laomei_bot"] is first and not first.ws.stopped and seen == []
+    glin, laomei = rc.ids["glin"], rc.ids["laomei"]
+    missed = rc.message("r01", glin, "@laomei_bot while you were out")  # the old stream was down for it
+    joined = rc.room("joined-meanwhile", members=[glin, laomei])
+    rc.members["r02"].remove(laomei)
     rc.passwords["laomei_bot"] = "rotated"
     rooms = await connector.add_bot("laomei_bot", Credential(password="rotated"))
     second = connector._bots["laomei_bot"]
     assert second is not first and first.ws.stopped and not second.ws.stopped and second.rest.token == "sess-2"
     assert "team" in [r.name for r in rooms] and connector.health() == {"laomei_bot": None}
+    assert seen[:2] == [Membership("r02", "laomei_bot", False), Membership(joined, "laomei_bot", True, created=False)]
+    assert [e.post.id for e in seen[2:] if e.room_id == "r01"] == [missed["_id"]]
+    with pytest.raises(RuntimeError, match="closed"):
+        await first.rest.me()  # the old client is closed, not left to the garbage collector
+    await connector.stop()
+
+
+async def test_a_swap_whose_new_stream_fails_to_start_leaves_the_old_connection_running(rc):
+    class _StartFails(FakeDDP):
+        async def start(self) -> None:
+            raise OSError("the stream was refused")
+
+    sockets = [FakeDDP(rc), _StartFails(rc)]
+    connector = RocketChatConnector(SERVER, _no_event, transport=httpx.MockTransport(rc.handle),
+                                    websocket=lambda *a, **k: sockets.pop(0)(*a, **k))
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    first = connector._bots["laomei_bot"]
+    with pytest.raises(OSError, match="refused"):
+        await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    assert connector._bots["laomei_bot"] is first and not first.ws.stopped and connector.health() == {"laomei_bot": None}
     await connector.stop()
 
 

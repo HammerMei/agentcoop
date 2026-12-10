@@ -10,7 +10,7 @@ renews the session too but is not repeated: its chunks cannot be sent again, so 
 call fails and the next one works. A download's 401 is left to the next JSON call.
 A login the server refuses (the password changed on the server, not in the file) is
 the last one tried: every later call fails with :class:`PasswordRefused` without a
-request, since each failed login counts toward Mattermost's lockout (#227); the fix
+request, since each failed login counts toward Mattermost's lockout (#227). The fix
 is the file and ``coop reload``, which logs a refused bot in again. Not so a
 login refused because the account is deactivated (:data:`RETRIED_REFUSALS`). The
 server refuses that before it looks at the password and counts nothing, so it is
@@ -117,7 +117,7 @@ class MattermostREST:
 
     @property
     def refused(self) -> str:
-        """The refusal that ended logins for this process, or ``""`` (for ``coop status``)."""
+        """The refusal that ended logins on this connection, or ``""`` (for ``coop status``)."""
         return self._refused
 
     async def _json(self, method: str, path: str, **kw) -> Any:

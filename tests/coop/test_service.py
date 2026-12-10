@@ -375,7 +375,7 @@ async def test_malformed_saved_threads_start_the_room_fresh_loudly(tmp_path):
 async def test_a_reload_logs_a_bot_in_again_when_its_credential_file_changed_and_its_rooms_stay_as_they_are(running, tmp_path):
     """The file's content decides, not its name. The rooms the bot is hosted in are not
     touched: its cursor, its pause and another bot's lease survive the swap. The same
-    content again is no login; a file that cannot be read is said; a credential the
+    content again is no login. A file that cannot be read is said. A credential the
     server refuses leaves the old connection, said."""
     svc, fc = running
     await fc.human("c1", "H", "@a_bot hello")
@@ -402,13 +402,15 @@ async def test_a_reload_logs_a_bot_in_again_when_its_credential_file_changed_and
     # a file that cannot be read: said, the connection kept
     (tmp_path / "b2.bot").unlink()
     await svc.reload(cfg)
-    assert any("bot 'b': credential file not read" in n and "keeps the one it was opened with" in n for n in svc.notes)
+    assert any(n.startswith("[WARNING] fake: bot 'b': credential file not read") and "keeps the one it was opened with" in n
+               for n in svc.notes)
     assert fc.bots["b_bot"].token == "rotated" and fc.connections[connections:] == ["b_bot"]
     # a credential the server refuses: the old connection stays, said
     (tmp_path / "b2.bot").write_text("dead\n")
     fc.refused_tokens.add("dead")
     await svc.reload(cfg)
-    assert any("bot 'b': new credentials were refused" in n and "keeps the ones it was opened with" in n for n in svc.notes)
+    assert any(n.startswith("[ERROR] fake: bot 'b': the login with new credentials failed") and "keeps the ones it was opened with" in n
+               for n in svc.notes)
     assert fc.bots["b_bot"].token == "rotated" and core.hosted == ["a_bot", "b_bot"] and core.persisted["b_bot"].paused
     # a refused login with the file unchanged: a reload tries once more (the account unlocked, say)
     (tmp_path / "b2.bot").write_text("rotated\n")
@@ -418,6 +420,29 @@ async def test_a_reload_logs_a_bot_in_again_when_its_credential_file_changed_and
     notes = await svc.reload(cfg)
     assert fc.connections[before:] == ["b_bot"] and fc.bots["b_bot"].token == "rotated"
     assert any("'b' logged in again with the same credentials" in n for n in notes)
+    # a socket reconnecting on its own (an account refusal, say) is the connector's to retry, not a reload's
+    fc.health_of["b_bot"] = "reconnecting since 2026-12-10 13:14:50: LoginRefused: login refused: {'error': 403}"
+    before = len(fc.connections)
+    notes = await svc.reload(cfg)
+    assert len(fc.connections) == before and not any("'b'" in n for n in notes)
+
+
+async def test_a_reload_that_logs_a_bot_in_again_hosts_the_room_it_joined_while_its_old_connection_was_down(running, tmp_path):
+    """The connector announces what the old connection missed; the service takes it as
+    after any outage: the join is hosted, and a room no rule names yet is known to the
+    rule that names it later."""
+    svc, fc = running
+    fc.add_room("c3", "team-3", [MemberInfo("H"), MemberInfo("b_bot", is_bot=True)])  # joined, never announced
+    fc.add_room("c4", "aside", [MemberInfo("H"), MemberInfo("b_bot", is_bot=True)])  # no rule names it yet
+    cfg = config(tmp_path, CONFIG.replace("token_file: b.bot", "token_file: b2.bot"))
+    (tmp_path / "b2.bot").write_text("rotated\n")
+    await svc.reload(cfg)
+    assert "fake:team-3" in svc.rooms and svc.rooms["fake:team-3"].core.hosted == ["b_bot"]
+    ruled = config(tmp_path, CONFIG.replace("token_file: b.bot", "token_file: b2.bot")
+                   .replace("rooms:\n", f'rooms:\n  "fake:aside": {{agents: [b], {ROOM}}}\n'))
+    (tmp_path / "b2.bot").write_text("rotated\n")
+    notes = await svc.reload(ruled)
+    assert "fake:aside: 'b' hosted" in notes and svc.rooms["fake:aside"].core.hosted == ["b_bot"]
 
 
 async def test_a_reload_that_renames_a_connected_bot_is_refused(running, tmp_path):

@@ -130,6 +130,11 @@ class RocketChatConnector:
             if old.ws is not None:
                 await old.ws.stop()
             await old.rest.close()
+            # and what the old socket missed is read as after any outage: the old
+            # connection's rooms are the baseline a join or a leave is found against, and
+            # the posts since its last live one are walked (the room log drops what it holds)
+            bot.rooms = set(old.rooms)
+            await self._resync_handler(bot)()
         return rooms
 
     async def _list(self, bot: _Bot) -> list[RoomInfo]:

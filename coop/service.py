@@ -596,15 +596,17 @@ class Service:
 
     async def _reload_credential(self, server: Server, agent: str, notes: list[str]) -> None:
         """A connected bot logs in again when its credential file's content is not what
-        its connection was opened with, or when its login stands refused (the file fixed,
-        or the account unlocked): the connector opens the new connection first and drops
-        the old one after, so the rooms it is hosted in are not touched and a credential
-        the server refuses leaves it as it was. A file that cannot be read is said."""
+        its connection was opened with, or when its login stands refused (the account
+        unlocked, say; a fixed file is the first case). The connector opens the new
+        connection first and drops the old one after, so the rooms it is hosted in are
+        not touched and a credential the server refuses leaves it as it was. The join,
+        leave and post events the old connection missed come through ``_on_event`` as
+        after any outage. A file that cannot be read is said."""
         bot = server.bots[agent]
         try:
             credential = credential_of(bot)
-        except (ConfigError, OSError) as exc:
-            self._note(f"[WARNING] {server.name}: bot {agent!r}: credential file not read ({exc}); the connection "
+        except (ConfigError, OSError, ValueError) as exc:  # ValueError: not UTF-8
+            self._note(f"[WARNING] {server.name}: bot {agent!r}: credential file not read ({exc}). The connection "
                        "keeps the one it was opened with")
             return
         same = credential == self._credentials.get((server.name, agent))
@@ -612,16 +614,13 @@ class Service:
             return
         which = "the same" if same else "new"
         try:
-            rooms = await self.connectors[server.name].add_bot(bot.username, credential)
+            await self.connectors[server.name].add_bot(bot.username, credential)
         except Exception as exc:  # noqa: BLE001 - the old connection stays: said, and the reload goes on
-            self._note(f"[ERROR] {server.name}: bot {agent!r}: {which} credentials were refused ({exc}); "
-                       "the connection keeps the ones it was opened with")
-            logger.exception("%s: bot %r: %s credentials refused", server.name, agent, which)
+            self._note(f"[ERROR] {server.name}: bot {agent!r}: the login with {which} credentials failed ({exc}). "
+                       "The connection keeps the ones it was opened with")
+            logger.exception("%s: bot %r: the login with %s credentials failed", server.name, agent, which)
             return
         self._credentials[(server.name, agent)] = credential
-        self._rooms_of[(server.name, agent)] = rooms
-        for info in rooms:
-            await self._host(server.name, info, agent)  # a room joined meanwhile; the hosted ones are left as they are
         notes.append(f"{server.name}: bot {agent!r} logged in again with {which} credentials")
 
     async def _reload_room(self, run: RoomRun, notes: list[str]) -> None:

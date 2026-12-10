@@ -731,7 +731,8 @@ the sessions without closing the socket, so the retry runs when the socket next 
 for another reason. A bot deactivated before `coop start` is a `[ERROR] … not
 connected` note and is connected again by a reload or a restart. `coop status` names,
 under its server, each bot whose password is refused (`[ERROR]`, on stderr: it waits
-for the operator and the next reload) and each bot whose socket is reconnecting (`[WARNING]`: since when,
+for the operator and the next reload) and each bot whose socket is reconnecting
+(`[WARNING]`: since when,
 and the last attempt's failure). The daemon cannot tell a dead token from a
 deactivated account, so a token's 401 is the second kind: a `[WARNING]` that does not
 go away after the account is back means the token. A session the platform revokes
@@ -777,12 +778,18 @@ bot's lease, backoff and rate window stay as they are. A new or changed
 bot's `username`: it is the bot's name in every room's state. A connected bot
 whose credential file's content is not what its connection was opened with, or
 whose login stands refused, logs in again: the connector opens the new session and
-socket first and closes the old ones after, so the rooms it is hosted in keep
-their cursors, pauses and leases, and a credential the server refuses leaves the
-bot as it was with an `[ERROR]` note. A credential file that cannot be read is a
-`[WARNING]` and the connection stays. The one change the reload cannot apply is
-said rather than refused, since the next `config add agent` must still reload:
-`gateway.listen` / `tls` prints `[WARNING] … until a restart`.
+socket first, then stops the old socket and drops its client (the old session is
+left to the platform to expire), so the rooms it is hosted in keep their cursors,
+pauses and leases. What the old socket missed is then read as after any outage: a
+join or a leave since its list, and each room's posts since its last live one. A
+credential the server refuses leaves the bot as it was with an `[ERROR]` note; for
+a bot whose password stands refused, each reload is one more login attempt
+against the lockout, so the file is fixed first. A credential file that cannot be
+read is a `[WARNING]` and the connection stays. Two changes the reload cannot
+apply in full are said rather than refused, since the next `config add agent`
+must still reload: `gateway.listen` / `tls`, and
+`gateway.attachments.transfer_timeout_seconds`, whose drain of a refused send's
+body keeps the old value; each prints `[WARNING] … until a restart`.
 
 `type: claude` and `type: opencode` entries stop being accepted by the gateway;
 `coop config` migrates them to `type: remote` and prints the utility command for
