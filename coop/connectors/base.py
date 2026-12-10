@@ -43,9 +43,17 @@ class Credential:
 
 class PasswordRefused(httpx.HTTPError):
     """The server refused a bot's password once; its connector tries no login again
-    until a restart, since each failed login counts toward the account's lockout
+    on that connection, since each failed login counts toward the account's lockout;
+    ``coop reload`` opens a new one
     (#227). An ``HTTPError``, so every seam that turns the client's failures into
     :class:`~coop.room.platform.PlatformError` turns this one too."""
+
+
+LOGIN_REFUSED = "login refused"  # how a ``health`` line that waits for the operator begins
+
+
+def is_login_refused(line: str | None) -> bool:
+    return bool(line) and line.startswith(LOGIN_REFUSED)
 
 
 class AccountRefused(httpx.HTTPError):
@@ -164,17 +172,24 @@ class Connector(Protocol):
     async def add_bot(self, username: str, credential: Credential) -> list[RoomInfo]:
         """Connect the bot account ``username`` with ``credential`` and return the rooms
         it is a member of. Opening a connection at runtime is the same call as at start.
-        A connector knows bots by their usernames; the agent an account belongs to is
-        the gateway's binding (design §2)."""
+        For a username already connected it is the credential swap: the new connection
+        is opened first and the old one closed after, so a credential the server refuses
+        leaves the bot as it was, and the rooms it is hosted in are not touched either
+        way. What the old connection missed is then read as after any outage: a join or
+        a leave as a ``Membership`` event, the posts since its last live one as
+        ``Posted`` events, and the new connection's own frames are handled after them,
+        as after a reconnect. A connector knows bots by their usernames; the agent an
+        account belongs to is the gateway's binding (design §2)."""
         ...
 
     async def remove_bot(self, username: str) -> None: ...
 
     def health(self) -> dict[str, str | None]:
         """Per connected bot: ``None`` when the connector knows of nothing wrong, else one
-        line saying what is, for ``coop status``. A line starting ``login refused`` waits
-        for the operator (the credential file and a restart). Any other is tried again
-        without one: a reconnect, and the reason its last attempt failed."""
+        line saying what is, for ``coop status``. A line starting :data:`LOGIN_REFUSED`
+        waits for the operator: the credential file, and ``coop reload``, which logs such
+        a bot in again. Any other is tried again by the connector itself: a reconnect,
+        and the reason its last attempt failed."""
         ...
 
     def watch(self, room_id: str, roster: Roster) -> None:

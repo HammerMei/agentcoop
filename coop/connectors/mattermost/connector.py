@@ -22,7 +22,7 @@ from ...config import Server
 from ...room.model import Position, Post, Upload
 from ...room.platform import PlatformError, RefusedAttachment, RefusedPost
 from ...room.roster import Roster
-from ..base import Credential, MemberInfo, Membership, OnEvent, Posted, RoomInfo
+from ..base import LOGIN_REFUSED, Credential, MemberInfo, Membership, OnEvent, Posted, RoomInfo
 from .normalize import display_name, normalize
 from .rest import MattermostREST
 from .websocket import MattermostWebSocket
@@ -84,6 +84,11 @@ class MattermostConnector:
         verify = self.server.verify_tls
         rest = MattermostREST(self.server.url, username, credential, transport=self._transport, verify=verify)
         bot = _Bot(username, rest)
+        old = self._bots.get(username)
+        # the swap: the old connection's outage is read from the floors as they are now,
+        # before a live post the new socket delivers could move them past it
+        floors = dict(self._last) if old is not None else None
+        release = None
         try:
             me = await rest.me()
             bot.user_id = me["id"]
@@ -95,10 +100,13 @@ class MattermostConnector:
             context = insecure_context() if self.server.url.startswith("https") and not verify else None
             bot.ws = self._websocket(self.server.url, lambda: rest.token, self._frame_handler(bot),
                                      self._resync_handler(bot), tls=context, refresh=rest.check_session)
+            if old is not None:
+                release = bot.ws.hold()  # its frames wait for the outage, as after a reconnect
             await bot.ws.start()
             # and again once the socket is open: a channel joined during the handshake is
-            # in the list, where the daemon takes it from (its frame reached nobody: the
-            # bot is not hosted until ``add_bot`` returns)
+            # in the list, where the daemon takes it from (at a first connect its frame
+            # reached nobody: the bot is not hosted until ``add_bot`` returns; at a swap
+            # the frame was handled, and the resync below finds the same change again)
             rooms = await self._list(bot)
         except Exception:
             if bot.ws is not None:
@@ -106,6 +114,19 @@ class MattermostConnector:
             await rest.close()
             raise
         self._bots[username] = bot
+        if old is not None:  # the credential swap: the new connection is up, the old one goes
+            if old.ws is not None:
+                await old.ws.stop()
+            await old.rest.close()
+            # and what the old socket missed is read as after any outage: the old
+            # connection's channels are the baseline a join or a leave is found against,
+            # and the posts since its last live one are walked (the room log drops what
+            # it holds); the new socket's frames are handled after
+            bot.served = set(old.served)
+            try:
+                await self._walk(bot, floors)
+            finally:
+                await release()
         return rooms
 
     async def _list(self, bot: _Bot) -> list[RoomInfo]:
@@ -177,7 +198,7 @@ class MattermostConnector:
     # ── rooms ───────────────────────────────────────────────────────────────
 
     def health(self) -> dict[str, str | None]:
-        return {username: (f"login refused, not tried again until a restart: {bot.rest.refused}" if bot.rest.refused
+        return {username: (f"{LOGIN_REFUSED}, not tried again until `coop reload`: {bot.rest.refused}" if bot.rest.refused
                            else bot.ws.health() if bot.ws is not None else None)
                 for username, bot in self._bots.items()}
 
@@ -376,27 +397,28 @@ class MattermostConnector:
     def _resync_handler(self, bot: _Bot):
         def resync() -> Awaitable[None]:
             """After a reconnect: what the connection missed, re-emitted as posts. The
-            room log drops what it already holds. The floors are taken at the call, not in
-            the coroutine: the socket is live again, and a post it delivers while the walk
-            is still paging is newer than the outage, not where a room's gap starts."""
-            floors = dict(self._last)
-
-            async def walk() -> None:
-                await self._relist(bot)
-                for room_id in list(bot.rooms):
-                    if room_id not in self._rosters:
-                        continue
-                    after = floors.get(room_id)
-                    try:
-                        while True:  # every page the socket missed, not the first one
-                            page = await self.history(room_id, after=after)
-                            for post in page:
-                                self._seen_live(room_id, post)
-                                await self.on_event(Posted(room_id, post, seen_by=bot.username))
-                            if not page:
-                                break
-                            after = page[-1].position
-                    except Exception:  # noqa: BLE001
-                        logger.exception("%s: resync of %s failed", self.name, room_id)
-            return walk()
+            floors are taken at the call, not in the coroutine: the socket is live again,
+            and a post it delivers while the walk is still paging is newer than the
+            outage, not where a room's gap starts."""
+            return self._walk(bot, dict(self._last))
         return resync
+
+    async def _walk(self, bot: _Bot, floors: dict[str, Position]) -> None:
+        """The outage above ``floors``: the memberships from the list, then every page
+        of each channel's posts. The room log drops what it already holds."""
+        await self._relist(bot)
+        for room_id in list(bot.rooms):
+            if room_id not in self._rosters:
+                continue
+            after = floors.get(room_id)
+            try:
+                while True:  # every page the socket missed, not the first one
+                    page = await self.history(room_id, after=after)
+                    for post in page:
+                        self._seen_live(room_id, post)
+                        await self.on_event(Posted(room_id, post, seen_by=bot.username))
+                    if not page:
+                        break
+                    after = page[-1].position
+            except Exception:  # noqa: BLE001
+                logger.exception("%s: resync of %s failed", self.name, room_id)

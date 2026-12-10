@@ -258,9 +258,18 @@ class FakeSocket:
         self._server.sockets.append(self)
         return self
 
+    def hold(self):
+        self.held: list[dict] | None = []  # frames wait here until ``release``
+
+        async def release() -> None:
+            held, self.held = self.held or [], None
+            for frame in held:
+                await self.on_frame(frame)
+        return release
+
     async def start(self) -> None:
         for frame in self.on_start:
-            await self.on_frame(frame)
+            await self.feed(frame)
 
     async def stop(self) -> None:
         self.stopped = True
@@ -272,6 +281,9 @@ class FakeSocket:
         return self.down
 
     async def feed(self, frame: dict) -> None:
+        if getattr(self, "held", None) is not None:
+            self.held.append(frame)
+            return
         await self.on_frame(frame)
 
 
@@ -623,12 +635,13 @@ async def test_a_group_message_is_a_room_not_a_one_to_one_dm(mm):
 # ── credentials and TLS ─────────────────────────────────────────────────────
 
 
-def _connector(mm: FakeMattermost, server=SERVER) -> tuple[MattermostConnector, FakeSocket]:
-    async def on_event(event):
-        pass
+async def _no_event(event):
+    pass
 
+
+def _connector(mm: FakeMattermost, server=SERVER) -> tuple[MattermostConnector, FakeSocket]:
     socket = FakeSocket(mm)
-    return MattermostConnector(server, on_event, transport=httpx.MockTransport(mm.handle), websocket=socket), socket
+    return MattermostConnector(server, _no_event, transport=httpx.MockTransport(mm.handle), websocket=socket), socket
 
 
 async def test_a_password_logs_in_and_the_socket_authenticates_with_the_session_token(mm):
@@ -771,6 +784,66 @@ async def test_an_upload_on_an_expired_session_fails_once_and_renews_the_session
     assert post.attachments and mm.login_attempts == 2
 
 
+async def test_adding_a_connected_bot_again_swaps_its_credential_and_a_refused_one_leaves_it_as_it_was(mm):
+    """`coop reload` with a changed credential file: the new session and socket come up
+    first, the old socket stops after. A credential the server refuses changes nothing.
+    What the old socket missed — a leave, a join, the posts since — comes as after any
+    outage, and a post the new socket delivers while it starts comes after it, not
+    before (it would move the floor the outage is read from)."""
+    mm.passwords["laomei_bot"] = "hunter2"
+    seen: list = []
+
+    async def on_event(event):
+        seen.append(event)
+
+    # the fixture's one fake is every connection's socket; the swap needs one per connection, as in production
+    sockets = [FakeSocket(mm), FakeSocket(mm)]
+    connector = MattermostConnector(SERVER, on_event, transport=httpx.MockTransport(mm.handle),
+                                    websocket=lambda *a, **k: sockets.pop(0)(*a, **k))
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    connector.watch("c01", ROSTER)
+    await connector.members("c01")
+    await connector.history("c01")  # the startup read: the floor the outage is read from
+    first = connector._bots["laomei_bot"]
+    with pytest.raises(PasswordRefused):
+        await connector.add_bot("laomei_bot", Credential(password="wrong"))
+    assert connector._bots["laomei_bot"] is first and not first.ws.stopped and seen == []  # the old connection, untouched
+    glin, laomei = mm.ids["glin"], mm.ids["laomei"]
+    missed = mm.post("c01", glin, "@laomei_bot while you were out")  # the old socket was down for it
+    joined = mm.channel("joined-meanwhile", members=[glin, laomei])
+    mm.members["c03"].remove(laomei)
+    live = mm.post("c01", glin, "and now you are back")  # delivered by the new socket as it starts
+    sockets[0].on_start = [{"event": "posted", "data": {"post": json.dumps(live), "channel_type": "O"},
+                            "broadcast": {"channel_id": "c01"}}]
+    mm.passwords["laomei_bot"] = "rotated"
+    rooms = await connector.add_bot("laomei_bot", Credential(password="rotated"))
+    second = connector._bots["laomei_bot"]
+    assert second is not first and first.ws.stopped and not second.ws.stopped and second.rest.token == mm.sessions[-1]
+    assert [r.name for r in rooms] and connector.health() == {"laomei_bot": None}
+    assert seen[:2] == [Membership("c03", "laomei_bot", False), Membership(joined, "laomei_bot", True, created=False)]
+    assert [e.post.id for e in seen[2:] if isinstance(e, Posted) and e.room_id == "c01"] == [missed["id"], live["id"], live["id"]]  # the walk read both; the held frame once more, after: the room log drops the copy
+    with pytest.raises(RuntimeError, match="closed"):
+        await first.rest.me()  # the old client is closed, not left to the garbage collector
+    await connector.stop()
+
+
+async def test_a_swap_whose_new_socket_fails_to_start_leaves_the_old_connection_running(mm):
+    class _StartFails(FakeSocket):
+        async def start(self) -> None:
+            raise OSError("the socket was refused")
+
+    mm.passwords["laomei_bot"] = "hunter2"
+    sockets = [FakeSocket(mm), _StartFails(mm)]
+    connector = MattermostConnector(SERVER, _no_event, transport=httpx.MockTransport(mm.handle),
+                                    websocket=lambda *a, **k: sockets.pop(0)(*a, **k))
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    first = connector._bots["laomei_bot"]
+    with pytest.raises(OSError, match="refused"):
+        await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    assert connector._bots["laomei_bot"] is first and not first.ws.stopped and connector.health() == {"laomei_bot": None}
+    await connector.stop()
+
+
 async def test_a_refused_login_says_what_the_server_said(mm):
     mm.passwords["laomei_bot"] = "hunter2"
     connector, _ = _connector(mm)
@@ -846,9 +919,9 @@ async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_witho
                 await socket.refresh()
         assert mm.requests == seen and mm.login_attempts == 2
     said = [r for r in caplog.records if "not logging in again" in r.getMessage()]
-    assert len(said) == 1 and "Fix password_file and restart" in said[0].getMessage()
+    assert len(said) == 1 and "Fix password_file and `coop reload`" in said[0].getMessage()
     socket.down = "reconnecting since 2026-12-10 13:14:50: PasswordRefused: POST /users/login: 401"  # down for the same reason
-    assert connector.health()["laomei_bot"].startswith("login refused, not tried again until a restart: POST /users/login: 401")  # the refusal wins
+    assert connector.health()["laomei_bot"].startswith("login refused, not tried again until `coop reload`: POST /users/login: 401")  # the refusal wins
     await connector.stop()
 
 

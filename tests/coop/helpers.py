@@ -255,6 +255,9 @@ class FakeConnector:
         self._seq = 0
         self.now_ms = int(time.time() * 1000)  # posts are as old as they would be on the platform
         self.health_of: dict[str, str | None] = {}  # a bot's ``health`` line, set by a test
+        self.connections: list[str] = []  # every ``add_bot``, in order: a swap is one more
+        self.refused_tokens: set[str] = set()  # tokens ``add_bot`` refuses
+        self.rooms_of: dict[str, set[str]] = {}  # the room ids each connection listed, for the swap's diff
 
     # test-side setup
     def add_room(self, room_id: str, name: str, members: list[MemberInfo], kind: RoomKind = "channel") -> RoomInfo:
@@ -325,8 +328,19 @@ class FakeConnector:
         self.server = server
 
     async def add_bot(self, username: str, credential: Credential) -> list[RoomInfo]:
+        self.connections.append(username)
+        if credential.token in self.refused_tokens:  # the server's refusal: the bot stays as it was
+            raise PlatformError("POST /login: 401: the token is dead")
+        before = self.rooms_of.get(username) if username in self.bots else None
         self.bots[username] = credential
-        return [info for rid, info in self.rooms.items() if any(m.username == username for m in self.membership[rid])]
+        rooms = [info for rid, info in self.rooms.items() if any(m.username == username for m in self.membership[rid])]
+        self.rooms_of[username] = {r.id for r in rooms}
+        if before is not None and self.on_event is not None:  # the swap: a leave or a join the old connection missed
+            for rid in sorted(before - self.rooms_of[username]):
+                await self.on_event(Membership(rid, username, joined=False))
+            for rid in sorted(self.rooms_of[username] - before):
+                await self.on_event(Membership(rid, username, joined=True))
+        return rooms
 
     async def remove_bot(self, username: str) -> None:
         self.bots.pop(username, None)

@@ -4,7 +4,7 @@ roster's kinds, posting and fetching through the connector."""
 
 import pytest
 
-from coop.connectors.base import MemberInfo, RoomInfo
+from coop.connectors.base import Credential, MemberInfo, RoomInfo
 from coop.connectors.roomlog import RoomLog
 from coop.room.platform import RefusedPost
 from coop.room.roster import Roster
@@ -77,7 +77,7 @@ async def test_members_are_by_username_with_the_rosters_kinds():
 
 async def test_a_post_goes_through_the_connector_as_the_bot_and_lands_in_the_log_once():
     fc, log = make_log()
-    await fc.add_bot("a_bot", "tok")
+    await fc.add_bot("a_bot", Credential(token="tok"))
     post = await log.post("a_bot", "@H done, @b_bot next", None, kind="bot")
     assert post.author == "a_bot" and post.thread == post.id and post.text == "@H done, @b_bot next"
     assert fc.posts["c1"][-1].text == "@H done, @b_bot next"  # delivered as written
@@ -87,7 +87,7 @@ async def test_a_post_goes_through_the_connector_as_the_bot_and_lands_in_the_log
 
 async def test_typing_goes_through_the_connector_as_the_bot_in_this_room():
     fc, log = make_log()
-    await fc.add_bot("a_bot", "tok")
+    await fc.add_bot("a_bot", Credential(token="tok"))
     await log.typing("a_bot", "p9")
     await log.typing("a_bot", "p9", False)
     assert fc.typed == [("a_bot", "c1", "p9")] and fc.typing_stopped == [("a_bot", "c1", "p9")]
@@ -95,7 +95,7 @@ async def test_typing_goes_through_the_connector_as_the_bot_in_this_room():
 
 async def test_a_refused_or_archived_thread_raises_refused_post():
     fc, log = make_log()
-    await fc.add_bot("a_bot", "tok")
+    await fc.add_bot("a_bot", Credential(token="tok"))
     fc.refusing.add("t1")
     with pytest.raises(RefusedPost):
         await log.post("a_bot", "x", "t1")
@@ -124,8 +124,8 @@ async def test_the_fake_connector_delivers_one_copy_per_bot_connection_in_the_ro
     fc = FakeConnector(on_event)
     fc.add_room("c1", "team", PEOPLE)
     fc.add_room("c2", "other", [MemberInfo("H"), MemberInfo("a_bot", is_bot=True)])
-    assert [r.id for r in await fc.add_bot("a_bot", "t")] == ["c1", "c2"]
-    assert [r.id for r in await fc.add_bot("b_bot", "t")] == ["c1"]
+    assert [r.id for r in await fc.add_bot("a_bot", Credential(token="t"))] == ["c1", "c2"]
+    assert [r.id for r in await fc.add_bot("b_bot", Credential(token="t"))] == ["c1"]
     await fc.human("c1", "H", "@a_bot hi")
     await fc.human("c2", "H", "only a")
     assert [(e.room_id, e.seen_by) for e in seen] == [("c1", "a_bot"), ("c1", "b_bot"), ("c2", "a_bot")]

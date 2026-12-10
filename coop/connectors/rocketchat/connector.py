@@ -29,7 +29,7 @@ from ...config import Server
 from ...room.model import Position, Post, Upload
 from ...room.platform import PlatformError, RefusedAttachment, RefusedPost
 from ...room.roster import Roster
-from ..base import Credential, MemberInfo, Membership, OnEvent, Posted, RoomInfo
+from ..base import LOGIN_REFUSED, Credential, MemberInfo, Membership, OnEvent, Posted, RoomInfo
 from .ddp import RocketChatDDP
 from .normalize import display_name, is_bot, normalize, to_ms
 from .rest import RocketChatREST
@@ -101,6 +101,11 @@ class RocketChatConnector:
         verify = self.server.verify_tls
         rest = RocketChatREST(self.server.url, username, credential, transport=self._transport, verify=verify)
         bot = _Bot(username, rest)
+        old = self._bots.get(username)
+        # the swap: the old connection's outage is read from the floors as they are now,
+        # before a live post the new stream delivers could move them past it
+        floors = dict(self._last) if old is not None else None
+        release = None
         try:
             await self._check_version(rest)
             me = await rest.login()  # the password for a session, or the token's user id
@@ -114,6 +119,8 @@ class RocketChatConnector:
                                      self._frame_handler(bot), self._resync_handler(bot), tls=context,
                                      refresh=rest.check_session)
             await self._list(bot)  # before the stream: a frame's room is known to it
+            if old is not None:
+                release = bot.ws.hold()  # its frames wait for the outage, as after a reconnect
             await bot.ws.start()
             # and again once the stream is open: a room joined during the handshake is in
             # the list, where the daemon takes it from (its frame reached nobody: the bot
@@ -125,6 +132,19 @@ class RocketChatConnector:
             await rest.close()
             raise
         self._bots[username] = bot
+        if old is not None:  # the credential swap: the new connection is up, the old one goes
+            if old.ws is not None:
+                await old.ws.stop()
+            await old.rest.close()
+            # and what the old stream missed is read as after any outage: the old
+            # connection's rooms are the baseline a join or a leave is found against, and
+            # the posts since its last live one are walked (the room log drops what it
+            # holds); the new stream's frames are handled after
+            bot.rooms = set(old.rooms)
+            try:
+                await self._walk(bot, floors)
+            finally:
+                await release()
         return rooms
 
     async def _list(self, bot: _Bot) -> list[RoomInfo]:
@@ -193,7 +213,7 @@ class RocketChatConnector:
     # ── rooms ───────────────────────────────────────────────────────────────
 
     def health(self) -> dict[str, str | None]:
-        return {username: (f"login refused, not tried again until a restart: {bot.rest.refused}" if bot.rest.refused
+        return {username: (f"{LOGIN_REFUSED}, not tried again until `coop reload`: {bot.rest.refused}" if bot.rest.refused
                            else bot.ws.health() if bot.ws is not None else None)
                 for username, bot in self._bots.items()}
 
@@ -491,18 +511,19 @@ class RocketChatConnector:
             first. The floors are taken at the call, not in the coroutine: the socket is
             live again, and a post it delivers while the walk is still paging is newer
             than the outage, not where a room's gap starts."""
-            floors = dict(self._last)
-
-            async def walk() -> None:
-                await self._relist(bot)
-                for room_id in list(bot.rooms):
-                    if room_id not in self._rosters:
-                        continue
-                    for post in await self._resynced(room_id, floors.get(room_id)):
-                        self._seen_live(room_id, post)
-                        await self.on_event(Posted(room_id, post, seen_by=bot.username))
-            return walk()
+            return self._walk(bot, dict(self._last))
         return resync
+
+    async def _walk(self, bot: _Bot, floors: dict[str, Position]) -> None:
+        """The outage above ``floors``: the memberships from the list, then each room's
+        posts, oldest first. The room log drops what it already holds."""
+        await self._relist(bot)
+        for room_id in list(bot.rooms):
+            if room_id not in self._rosters:
+                continue
+            for post in await self._resynced(room_id, floors.get(room_id)):
+                self._seen_live(room_id, post)
+                await self.on_event(Posted(room_id, post, seen_by=bot.username))
 
     async def _resynced(self, room_id: str, floor: Position | None) -> list[Post]:
         """The room's outage, read in up to ``RESYNC_ATTEMPTS`` tries: the flap that
