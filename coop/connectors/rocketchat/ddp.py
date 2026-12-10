@@ -83,7 +83,7 @@ class RocketChatDDP:
         self._task: asyncio.Task | None = None
         self._frames: asyncio.Queue[tuple[Any, dict]] = asyncio.Queue()  # (its connection, frame), for the handler's task
         self._handler: asyncio.Task | None = None
-        self._resync: asyncio.Task | None = None  # the last reconnect's, cancelled by the next or by ``stop``
+        self._resync: asyncio.Future | None = None  # the last reconnect's walk, or a ``hold``; cancelled by the next or by ``stop``
         self.down_since: float | None = None  # when the connection dropped, until the next reconnect
         self.last_failure = ""  # the last reconnect attempt's, for ``health``
 
@@ -94,6 +94,19 @@ class RocketChatDDP:
         self._running = True
         self._task = asyncio.create_task(self._listen(), name=f"rocketchat ddp {self.ws_url}")
         self._handler = asyncio.create_task(self._dispatch_frames(), name=f"rocketchat ddp frames {self.ws_url}")
+
+    def hold(self) -> Callable[[], Awaitable[None]]:
+        """Frames of this connection wait, as they wait for a reconnect's resync, until
+        the returned coroutine function is awaited: for a connection opened in place of
+        another, whose outage the connector reads before a live post moves the floors.
+        Called before ``start``."""
+        held = asyncio.get_running_loop().create_future()
+        self._resync = held
+
+        async def release() -> None:
+            if not held.done():
+                held.set_result(None)
+        return release
 
     async def stop(self) -> None:
         self._running = False

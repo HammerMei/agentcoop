@@ -177,7 +177,8 @@ class Connector(Protocol):
         leaves the bot as it was, and the rooms it is hosted in are not touched either
         way. What the old connection missed is then read as after any outage: a join or
         a leave as a ``Membership`` event, the posts since its last live one as
-        ``Posted`` events. A connector knows bots by their usernames; the agent an
+        ``Posted`` events, and the new connection's own frames are handled after them,
+        as after a reconnect. A connector knows bots by their usernames; the agent an
         account belongs to is the gateway's binding (design §2)."""
         ...
 

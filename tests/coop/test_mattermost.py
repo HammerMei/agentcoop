@@ -258,9 +258,18 @@ class FakeSocket:
         self._server.sockets.append(self)
         return self
 
+    def hold(self):
+        self.held: list[dict] | None = []  # frames wait here until ``release``
+
+        async def release() -> None:
+            held, self.held = self.held or [], None
+            for frame in held:
+                await self.on_frame(frame)
+        return release
+
     async def start(self) -> None:
         for frame in self.on_start:
-            await self.on_frame(frame)
+            await self.feed(frame)
 
     async def stop(self) -> None:
         self.stopped = True
@@ -272,6 +281,9 @@ class FakeSocket:
         return self.down
 
     async def feed(self, frame: dict) -> None:
+        if getattr(self, "held", None) is not None:
+            self.held.append(frame)
+            return
         await self.on_frame(frame)
 
 
@@ -776,7 +788,8 @@ async def test_adding_a_connected_bot_again_swaps_its_credential_and_a_refused_o
     """`coop reload` with a changed credential file: the new session and socket come up
     first, the old socket stops after. A credential the server refuses changes nothing.
     What the old socket missed — a leave, a join, the posts since — comes as after any
-    outage."""
+    outage, and a post the new socket delivers while it starts comes after it, not
+    before (it would move the floor the outage is read from)."""
     mm.passwords["laomei_bot"] = "hunter2"
     seen: list = []
 
@@ -784,8 +797,9 @@ async def test_adding_a_connected_bot_again_swaps_its_credential_and_a_refused_o
         seen.append(event)
 
     # the fixture's one fake is every connection's socket; the swap needs one per connection, as in production
+    sockets = [FakeSocket(mm), FakeSocket(mm)]
     connector = MattermostConnector(SERVER, on_event, transport=httpx.MockTransport(mm.handle),
-                                    websocket=lambda *a, **k: FakeSocket(mm)(*a, **k))
+                                    websocket=lambda *a, **k: sockets.pop(0)(*a, **k))
     await connector.add_bot("laomei_bot", Credential(password="hunter2"))
     connector.watch("c01", ROSTER)
     await connector.members("c01")
@@ -798,13 +812,16 @@ async def test_adding_a_connected_bot_again_swaps_its_credential_and_a_refused_o
     missed = mm.post("c01", glin, "@laomei_bot while you were out")  # the old socket was down for it
     joined = mm.channel("joined-meanwhile", members=[glin, laomei])
     mm.members["c03"].remove(laomei)
+    live = mm.post("c01", glin, "and now you are back")  # delivered by the new socket as it starts
+    sockets[0].on_start = [{"event": "posted", "data": {"post": json.dumps(live), "channel_type": "O"},
+                            "broadcast": {"channel_id": "c01"}}]
     mm.passwords["laomei_bot"] = "rotated"
     rooms = await connector.add_bot("laomei_bot", Credential(password="rotated"))
     second = connector._bots["laomei_bot"]
     assert second is not first and first.ws.stopped and not second.ws.stopped and second.rest.token == mm.sessions[-1]
     assert [r.name for r in rooms] and connector.health() == {"laomei_bot": None}
     assert seen[:2] == [Membership("c03", "laomei_bot", False), Membership(joined, "laomei_bot", True, created=False)]
-    assert [e.post.id for e in seen[2:] if e.room_id == "c01"] == [missed["id"]]
+    assert [e.post.id for e in seen[2:] if isinstance(e, Posted) and e.room_id == "c01"] == [missed["id"], live["id"], live["id"]]  # the walk read both; the held frame once more, after: the room log drops the copy
     with pytest.raises(RuntimeError, match="closed"):
         await first.rest.me()  # the old client is closed, not left to the garbage collector
     await connector.stop()

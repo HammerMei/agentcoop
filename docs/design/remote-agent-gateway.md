@@ -781,7 +781,8 @@ whose login stands refused, logs in again: the connector opens the new session a
 socket first, then stops the old socket and drops its client (the old session is
 left to the platform to expire), so the rooms it is hosted in keep their cursors,
 pauses and leases. What the old socket missed is then read as after any outage: a
-join or a leave since its list, and each room's posts since its last live one. A
+join or a leave since its list, and each room's posts since its last live one, with
+the new socket's own frames held until that is done, as after a reconnect. A
 credential the server refuses leaves the bot as it was with an `[ERROR]` note; for
 a bot whose password stands refused, each reload is one more login attempt
 against the lockout, so the file is fixed first. A credential file that cannot be
