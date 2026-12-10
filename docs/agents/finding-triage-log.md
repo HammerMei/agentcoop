@@ -2466,3 +2466,7 @@ Increment: a login refused because of the account — deactivated, or temporaril
 - M10 (code Q3, Q4, Q6) `ws is None` in `_bots` cannot occur (set after `start()`), `_connected`/`_bots` filled together, a wrong password cannot look retryable: no finding. (code Q1) K concurrent 401s make K serial logins under the lock, each counted on Rocket.Chat — noted, part of M2's count; no fix.
 
 Cost: three reviewer runs in parallel (~23 min wall), twenty-six findings across three reports, twenty-two fixed (eleven of them wording), one dropped, three no-finding (~100 min); 780 tests green. The round's value is M1: a bug the change introduced that no test and no log line would have shown, found by tracing the exception through the seams that read its status.
+
+## 2026-12-10 — a login refused for the account is tried again; `coop status` names a refused or reconnecting bot (PR #246), Codex round 1
+
+On `4efa64a` (the internal round's fixes): "Didn't find any major issues", no review, no inline threads; `chain-check.py` has nothing to measure. The security review did not start again (the paying account's credits), so the clean verdict is the code review's alone. CI green on all five jobs. Cost: one round, ~25 min of waiting, no findings.
