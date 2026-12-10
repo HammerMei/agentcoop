@@ -623,12 +623,13 @@ async def test_a_group_message_is_a_room_not_a_one_to_one_dm(mm):
 # ── credentials and TLS ─────────────────────────────────────────────────────
 
 
-def _connector(mm: FakeMattermost, server=SERVER) -> tuple[MattermostConnector, FakeSocket]:
-    async def on_event(event):
-        pass
+async def _no_event(event):
+    pass
 
+
+def _connector(mm: FakeMattermost, server=SERVER) -> tuple[MattermostConnector, FakeSocket]:
     socket = FakeSocket(mm)
-    return MattermostConnector(server, on_event, transport=httpx.MockTransport(mm.handle), websocket=socket), socket
+    return MattermostConnector(server, _no_event, transport=httpx.MockTransport(mm.handle), websocket=socket), socket
 
 
 async def test_a_password_logs_in_and_the_socket_authenticates_with_the_session_token(mm):
@@ -771,6 +772,26 @@ async def test_an_upload_on_an_expired_session_fails_once_and_renews_the_session
     assert post.attachments and mm.login_attempts == 2
 
 
+async def test_adding_a_connected_bot_again_swaps_its_credential_and_a_refused_one_leaves_it_as_it_was(mm):
+    """`coop reload` with a changed credential file: the new session and socket come up
+    first, the old socket stops after; a credential the server refuses changes nothing."""
+    mm.passwords["laomei_bot"] = "hunter2"
+    # the fixture's one fake is every connection's socket; the swap needs one per connection, as in production
+    connector = MattermostConnector(SERVER, _no_event, transport=httpx.MockTransport(mm.handle),
+                                    websocket=lambda *a, **k: FakeSocket(mm)(*a, **k))
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    first = connector._bots["laomei_bot"]
+    with pytest.raises(PasswordRefused):
+        await connector.add_bot("laomei_bot", Credential(password="wrong"))
+    assert connector._bots["laomei_bot"] is first and not first.ws.stopped  # the old connection, untouched
+    mm.passwords["laomei_bot"] = "rotated"
+    rooms = await connector.add_bot("laomei_bot", Credential(password="rotated"))
+    second = connector._bots["laomei_bot"]
+    assert second is not first and first.ws.stopped and not second.ws.stopped and second.rest.token == mm.sessions[-1]
+    assert [r.name for r in rooms] and connector.health() == {"laomei_bot": None}
+    await connector.stop()
+
+
 async def test_a_refused_login_says_what_the_server_said(mm):
     mm.passwords["laomei_bot"] = "hunter2"
     connector, _ = _connector(mm)
@@ -846,9 +867,9 @@ async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_witho
                 await socket.refresh()
         assert mm.requests == seen and mm.login_attempts == 2
     said = [r for r in caplog.records if "not logging in again" in r.getMessage()]
-    assert len(said) == 1 and "Fix password_file and restart" in said[0].getMessage()
+    assert len(said) == 1 and "Fix password_file and `coop reload`" in said[0].getMessage()
     socket.down = "reconnecting since 2026-12-10 13:14:50: PasswordRefused: POST /users/login: 401"  # down for the same reason
-    assert connector.health()["laomei_bot"].startswith("login refused, not tried again until a restart: POST /users/login: 401")  # the refusal wins
+    assert connector.health()["laomei_bot"].startswith("login refused, not tried again until `coop reload`: POST /users/login: 401")  # the refusal wins
     await connector.stop()
 
 

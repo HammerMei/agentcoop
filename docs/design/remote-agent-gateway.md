@@ -715,7 +715,7 @@ session's token is refused — a REST call's 401, or the session check the webso
 makes before each reconnect's challenge, so the challenge carries a live token (on
 11.7.0 the server drops a connection challenged with a dead one). A login the server
 refuses for the password is the last one tried, since each failed login counts toward
-the account's lockout, and the fix is the file and a restart. A login it refuses for
+the account's lockout, and the fix is the file and `coop reload`. A login it refuses for
 the account is tried again at each reconnect and by any REST call that draws a 401:
 a deactivated account (Rocket.Chat `error-user-is-not-activated`, Mattermost
 `api.user.login.inactive.app_error`) or one blocked for a while (Rocket.Chat
@@ -731,7 +731,7 @@ the sessions without closing the socket, so the retry runs when the socket next 
 for another reason. A bot deactivated before `coop start` is a `[ERROR] … not
 connected` note and is connected again by a reload or a restart. `coop status` names,
 under its server, each bot whose password is refused (`[ERROR]`, on stderr: it waits
-for the operator) and each bot whose socket is reconnecting (`[WARNING]`: since when,
+for the operator and the next reload) and each bot whose socket is reconnecting (`[WARNING]`: since when,
 and the last attempt's failure). The daemon cannot tell a dead token from a
 deactivated account, so a token's 401 is the second kind: a `[WARNING]` that does not
 go away after the account is back means the token. A session the platform revokes
@@ -774,10 +774,15 @@ file in place: agents and their tokens, bots connected or disconnected, room
 rules swapped under running rooms, rooms opened or closed, while every other
 bot's lease, backoff and rate window stay as they are. A new or changed
 `servers` entry refuses the reload and needs a restart, and so does a connected
-bot's `username`: it is the bot's name in every room's state. Two changes the
-reload cannot apply are said rather than refused, since the next `config add
-agent` must still reload: a connected bot's `token_file`, and `gateway.listen` /
-`tls`; each prints `[WARNING] … until a restart`.
+bot's `username`: it is the bot's name in every room's state. A connected bot
+whose credential file's content is not what its connection was opened with, or
+whose login stands refused, logs in again: the connector opens the new session and
+socket first and closes the old ones after, so the rooms it is hosted in keep
+their cursors, pauses and leases, and a credential the server refuses leaves the
+bot as it was with an `[ERROR]` note. A credential file that cannot be read is a
+`[WARNING]` and the connection stays. The one change the reload cannot apply is
+said rather than refused, since the next `config add agent` must still reload:
+`gateway.listen` / `tls` prints `[WARNING] … until a restart`.
 
 `type: claude` and `type: opencode` entries stop being accepted by the gateway;
 `coop config` migrates them to `type: remote` and prints the utility command for

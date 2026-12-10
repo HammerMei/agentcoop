@@ -96,11 +96,11 @@ async def test_the_cli_prints_status_list_and_holds(daemon, capsys):
     assert "server fake: bots a, b" in out and "agent a: offline, bio v0 (never)" in out and "room fake:team: a (a_bot)" in out
     assert "bot 'a'" not in out  # up: no line
     # a refused login waits for the operator: an [ERROR] on stderr; a reconnect heals: a [WARNING] on stdout
-    fc.health_of["a_bot"] = "login refused, not tried again until a restart: POST /login: 401: Unauthorized"
+    fc.health_of["a_bot"] = "login refused, not tried again until `coop reload`: POST /login: 401: Unauthorized"
     fc.health_of["b_bot"] = "reconnecting since 2026-12-10 13:14:50: LoginRefused: login refused: {'error': 403}"  # the DDP socket's shape
     assert await asyncio.to_thread(cli.main, ["status"]) == 0
     out, err = capsys.readouterr()
-    assert "[ERROR] fake: bot 'a' (a_bot): login refused, not tried again until a restart: POST /login: 401: Unauthorized" in err
+    assert "[ERROR] fake: bot 'a' (a_bot): login refused, not tried again until `coop reload`: POST /login: 401: Unauthorized" in err
     assert "[WARNING] fake: bot 'b' (b_bot): reconnecting since 2026-12-10 13:14:50: LoginRefused" in out and "bot 'b'" not in err
     fc.health_of.clear()
     assert "[WARNING] agent a: no bio pushed; the classifier sees it as `no profile`" in out

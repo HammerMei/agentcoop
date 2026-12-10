@@ -29,7 +29,7 @@ from ...config import Server
 from ...room.model import Position, Post, Upload
 from ...room.platform import PlatformError, RefusedAttachment, RefusedPost
 from ...room.roster import Roster
-from ..base import Credential, MemberInfo, Membership, OnEvent, Posted, RoomInfo
+from ..base import LOGIN_REFUSED, Credential, MemberInfo, Membership, OnEvent, Posted, RoomInfo
 from .ddp import RocketChatDDP
 from .normalize import display_name, is_bot, normalize, to_ms
 from .rest import RocketChatREST
@@ -124,7 +124,12 @@ class RocketChatConnector:
                 await bot.ws.stop()
             await rest.close()
             raise
+        old = self._bots.get(username)
         self._bots[username] = bot
+        if old is not None:  # the credential swap: the new connection is up, the old one goes
+            if old.ws is not None:
+                await old.ws.stop()
+            await old.rest.close()
         return rooms
 
     async def _list(self, bot: _Bot) -> list[RoomInfo]:
@@ -193,7 +198,7 @@ class RocketChatConnector:
     # ── rooms ───────────────────────────────────────────────────────────────
 
     def health(self) -> dict[str, str | None]:
-        return {username: (f"login refused, not tried again until a restart: {bot.rest.refused}" if bot.rest.refused
+        return {username: (f"{LOGIN_REFUSED}, not tried again until `coop reload`: {bot.rest.refused}" if bot.rest.refused
                            else bot.ws.health() if bot.ws is not None else None)
                 for username, bot in self._bots.items()}
 

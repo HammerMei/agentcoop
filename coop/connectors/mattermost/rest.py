@@ -11,7 +11,7 @@ call fails and the next one works. A download's 401 is left to the next JSON cal
 A login the server refuses (the password changed on the server, not in the file) is
 the last one tried: every later call fails with :class:`PasswordRefused` without a
 request, since each failed login counts toward Mattermost's lockout (#227); the fix
-is the file and a restart (a reload keeps a connected bot's credentials). Not so a
+is the file and ``coop reload``, which logs a refused bot in again. Not so a
 login refused because the account is deactivated (:data:`RETRIED_REFUSALS`). The
 server refuses that before it looks at the password and counts nothing, so it is
 raised as :class:`AccountRefused` and the next login is tried as if it had not
@@ -87,7 +87,7 @@ class MattermostREST:
                 raise AccountRefused(f"POST /users/login: {r.status_code}: {reason}")
             self._refused = f"POST /users/login: {r.status_code}: {r.text[:200]}"
             logger.error("%s: the password was refused (%s); not logging in again — each failed login counts "
-                         "toward the account's lockout. Fix password_file and restart", self.username, self._refused)
+                         "toward the account's lockout. Fix password_file and `coop reload`", self.username, self._refused)
             raise PasswordRefused(self._refused)
         if r.status_code >= 400:  # the server's own trouble: not held against the password
             raise httpx.HTTPStatusError(f"POST /users/login: {r.status_code}: {r.text[:200]}", request=r.request,

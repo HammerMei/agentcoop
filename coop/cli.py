@@ -31,6 +31,7 @@ import yaml
 
 from . import paths
 from .config import ConfigError
+from .connectors.base import is_login_refused
 from .control import send_command
 from .fingerprint import fingerprint_of_file
 
@@ -134,7 +135,7 @@ def _print_servers(data: dict) -> None:
     for server, bots in data["servers"].items():
         print(f"server {server}: bots {', '.join(bots) or 'none'}")
         for agent, state in data.get("health", {}).get(server, {}).items():
-            level = "[ERROR]" if state["says"].startswith("login refused") else "[WARNING]"
+            level = "[ERROR]" if is_login_refused(state["says"]) else "[WARNING]"
             print(f"{level} {server}: bot {agent!r} ({state['bot']}): {state['says']}",
                   file=sys.stderr if level == "[ERROR]" else sys.stdout)
 

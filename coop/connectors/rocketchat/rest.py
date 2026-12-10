@@ -9,7 +9,8 @@ once more. A personal access token is the auth token as it is, and its user id c
 from ``POST /login {"resume": <token>}``, the one call made before the first; a 401
 with a token is a dead token, raised. A login the server refuses is the last one
 tried: every later call fails with :class:`~coop.connectors.base.PasswordRefused`
-without a request (#227); the fix is the file and a restart. Not so a login refused
+without a request (#227); the fix is the file and ``coop reload``, which logs a
+refused bot in again. Not so a login refused
 for the account rather than the password, deactivated or blocked for a while
 (:data:`RETRIED_REFUSALS`). That one is raised as :class:`AccountRefused` and the next
 login is tried as if it had not happened: by the websocket's reconnect at its backoff
@@ -127,7 +128,7 @@ class RocketChatREST:
                 raise AccountRefused(f"POST /login: {r.status_code}: {reason}")
             self._refused = f"POST /login: {r.status_code}: {r.text[:200]}"
             logger.error("%s: the password was refused (%s); not logging in again — each failed login counts "
-                         "toward the account's lockout. Fix password_file and restart", self.username, self._refused)
+                         "toward the account's lockout. Fix password_file and `coop reload`", self.username, self._refused)
             raise PasswordRefused(self._refused)
         if r.status_code >= 400:  # the server's own trouble, the limiter included: not held against the password
             raise httpx.HTTPStatusError(f"POST /login: {r.status_code}: {r.text[:200]}", request=r.request, response=r)

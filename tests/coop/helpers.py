@@ -255,6 +255,8 @@ class FakeConnector:
         self._seq = 0
         self.now_ms = int(time.time() * 1000)  # posts are as old as they would be on the platform
         self.health_of: dict[str, str | None] = {}  # a bot's ``health`` line, set by a test
+        self.connections: list[str] = []  # every ``add_bot``, in order: a swap is one more
+        self.refused_tokens: set[str] = set()  # tokens ``add_bot`` refuses
 
     # test-side setup
     def add_room(self, room_id: str, name: str, members: list[MemberInfo], kind: RoomKind = "channel") -> RoomInfo:
@@ -325,6 +327,9 @@ class FakeConnector:
         self.server = server
 
     async def add_bot(self, username: str, credential: Credential) -> list[RoomInfo]:
+        self.connections.append(username)
+        if credential.token in self.refused_tokens:  # the server's refusal: the bot stays as it was
+            raise PlatformError("POST /login: 401: the token is dead")
         self.bots[username] = credential
         return [info for rid, info in self.rooms.items() if any(m.username == username for m in self.membership[rid])]
 

@@ -43,6 +43,7 @@ from .connectors.base import (
     Posted,
     RoomInfo,
     handle_for,
+    is_login_refused,
 )
 from .connectors.roomlog import RoomLog
 from .doorbell.api import build_app
@@ -166,6 +167,7 @@ class Service:
         self.rooms: dict[str, RoomRun] = {}  # by handle
         self._by_id: dict[tuple[str, str], RoomRun] = {}
         self._connected: dict[str, dict[str, str]] = {}  # server -> connected agent -> its bot's username
+        self._credentials: dict[tuple[str, str], Credential] = {}  # (server, agent) -> what its connection was opened with
         self._rooms_of: dict[tuple[str, str], list[RoomInfo]] = {}  # (server, agent) -> its rooms
         # (server, agent) -> ids of rooms it joined that the platform could not describe: asked again on reload
         self._undescribed: dict[tuple[str, str], set[str]] = {}
@@ -238,12 +240,14 @@ class Service:
     async def _connect_bot(self, server: Server, agent: str) -> bool:
         bot = server.bots[agent]
         try:
-            rooms = await self.connectors[server.name].add_bot(bot.username, credential_of(bot))
+            credential = credential_of(bot)
+            rooms = await self.connectors[server.name].add_bot(bot.username, credential)
         except Exception as exc:  # noqa: BLE001 - one bot's failure degrades, never stops, the daemon
             self._note(f"[ERROR] {server.name}: bot {agent!r} not connected: {exc}")
             logger.exception("%s: bot %r not connected", server.name, agent)
             return False
         self._connected[server.name][agent] = bot.username
+        self._credentials[(server.name, agent)] = credential
         self._rooms_of[(server.name, agent)] = rooms
         for info in rooms:
             await self._host(server.name, info, agent)
@@ -255,6 +259,7 @@ class Service:
                 await self._unhost(run, agent)
         await self.connectors[server].remove_bot(self._username(server, agent))
         self._connected[server].pop(agent, None)
+        self._credentials.pop((server, agent), None)
         self._rooms_of.pop((server, agent), None)
         self._undescribed.pop((server, agent), None)
 
@@ -587,11 +592,37 @@ class Service:
             if await self._connect_bot(server, agent):
                 notes.append(f"{server.name}: bot {agent!r} connected")
         for agent in sorted(hosted_now & set(self._connected[server.name])):
-            was, now = before.bots.get(agent), server.bots[agent]
-            if was is not None and (was.token_file, was.password_file) != (now.token_file, now.password_file):
-                # the connection keeps the credentials it was opened with: said, not silently kept
-                self._note(f"[WARNING] {server.name}: bot {agent!r} has new credentials in the configuration; "
-                           "the connection keeps the old ones until a restart")
+            await self._reload_credential(server, agent, notes)
+
+    async def _reload_credential(self, server: Server, agent: str, notes: list[str]) -> None:
+        """A connected bot logs in again when its credential file's content is not what
+        its connection was opened with, or when its login stands refused (the file fixed,
+        or the account unlocked): the connector opens the new connection first and drops
+        the old one after, so the rooms it is hosted in are not touched and a credential
+        the server refuses leaves it as it was. A file that cannot be read is said."""
+        bot = server.bots[agent]
+        try:
+            credential = credential_of(bot)
+        except (ConfigError, OSError) as exc:
+            self._note(f"[WARNING] {server.name}: bot {agent!r}: credential file not read ({exc}); the connection "
+                       "keeps the one it was opened with")
+            return
+        same = credential == self._credentials.get((server.name, agent))
+        if same and not is_login_refused(self.connectors[server.name].health().get(bot.username)):
+            return
+        which = "the same" if same else "new"
+        try:
+            rooms = await self.connectors[server.name].add_bot(bot.username, credential)
+        except Exception as exc:  # noqa: BLE001 - the old connection stays: said, and the reload goes on
+            self._note(f"[ERROR] {server.name}: bot {agent!r}: {which} credentials were refused ({exc}); "
+                       "the connection keeps the ones it was opened with")
+            logger.exception("%s: bot %r: %s credentials refused", server.name, agent, which)
+            return
+        self._credentials[(server.name, agent)] = credential
+        self._rooms_of[(server.name, agent)] = rooms
+        for info in rooms:
+            await self._host(server.name, info, agent)  # a room joined meanwhile; the hosted ones are left as they are
+        notes.append(f"{server.name}: bot {agent!r} logged in again with {which} credentials")
 
     async def _reload_room(self, run: RoomRun, notes: list[str]) -> None:
         """The rule the room matches now, applied in place; no rule closes it, as does

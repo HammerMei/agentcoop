@@ -482,6 +482,25 @@ async def test_a_personal_access_token_gets_its_user_id_from_a_resume_login(rc):
     await connector.stop()
 
 
+async def test_adding_a_connected_bot_again_swaps_its_credential_and_a_refused_one_leaves_it_as_it_was(rc):
+    """`coop reload` with a changed credential file: the new session and stream come up
+    first, the old stream stops after; a credential the server refuses changes nothing."""
+    # the fixture's one fake is every connection's socket; the swap needs one per connection, as in production
+    connector = RocketChatConnector(SERVER, _no_event, transport=httpx.MockTransport(rc.handle),
+                                    websocket=lambda *a, **k: FakeDDP(rc)(*a, **k))
+    await connector.add_bot("laomei_bot", Credential(password="hunter2"))
+    first = connector._bots["laomei_bot"]
+    with pytest.raises(PasswordRefused):
+        await connector.add_bot("laomei_bot", Credential(password="wrong"))
+    assert connector._bots["laomei_bot"] is first and not first.ws.stopped
+    rc.passwords["laomei_bot"] = "rotated"
+    rooms = await connector.add_bot("laomei_bot", Credential(password="rotated"))
+    second = connector._bots["laomei_bot"]
+    assert second is not first and first.ws.stopped and not second.ws.stopped and second.rest.token == "sess-2"
+    assert "team" in [r.name for r in rooms] and connector.health() == {"laomei_bot": None}
+    await connector.stop()
+
+
 async def test_a_wrong_password_fails_the_bot_at_add_bot(rc):
     connector, _ = _connector(rc)
     with pytest.raises(PasswordRefused, match="401"):
@@ -873,12 +892,13 @@ async def test_typing_is_the_user_activity_method_on_the_room_and_in_the_thread(
 # ── sessions and the limiter ────────────────────────────────────────────────
 
 
-def _connector(rc: FakeRocketChat, server=SERVER) -> tuple[RocketChatConnector, FakeDDP]:
-    async def on_event(event):
-        pass
+async def _no_event(event):
+    pass
 
+
+def _connector(rc: FakeRocketChat, server=SERVER) -> tuple[RocketChatConnector, FakeDDP]:
     socket = FakeDDP(rc)
-    return RocketChatConnector(server, on_event, transport=httpx.MockTransport(rc.handle), websocket=socket), socket
+    return RocketChatConnector(server, _no_event, transport=httpx.MockTransport(rc.handle), websocket=socket), socket
 
 
 async def test_an_expired_session_is_renewed_once_and_the_call_made_again(rc, caplog):
@@ -944,7 +964,7 @@ async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_witho
     rc.expire_sessions()
     with caplog.at_level(logging.ERROR), pytest.raises(PlatformError, match="POST /login: 401"):
         await connector.history("r01")
-    assert "Fix password_file and restart" in caplog.text
+    assert "Fix password_file and `coop reload`" in caplog.text
     before = rc.requests
     for call in (connector.history("r01"), connector.post("laomei_bot", "r01", "x", None), socket.refresh()):
         with pytest.raises((PlatformError, PasswordRefused)):
@@ -953,7 +973,7 @@ async def test_a_rotated_password_is_tried_once_and_every_later_call_fails_witho
         await anext(connector.fetch_file("laomei_bot", "f1"))
     assert rc.requests == before
     socket.down = "reconnecting since 2026-12-10 13:14:50: PasswordRefused: POST /login: 401"  # the socket is down for the same reason
-    assert connector.health()["laomei_bot"].startswith("login refused, not tried again until a restart: POST /login: 401")  # the refusal wins
+    assert connector.health()["laomei_bot"].startswith("login refused, not tried again until `coop reload`: POST /login: 401")  # the refusal wins
     await connector.stop()
 
 
