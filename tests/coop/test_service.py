@@ -221,6 +221,37 @@ async def test_operator_commands_and_status(running):
     assert status["listening"] is None and status["rooms"]["fake:team"]["agents"] == ["a_bot", "b_bot", "x_bot"]
 
 
+async def test_status_names_the_certificate_the_listener_serves_not_the_file_as_it_stands_later(tmp_path, cert):
+    import shutil
+    import ssl
+
+    from coop.fingerprint import fingerprint, fingerprint_of_file
+
+    served = tmp_path / "cert.pem"
+    shutil.copy(cert[0], served)  # a copy: the fixture's certificate is shared by the session
+    shown = fingerprint_of_file(served)
+    fc = connector()
+    svc = service(tmp_path, fc, CONFIG + f"gateway:\n  listen: 127.0.0.1:0\n  tls: {{cert: {served}, key: {cert[1]}}}\n")
+    assert svc.status()["fingerprint"] is None  # not listening yet
+    await svc.start()
+    try:
+        assert svc.status()["fingerprint"] == shown
+        # the certificate the handshake shows, the one an agent host pins
+        assert fingerprint(await asyncio.to_thread(ssl.get_server_certificate, svc.listening)) == shown
+        # ``coop config tls`` rewrites the file for the next start: the status keeps naming
+        # the certificate this listener serves, the one an agent host must pin
+        served.write_text("not a certificate\n")
+        assert svc.status()["fingerprint"] == shown
+    finally:
+        await svc.stop()
+    plain = service(tmp_path, connector(), CONFIG + "gateway:\n  listen: 127.0.0.1:0\n")
+    await plain.start()
+    try:
+        assert plain.listening is not None and plain.status()["fingerprint"] is None
+    finally:
+        await plain.stop()
+
+
 async def test_the_doorbell_listens_with_the_configured_address(tmp_path):
     import httpx
 

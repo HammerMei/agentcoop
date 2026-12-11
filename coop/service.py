@@ -48,6 +48,7 @@ from .connectors.base import (
 from .connectors.roomlog import RoomLog
 from .doorbell.api import build_app
 from .doorbell.tls import server_context
+from .fingerprint import fingerprint_of_file
 from .room.classifier import Classifier
 from .room.classifier_cli import SubprocessClassifier
 from .room.classifier_jev import JevClassifier
@@ -173,6 +174,7 @@ class Service:
         self._undescribed: dict[tuple[str, str], set[str]] = {}
         self._runner: web.AppRunner | None = None
         self.listening: tuple[str, int] | None = None
+        self.fingerprint: str | None = None  # the served certificate's; None over plain http
         self.notes: list[str] = []  # startup notices for the operator, degraded parts included
 
     # ── lifecycle ───────────────────────────────────────────────────────────
@@ -217,12 +219,15 @@ class Service:
         lingering = max(10.0, self.config.gateway.attachments.transfer_timeout_seconds)
         self._runner = web.AppRunner(build_app(self.gateway, self.tokens), lingering_time=lingering)
         await self._runner.setup()
+        # read once, here: ``coop status`` names the certificate this listener serves, not
+        # the file as it stands later (``coop config tls`` rewrites it for the next start)
+        self.fingerprint = None if tls is None else fingerprint_of_file(tls[0])
         site = web.TCPSite(self._runner, host, int(port),
                            ssl_context=None if tls is None else server_context(*tls))
         await site.start()
         bound = self._runner.addresses[0]  # the port the kernel chose when the address said 0
         self.listening = (str(bound[0]), int(bound[1]))
-        logger.info("doorbell listening on %s:%s%s", host, port, " (tls)" if tls else "")
+        logger.info("gateway listening on %s:%s%s", host, port, " (tls)" if tls else "")
 
     # ── bots and rooms ──────────────────────────────────────────────────────
 
@@ -693,6 +698,7 @@ class Service:
             }
         return {
             "listening": None if self.listening is None else f"{self.listening[0]}:{self.listening[1]}",
+            "fingerprint": self.fingerprint,
             "bio_max_age_days": self.config.gateway.bio_max_age_days,
             "servers": {name: sorted(agents_) for name, agents_ in self._connected.items()},
             "health": self._health(),

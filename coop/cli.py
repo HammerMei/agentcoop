@@ -13,7 +13,7 @@ nothing with this one on purpose: the agent side stays small.
     coop reset  AGENT ROOM
     coop reload                   the daemon re-reads the configuration and applies it in place
     coop config add agent NAME --server S --username U --bot-token-file F [--owner O ...]
-    coop config tls               a self-signed certificate for the doorbell, with its fingerprint
+    coop config tls               a self-signed certificate for the gateway, with its fingerprint
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ def parser() -> argparse.ArgumentParser:
                         help="the bot account's password instead, for a server that gives out no tokens")
     agent.add_argument("--owner", action="append", default=[], help="an owner of this bot (default: the server's)")
     agent.set_defaults(run=cmd_config_add_agent)
-    tls = csub.add_parser("tls", help="a self-signed certificate and key for the doorbell")
+    tls = csub.add_parser("tls", help="a self-signed certificate and key for the gateway")
     tls.add_argument("--host", default="localhost", help="the name on the certificate")
     tls.set_defaults(run=cmd_config_tls)
     return p
@@ -129,6 +129,17 @@ def bio_age(version: int, pushed_at: float | None) -> str:
     return f"{int(max(time.time() - pushed_at, 0.0) // 86400)}d"
 
 
+def _print_gateway(data: dict) -> None:
+    """Where the daemon listens for agents, as an agent host would write it (the scheme
+    says whether it serves TLS), and the served certificate's fingerprint to pin."""
+    if data["listening"] is None:
+        print("gateway: not listening")
+        return
+    print(f"gateway: {_address(data['listening'], data['fingerprint'] is not None)}")
+    if data["fingerprint"] is not None:
+        print(f"fingerprint: {data['fingerprint']}")
+
+
 def _print_servers(data: dict) -> None:
     """Each server's bots, and under it every bot that is not up: a refused login is an
     ``[ERROR]`` (it waits for the operator), a reconnect a ``[WARNING]`` (it heals)."""
@@ -144,7 +155,7 @@ def cmd_status(args) -> int:
     data = _ask({"cmd": "status"})
     if data is None:
         return 1
-    print(f"doorbell: {data['listening'] or 'not listening'}")
+    _print_gateway(data)
     _print_servers(data)
     limit = data["bio_max_age_days"]
     for name, state in data["agents"].items():
