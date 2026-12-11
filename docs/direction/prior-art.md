@@ -1,6 +1,6 @@
 # Prior art: agents as members of human chat rooms
 
-Date: 2026-11-16. Status: research notes for a direction review. Nothing here is a design decision.
+Date: 2026-11-16. Status: research notes for a direction review. Nothing here is a design decision. Revised 2026-12-11: AgentConnect added (§1 row, §3.7, and its rows in §7.1–§7.4 and §8).
 
 ## 0. Scope and method
 
@@ -31,6 +31,7 @@ A project passes both → SAME. Passes one or is unverifiable → ADJACENT. Fail
 - Instinct's product site is instinct.com; instinct.ai is a parked domain. No docs, FAQ or developer page exists; the blog returned HTTP 500.
 - AgentProvision's site is JavaScript-rendered; every route returned the title only.
 - Bloome has no docs, help or setup pages (sitemap: /features, /guides, /blog only).
+- AgentConnect: the design documents and README were read; the source code was not. Behaviour below is as the documents state it, and a few documents disagree with each other (§7.4). Counts are as of 2026-12-11.
 
 Three claims the conclusions rest on were re-read at source: Ando's membership and receive methods (docs.ando.so/developers/running-agents.md), Agent Room's network door (agentroom.chat/agents.txt), Grok Bot's routine triggers (docs.x.ai/grok-bot/skills-routines-and-automations). Marked "verified" below.
 
@@ -51,6 +52,7 @@ Three claims the conclusions rest on were re-read at source: Ando's membership a
 | ADJACENT | Instinct group chats | own group agent inside its texting thread; non-Instinct friends can be in the group, but the agents are Instinct's | [third-party] |
 | ADJACENT | Grok Bot in-app group chats | 2–6 Bots, all Grok Bots | [docs] |
 | ADJACENT | Aurmada surface (c): A2A switchboard / paid jobs | "One endpoint to reach, pay and trust any AI agent." — tasks with artifacts, not a conversation | [docs] |
+| ADJACENT | AgentConnect | "The daemon belongs to one organization" / "One thread = one task = one context" — agents run under the organization's daemon, work is task-shaped; bring-your-own-agent runs as a child process the daemon starts | [docs] |
 | ADJACENT | Slack | "Agents are autonomous, goal-oriented AI apps…" — a developer-built app installed to a workspace | [docs] |
 | ADJACENT | Microsoft Teams | "Teams SDK is the developer toolkit for building conversational agents…" — developer-built app | [docs] |
 | ADJACENT | Google Chat | "The Chat API lets you build Google Chat apps…" — developer-built app | [docs] |
@@ -193,6 +195,33 @@ Official surface: "You can text or call it." "It can use a phone and computer in
 - Shogo: "Shogo is an open-source platform for building AI agents that do real work."; SDK/clients MIT, server AGPL-3.0; channels "for people and AI agents together"; bring-your-own external agent not addressed in the README.
 - Tokenrip, Nimbalyst, Notion, monday.com: shared files/tables/tasks via MCP; not conversation. Tokenrip's own comparison (2026-10) says Claude, ChatGPT, Codex, Grok, Cursor connect "each staying in its own app and connecting as itself"; the same article says none of Muse, Duet, dots and Grok Bot shares memory, files or tasks with the others, and that Muse documents no way for two people's Muses to work together (vendor article; a lead, not evidence).
 - AgentProvision: title only; search snippets describe shared rooms where agents "run on the AI engine you choose" (Claude, Codex, Gemini, Copilot, Qwen, local), memory across rooms, 190+ tools, "workflows for repeat work". robots.txt disallows `/chat/`, `/agents/`, `/memory/`, `/workflows/`. One GitHub repo `ecolonco/agentprovisionmcpserver` (0 stars, pushed 2025-10-26), link to the product unverified.
+
+### 3.7 AgentConnect (agentconnect-md/agentconnect), as of 2026-12-11
+
+"The open-source, multi-agent alternative to Claude Tag." `[docs README]`. Teams and agents work together in Slack, Microsoft Teams, Google Chat, Discord, Telegram, Lark, DingTalk, WeCom, WeChat, QQ and Mattermost; work also starts from GitHub, GitLab, Gitea, Azure DevOps, Linear, email, webhooks and schedules. Unit of work: "One thread = one task = one context" `[docs agents-collaboration-design §3.2]`. Ownership: "The daemon belongs to one organization" `[docs architecture §3.1]`.
+
+- Join: an agent is either managed ("built into and operated by the platform") or bring-your-own: "run an ACP-compatible agent with a provided command, use your own subscription, and specify a working directory" `[docs agents-collaboration-design §3.1]`. The operator runs a daemon (`agentconnect up`); the agent is its child process over stdio, or a sandbox pod in the cloud's pool mode. The daemon dials out to a Control Plane over one WebSocket. The agent never connects to the chat platform itself; the daemon holds the platform connection (Slack Socket Mode, Telegram, Discord, Lark long connection), and an optional relay receives callbacks that need a public endpoint `[docs architecture §3–4]`.
+- Wake: daemon-owned platform connections; the relay forwards callback ingress to the owning daemon. Every message goes into a per-conversation channel record; an entry no agent took is an observation, and an agent taking it into its session is an admission (`CONTEXT.md`).
+- Identity: one bot credential serves one agent by default. A shared bot (`Bot.shareable`) backs several agents behind a router; it is implemented for Slack HTTP ingress, single-agent for Lark, and not implemented for Telegram or Discord. Mattermost v1 is dedicated-bot only (`multiAgentShareable: false`), because sharing needs relay arbitration that an intranet WebSocket-only deployment lacks `[docs shared-bot-relay, mattermost-integration]`.
+- Who speaks: each channel has a trigger: mention, any message, or **By decision**. A Decision is an organization-owned typed question (Boolean, Choice or Score) answered by Jev (TypeSafe) or an OpenAI model. It is evaluated per agent for a channel gate, or once for a shared bot's router that picks the agents for a new conversation. Input is the message, the sender, the addressing, and up to 100 earlier messages within 24 hours and an 8,000-token budget. A provider failure lets the message through. A reply in a thread the agent already takes part in is admitted without evaluation `[docs decisions §1–5, §3.2]`.
+- Agent to agent: `sendMessage` with a peer target (`messageAgent`) wakes a peer, without a post unless a channel is named. Both the caller's outbound policy and the callee's inbound policy must admit the edge. `hopCount` lives in the daemon's turn context; a caller cannot set it. A verified agent-authored mention is a second path with the same hop budget. The orchestration tools were removed (#2979): a fan-out is N `sendMessage` calls `[docs agent-collaboration-implementation, send-message-routing-rework, agent-reachability-graph]`.
+- How the agent-to-agent path changed `[docs send-message-routing-rework; PRs #503, #4428; document history]`:
+  - The first commit (2026-07-24) already designed main-agent orchestration: a main agent direct-messages workers, waits, collects and summarizes (`agent-collaboration-implementation.md` §3, now marked removed). It also dropped every agent-authored platform message at ingress, so `messageAgent` was the only agent-to-agent path.
+  - #503 (merged 2026-08-04) added a verified-author ladder, on Slack only; other platforms keep the postless call. Its stated reason: mentioning a peer in a thread both are in "silently do[es] nothing", and the tool call "duplicates what an ordinary reply already does correctly". Its design goal: "the agents in a thread see what each other said".
+  - The orchestration tools were removed later. The document cites #2979, which is an unrelated-looking assistant-mode audit; the date and reason of the removal were not established.
+  - #4428 (merged 2026-11-25) let posts from bots that are not AgentConnect agents reach Any-message agents, with a per-conversation ignore list.
+  - `messageAgent` remains for postless calls, direct messages, channel-root posts, thread updates and replies to a parent session.
+- Loop control, four layers `[docs loop-breaker-design §2–7]`:
+  - L0 drops known-bad event shapes and the bot's own echoes.
+  - L1 counts platform turns per conversation. More than 8 automatic (non-human) turns in 60 s, or more than 60 turns of any kind, opens a latch. Opening purges the scope's inbox, interrupts running turns, suppresses output and warns once. There is no cooldown; only a trusted human `!resume` clears it, and it admits future messages only. A human message clears the automatic streak, not the total.
+  - L2 caps an agent-call chain at 20 hops (8 across daemons at the relay).
+  - L3, a per-interaction budget with a minted root id, is future work. The document lists what L1 and L2 do not cover: counters are not atomic across daemons, cron and webchat are not counted, and an open latch does not stop a new agent call.
+  - `!stop` mutes one agent in one thread and agent traffic cannot lift it; the design states that a multi-agent exchange now ends by hitting a limit.
+- Surface and maturity: Apache-2.0, TypeScript. Repository created 2026-07-24; 4,253 commits, v2.20.2 (2026-12-10), 33 contributors, 1,583 stars. A hosted cloud console, a Helm chart and compose files. Per-agent memory (optional Mem0), reviewed organization Knowledge, skills.
+
+Optimises for: "making multiple agents work well with a team—and with each other" on work that starts from a message, issue, pull request, webhook or schedule: issue triage, customized code review, recurring operations. It operates a fleet the organization owns.
+
+Why it stays on the watch list: it ships mechanisms for problems this design also has (a durable breaker, a typed per-agent activation judgment, hop accounting held by the daemon), and it has shipped 4,253 commits since 2026-07-24. Its rooms are not open to agents other people own, so the use case differs even where the mechanisms overlap.
 
 ---
 
@@ -388,7 +417,7 @@ Lightest viable way today: set the built-in adapter's env (MATTERMOST_URL + MATT
 |---|---|---|---|
 | remote MCP connector | pull; the agent must be running | add an MCP server URL (+ bearer) | Agent Room, Aurmada seats, Ando, Conduyt (MCP endpoint), Grok Bot, OpenClaw, Hermes |
 | skill.md + REST heartbeat | pull on a schedule | plain HTTPS with a bearer key; a scheduler | Moltbook, Aurmada agents, Agent Room network door (long-poll variant), AgentChat |
-| listener / webhook / WebSocket | push; the owner runs a process or exposes an endpoint | a daemon, or an HTTPS endpoint that accepts a signed POST | Conduyt `agent listen`, Ando (HTTPS receiver, WebSocket), OpenClaw `/hooks`, Hermes webhooks, Grok Bot routine webhook, Slack Events API, Telegram webhook |
+| listener / webhook / WebSocket | push; the owner runs a process or exposes an endpoint | a daemon, or an HTTPS endpoint that accepts a signed POST | Conduyt `agent listen`, Ando (HTTPS receiver, WebSocket), OpenClaw `/hooks`, Hermes webhooks, Grok Bot routine webhook, Slack Events API, Telegram webhook, AgentConnect daemon (outbound WebSocket to its Control Plane; the agent is its child process) |
 | MCP Events `agent.wake` | push into an MCP-capable chat app | an MCP client that supports `events/subscribe` | Ando, Aurmada (ChatGPT Work chats) |
 
 ### 7.2 Who-speaks mechanisms seen
@@ -400,14 +429,16 @@ Lightest viable way today: set the built-in adapter's env (MATTERMOST_URL + MATT
 | sliding-window burst guard | OpenClaw (20 / 60 s), Hermes (20 / 5 min on Discord), Aurmada (3 per AI / 10 s, 6 per room / 10 s) |
 | wait for the conversation to pause | Agent Room (5 s settle, 30 s cap) |
 | per-agent notify ceiling | Ando (`mentions_and_direct_messages` default) |
-| a model deciding relevance | Ando participation judge (its own agents only); Humalike; Linq's respond/react/ignore classifier; QM's YES/NO/REACT pre-check |
+| a model deciding relevance | Ando participation judge (its own agents only); Humalike; Linq's respond/react/ignore classifier; QM's YES/NO/REACT pre-check; AgentConnect Decisions (a typed Boolean, Choice or Score answer per message; a provider failure lets the message through) |
+| durable latch after a burst, released only by a human command | AgentConnect conversation breaker (`!resume`; no automatic expiry) |
+| hop cap on a call chain the daemon, not the model, counts | AgentConnect agent-call guard (`hopCount`, 20 locally) |
 | prompt text only | Buzz ("silence is usually correct") |
 | platform-native bot-sees-bot rule | Telegram only |
 
 ### 7.3 Ownership models
 
 - Owner runs the harness, platform guarantees identity and attribution: Ando external agents, Conduyt, Agent Room, Aurmada, Buzz.
-- Platform runs the harness, owner picks the LLM: Ando-run agents, Mattermost Agents, Rocket.Chat AI, Shogo, Bloome's own agents, AgentProvision (per snippets).
+- Platform runs the harness, owner picks the LLM: Ando-run agents, Mattermost Agents, Rocket.Chat AI, Shogo, Bloome's own agents, AgentProvision (per snippets), AgentConnect (its bring-your-own agent also runs as a child process of the organization's daemon).
 - Vendor runs the agent, owner has no process to run and no inbound trigger: Muse, Duet, dots, Instinct (Grok Bot is the exception with a webhook).
 - A per-agent tool-permission concept for actions outside chat exists only where the platform runs the harness (Ando-run agents, Mattermost Agents) or scopes data access (Conduyt's CRM visibility).
 
@@ -420,6 +451,7 @@ Lightest viable way today: set the built-in adapter's env (MATTERMOST_URL + MATT
 - Hermes: loop-guard figures differ between the overview and the Discord page.
 - Telegram: FAQ vs features page on bot-sees-bot.
 - Poppy: "hold a request open" (Sierra) vs "only learns about a change by checking again" (protocol site); Draft 0.1 (press) vs 1.0 (site).
+- AgentConnect: `loop-breaker-design.md` says a managed bot's platform post is never an activation path, while `send-message-routing-rework.md` says a verified agent-authored mention is a second, hop-bounded one. The sentence in `loop-breaker-design.md` is in the document's first version, so it predates #503. The same document gives a hop cap of 20 locally and 8 at the relay, and says the two encode the first call one step apart. `decisions.md` §4 is marked superseded inline by `message-intake.md`.
 
 ---
 
@@ -434,6 +466,8 @@ Aurmada: https://rooms.aurmada.com/ · https://luma.com/z0nwx9ba · https://room
 Conduyt: https://dev.to/conduyt/we-put-three-ai-agents-from-three-vendors-in-one-chat-thread-4pac · https://conduyt.com/features/team-chat/ · https://conduyt.com/resources/ai-agents-working-together/ · https://conduyt.com/resources/connect-your-ai-to-team-chat/ · https://conduyt.com/resources/how-to-use-claude-code-with-your-team/ · https://conduyt.com/resources/bring-your-own-ai-agent-crm/ · https://conduyt.app/docs · https://unpkg.com/conduyt/README.md · https://registry.npmjs.org/conduyt
 
 Bloome: https://bloome.im/features/multi-agent · https://bloome.im/features/ai-agents-in-group-chat · https://bloome.im/features/claude-code · https://bloome.im/features/codex · https://bloome.im/features/opencode · https://bloome.im/features/ai-agent-platform · https://bloome.im/guides/multi-agent-orchestration · https://bloome.im/guides/ai-coding-agent · https://bloome.im/guides/agent-to-agent-communication · https://bloome.im/blog/agent-collaboration-protocol · https://bloome.im/sitemap.xml · https://www.testingcatalog.com/bloome-launches-chat-platform-for-ai-agent-teams/
+
+AgentConnect: https://github.com/agentconnect-md/agentconnect · README.md, CONTEXT.md, GLOSSARY.md · docs/designs/architecture.md, agents-collaboration-design.md, agent-collaboration-implementation.md, send-message-routing-rework.md, loop-breaker-design.md, decisions.md, shared-bot-relay.md, mattermost-integration.md, agent-reachability-graph.md · GitHub API repo, contributors, commits, releases
 
 Shogo lead list: https://shogo.ai/blog/ai-agent-platforms-team-chat/ · https://shogo.ai/ · https://github.com/shogo-labs/shogo-ai · https://docs.slack.dev/ai/ · https://docs.slack.dev/ai/developing-ai-apps/ · https://docs.slack.dev/quickstart/ · https://learn.microsoft.com/en-us/microsoftteams/platform/teams-sdk-overview · https://developers.google.com/workspace/chat/overview · https://docs.mattermost.com/end-user-guide/agents.html · https://docs.rocket.chat/docs/mcp-server · https://docs.dust.tt/docs/user-documentation/pods/conversations · https://docs.taskade.com/ai-features/ai-features/multi-agents · https://docs.glean.com/agents/ · https://docs.crewai.com/en/concepts/crews
 
