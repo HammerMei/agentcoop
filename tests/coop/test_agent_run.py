@@ -117,7 +117,6 @@ elif mode in ("fails", "fails2"):
     sys.exit(2)
 elif mode == "answers-slow-bio":  # the bio prompt: a second's work, then pushed; a wake: answered at once
     if wake is None:
-        (here / "started.txt").write_text(str(time.time_ns()))
         time.sleep(1.0)
         (here / "bio.md").write_text("I run the deploys")
         subprocess.run([sys.executable, "-m", "coop", "bio", "--file", str(here / "bio.md")], capture_output=True, text=True, check=True)
@@ -211,18 +210,29 @@ async def test_agent_run_runs_the_bio_command_once_at_every_start_fresh_bio_or_n
 
 
 @pytest.mark.parametrize("served", [10], indirect=True)  # four interpreters in the same second: the loaded-runner lease
-async def test_a_wake_on_the_first_poll_is_served_while_the_bio_command_at_start_still_runs(served, tmp_path):
+async def test_a_wake_on_the_first_poll_is_served_while_the_bio_command_at_start_still_runs(served, tmp_path, monkeypatch):
     """The command at start is beside the polls, not before them: a wake the first poll
-    brings ends `normal` after the bio command started and before it pushed."""
+    brings ends `normal` after the runner started the bio command and before it pushed.
+    The start mark is the runner's (the moment it spawns the command), not the child's:
+    on a loaded runner four interpreters start at once and the child's own first line
+    can come seconds later."""
     sb, doorbell, url = served
     await sb.human("@a hello", "t1")
+    started: dict[str, int] = {}
+    spawn = Bio._started
+
+    async def spawning(self, turn):
+        started.setdefault("at", time.time_ns())
+        return await spawn(self, turn)
+
+    monkeypatch.setattr(Bio, "_started", spawning)
     runner = runner_for(doorbell, url, tmp_path, "answers-slow-bio", bio_at_start=True)
     asyncio.get_running_loop().call_later(0.1, lambda: asyncio.ensure_future(_stop_once_pushed(runner, sb)))
     assert await asyncio.wait_for(runner.serve(wait=0.1), 20) == 0
     assert sb.trace.last("turn_end", bot="a").outcome == "normal" and sb.gateway.agents["a"].bio_version == 1
     d = tmp_path / "answers-slow-bio"
-    started, done, pushed = (int((d / f).read_text()) for f in ("started.txt", "done.txt", "pushed.txt"))
-    assert started < done < pushed  # the turn ran while the bio command was at work
+    done, pushed = (int((d / f).read_text()) for f in ("done.txt", "pushed.txt"))
+    assert started["at"] < done < pushed  # the turn ran while the bio command was at work
 
 
 async def test_an_agent_up_before_its_gateway_pushes_the_bio_once_the_gateway_answers(served, tmp_path, capsys):
