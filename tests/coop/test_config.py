@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from coop.config import ConfigError, load, parse
+from coop.config import ConfigError, load, parse, read_yaml
 from coop.room.attachments import Limits
 
 BASE = Path("/srv/coop")
@@ -112,6 +112,9 @@ def test_load_reads_yaml_and_an_empty_file_is_an_empty_config(tmp_path):
     path.write_text("servers:\n  x:\n    type: rocketchat\n    url: u\n    url: v\n")
     with pytest.raises(ConfigError, match="the key 'url' is written twice \\(lines 4 and 5\\)"):
         load(path, BASE)  # in any mapping, not only the document's
+    # a merge key is not a key written twice, and a key written over a merged one is an override
+    assert read_yaml("base: &b {listen: '0.0.0.0:1'}\ngateway: {<<: *b, listen: '0.0.0.0:2'}\n") == {
+        "base": {"listen": "0.0.0.0:1"}, "gateway": {"listen": "0.0.0.0:2"}}
     path.write_text("? [a, b]\n: 1\n")
     with pytest.raises(ConfigError, match="found unhashable key"):
         load(path, BASE)  # a key YAML itself refuses is still its error, not a traceback

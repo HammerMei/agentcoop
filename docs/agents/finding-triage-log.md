@@ -2543,3 +2543,11 @@ Cost: one reviewer run (~7 min wall), five findings, five fixed (~30 min); 789 t
 ## 2026-12-11 — the agent CLI takes `--config FILE` (PR #252), Codex round 1
 
 On `5dbc804` (the internal round's fixes): "Didn't find any major issues", no review, no inline threads; `chain-check.py` has nothing to measure. The security review did not start again (the paying account's credits). CI green on both platforms and both Pythons. Converged in one round; waiting on the owner to merge.
+
+## 2026-12-11 — a configuration key written twice is refused (PR #255), Codex round 1
+
+On `1dff6b2`: one inline finding, `chain-check.py` reports no chain (round 1).
+
+- K1 (P2, `config.py:239`) the duplicate scan constructed every key node before `flatten_mapping`, so a YAML merge key (`<<`) — a tag `SafeLoader` resolves only in `flatten_mapping` — raised `could not determine a constructor`, and a file that loaded on main failed at start, reload and `coop config …`. True (Codex ran the example); a regression of this change, loud. `cheap` → **FIX**: a merge-key node is skipped by the scan and left to the mapping's own construction, so a key written over a merged one stays the override it is; pinned with an anchor-merge-override document. No second rater: one finding, gated, nothing scored.
+
+Cost: one round (~10 min of waiting), 1 fix (~10 min); 790 tests green.
