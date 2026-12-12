@@ -2692,3 +2692,13 @@ Four inline findings, all P2; `chain-check.py`: no chain (one round). All four g
 - K4 (`debug.py:618`) `--by turn` fetched a sent post's text (`named_posts`) but had no line to show it under when the log has no `post` line. True for an older daemon's log. **FIX**: the send is followed by a `post … (no post line in the window)` head with the text.
 
 Three tests added; 852 green. Cost: one round (~10 min), four fixes (~30 min).
+
+### Codex round 2 (`9deaec9`)
+
+Three inline findings, all P2; the security review completed with nothing. `chain-check.py`: round 2 has 1 finding on our own last fix (`_Running`, round 1's K1/K3), streak 1 — noise by the rule; a second consecutive hit on `debug.py` is the stop signal. All three gated `cheap`; no scored finding, no blind rater.
+
+- K5 (`debug.py:112`) a followed turn with no `turn_end` (the daemon restarted under it) was never retired: the bot's next turn starting past `<to>` is not followed, so its typing and rules past `<to>` were kept as the old turn's. True, silent. **FIX**: an own-wake `turn_start` past the end retires the bot's followed turn without being followed itself.
+- K6 (`debug.py:64`) `named_posts` named only posts an event in the window names, so a turn running at the start whose in-window lines are all wake-less got its post block with no text asked for. True (the round-1 test passed the text by hand). **FIX**: the delivered posts of the turns running at the start are named first.
+- K7 (`debug.py:603`) a sent post with no `post` line and delivered nowhere had no time, so `first_time` fell back to the window's start and the reply sorted before its question. True for an older daemon's log. **FIX**: `sent_at`; the block sorts by its send.
+
+One test added, two extended; 853 green. Cost: one round (~8 min), three fixes (~20 min).

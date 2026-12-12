@@ -57,6 +57,10 @@ class Window:
         first-appearance order: the grouped forms give each a block."""
         seen: dict[str, None] = {}
         wakes: set[str] = set()
+        for wake in self.open_at_start.values():  # their lines are the window's first, with or without a wake on them
+            for pid in self.turns[wake][1].get("delivered") or () if wake in self.turns else ():
+                seen.setdefault(pid)
+            wakes.add(wake)
         for e in self.events:
             wake = e.fields.get("wake")
             known = self.turns[wake][1].get("delivered") or () if wake in self.turns and wake not in wakes else ()
@@ -108,8 +112,8 @@ def read_window(log: Path, handle: str, start: datetime, end: datetime) -> Windo
         event = LoggedEvent(at, kind, fields)
         if at > end:
             _after_end(window, event, (own_wake and wake in followed) or (kind in IN_TURN and fields.get("bot") in running.open_turn), pending, wanted)
-            if own_wake and wake in followed:
-                running.saw(event)
+            if own_wake and (wake in followed or kind == "turn_start"):  # a newer turn of the bot retires the followed one
+                running.saw(event, follow=wake in followed)
             continue
         if own_wake:
             followed.add(wake)
@@ -127,15 +131,17 @@ class _Running:
     open_turn: dict[str, str]
     ended: set[str] = field(default_factory=set)
 
-    def saw(self, event: LoggedEvent) -> None:
+    def saw(self, event: LoggedEvent, follow: bool = True) -> None:
         bot, wake = event.fields.get("bot"), event.fields["wake"]
         if event.kind == "done_stale" or wake in self.ended:
             return
         if event.kind == "turn_end":
             self.ended.add(wake)
             self.open_turn.pop(bot, None)
-        else:
+        elif follow:
             self.open_turn[bot] = wake
+        else:  # a turn not followed replaces the bot's followed one (the daemon restarted under it)
+            self.open_turn.pop(bot, None)
 
 
 def _after_end(window: Window, event: LoggedEvent, followed: bool, pending: dict[str, LoggedEvent],
@@ -377,6 +383,7 @@ class _Links:
     turns: dict[str, dict] = field(default_factory=dict)  # wake id -> its turn_start fields ({"bot": …} when the log has none)
     started: dict[str, datetime] = field(default_factory=dict)  # wake id -> when it started, or was first seen
     sent_by: dict[str, str] = field(default_factory=dict)  # post id -> the wake whose send posted it
+    sent_at: dict[str, datetime] = field(default_factory=dict)  # post id -> when
     delivered: dict[tuple[str, str], list[str]] = field(default_factory=dict)  # (bot, post id) -> the wakes it was delivered in, in start order
 
 
@@ -424,7 +431,7 @@ def _wake_line(links: _Links, state: _Linking, i: int, e: LoggedEvent) -> None:
     elif e.kind == "read" and "delivered" not in turn:
         turn["delivered"] = e.fields.get("delivered") or []
     if e.kind == "send" and isinstance(e.fields.get("post"), str):
-        links.sent_by[e.fields["post"]] = wake
+        links.sent_by[e.fields["post"]], links.sent_at[e.fields["post"]] = wake, e.time
     if e.kind == "done_stale" or wake in state.ended:
         return
     if state.open_turn.get(bot) != wake:  # the turn's first line in the window: the bot's lines before it are its
@@ -600,7 +607,8 @@ def by_post(start: datetime, end: datetime, window: Window, texts: dict[str, str
 
     def first_time(pid: str) -> datetime:
         members = posts[pid] + [j for w in under.get(pid, []) for j in turns.get(w, [])]
-        return min(events[j].time for j in members) if members else start
+        times = [events[j].time for j in members] + ([links.sent_at[pid]] if pid in links.sent_at else [])
+        return min(times) if times else start
 
     blocks = [(first_time(pid), 0, pid) for pid in posts] + [(events[turns[w][0]].time, 1, w) for w in alone]
     for _, kind, key in sorted(blocks, key=lambda b: b[:2]):

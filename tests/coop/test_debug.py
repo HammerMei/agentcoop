@@ -469,11 +469,11 @@ def test_a_block_is_headed_by_its_own_line_wherever_that_fell_and_a_post_with_no
     ]
     assert window.named_posts == ["p1", "u1", "n1"] and window.post_ids == ["p1", "u1"]
     assert grouped(HANDLE, at("19:00"), at("19:01"), window, {}, {}, "post").splitlines()[2:] == [
-        "              turn #1  a  (began before the window)",  # what it got is not in the log: a block of its own, in its place by time
+        "19:00:00.050  post  p1  a  in p0  ← turn #1",  # in its place by its send (19:00:00.000), before the turn's own block
+        "",
+        "              turn #1  a  (began before the window)",  # what it got is not in the log: a block of its own
         "19:00:00.000    send  thread=p0  → post p1",
         "19:00:00.100    end  normal  posts=1",
-        "",
-        "19:00:00.050  post  p1  a  in p0  ← turn #1",
         "",
         "19:00:00.250  post  u1  b  in p0",
         "19:00:00.200    b  send (unsolicited)  thread=p0  post=u1",
@@ -548,7 +548,7 @@ def test_a_turn_running_when_the_window_opens_is_followed_and_owns_its_wake_less
         "19:02:00,300 typing gateway='coop' bot='a' thread='p1'",  # after the end: not the turn's, not kept
     ))
     window = read_window(path, HANDLE, at("19:00"), at("19:01"))
-    assert window.open_at_start == {"a": "w-mm-lab:product-2"}
+    assert window.open_at_start == {"a": "w-mm-lab:product-2"} and window.named_posts == ["p1"]  # Codex r2: its text is asked for
     assert [e.kind for e in window.events] == ["typing", "rule", "turn_end", "done_stale"]
     assert grouped(HANDLE, at("19:00"), at("19:01"), window, {"p1": "the question"}, {}, "post").splitlines()[2:] == [
         "              post  p1  (no post line in the window)",
@@ -558,6 +558,25 @@ def test_a_turn_running_when_the_window_opens_is_followed_and_owns_its_wake_less
         "19:02:00.000      rule  must_reply  complied  thread p1",
         "19:02:00.100      end  normal  posts=0",
         "19:02:00.200      done_stale",
+    ]
+
+
+def test_a_followed_turn_with_no_end_is_retired_by_the_bots_next_turn_past_the_window(tmp_path):
+    # Codex #261 r2: the daemon restarted under the turn; the replacement starts past <to> and is not followed
+    path = tmp_path / "coop.log"
+    path.write_text(lines_of(
+        "18:59:00,000 turn_start gateway='coop' bot='a' source='picked' thread='p1' exempt=False delivered=['p1'] wake='w-mm-lab:product-1'",
+        "19:00:00,100 typing gateway='coop' bot='a' thread='p1'",
+        "19:02:00,000 turn_start gateway='coop' bot='a' source='unfinished' thread='p1' exempt=False delivered=['p1'] wake='w-mm-lab:product-2'",
+        "19:02:00,100 typing gateway='coop' bot='a' thread='p1'",  # the replacement's: not the old turn's, not kept
+        "19:02:00,200 turn_end gateway='coop' bot='a' wake='w-mm-lab:product-2' outcome='normal' posts=0 attachments=0 fetched=0 answered=['p1']",
+    ))
+    window = read_window(path, HANDLE, at("19:00"), at("19:01"))
+    assert [(e.kind, e.time.minute) for e in window.events] == [("typing", 0)]
+    assert grouped(HANDLE, at("19:00"), at("19:01"), window, {}, {}, "turn").splitlines()[2:] == [
+        "              turn #1  a  picked  thread p1  delivered [p1]",
+        "19:00:00.100    typing  thread=p1",
+        "                (no end in the log)",
     ]
 
 
@@ -594,6 +613,9 @@ def test_by_turn_shows_the_text_of_a_sent_post_the_log_has_no_line_for(tmp_path)
         "                | the reply",
         "19:00:00.200    end  normal  posts=1",
     ]
+    by_post = grouped(HANDLE, at("19:00"), at("19:01"), window, {"r1": "the reply"}, {}, "post").splitlines()
+    assert by_post[2] == "              post  t  (no post line in the window)" and by_post[-2:] == [  # Codex r2: the reply after the question, by its send
+        "              post  r1  (no post line in the window)  ← turn #1", "              | the reply"]
 
 
 def test_a_grouped_window_across_days_dates_its_stamps(tmp_path):
