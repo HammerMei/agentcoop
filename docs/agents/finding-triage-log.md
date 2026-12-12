@@ -2539,3 +2539,7 @@ Increment: the agent CLI takes `--config FILE`, a connection file other than `~/
 - No finding: option > variable > file as documented; `--config` twice, `--config=X`, a quoted `'--config x'` in a send's text; a named directory or unreadable file is the same `[ERROR]`; `default_state` keys on gateway+token so two agents separate; `args.config` reaches neither the child's command line nor the wake text; both tests pin the definition (a `--config` parsed but ignored by `run()` reaches the wrong gateway).
 
 Cost: one reviewer run (~7 min wall), five findings, five fixed (~30 min); 789 tests green. The round's value is M1: the definition's own two-agent scenario failed on every turn of the second agent, loudly but with an error naming the wrong cause.
+
+## 2026-12-11 — the agent CLI takes `--config FILE` (PR #252), Codex round 1
+
+On `5dbc804` (the internal round's fixes): "Didn't find any major issues", no review, no inline threads; `chain-check.py` has nothing to measure. The security review did not start again (the paying account's credits). CI green on both platforms and both Pythons. Converged in one round; waiting on the owner to merge.
