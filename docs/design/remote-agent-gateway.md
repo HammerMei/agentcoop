@@ -269,18 +269,35 @@ per-watcher notification does. This covers the one transport in this increment.
 A push transport (MCP Events, A2A) gives the gateway no periodic request, so
 liveness for those is decided with them.
 
-Reading what happened: `coop debug conversation <handle> <from> <to> [--json]`
-prints one room's window as a timeline — each post with its text, the classifier's
-decision on it (who it added, each bot's reason), each turn from its wake to its
-end with the outcome and the post count, so a turn that posted nothing is a line,
-not an absence. The events are the daemon's log, where every trace event is one
-line; the text is the platform's as it is now, fetched through the daemon by a bot
-hosted in the room (`posts` on the control socket), `<deleted>` for a post the
-platform no longer has. A turn seen inside the window is followed to its end past
-`<to>`. Without the daemon the timeline is the log's alone, with a warning. An event
-the log cannot place in a room (a sweep, a cursor save: gateway and bot, no room,
-thread or wake) is not shown, and a window across a room's rename shows the part
-after it. `--json` writes one object per event for scripts.
+Reading what happened: `coop debug conversation <handle> <from> <to> [--by post|turn|time] [--json]`
+prints one room's window — each post with its text, the classifier's decision on
+it (who it added, each bot's reason, the turn each added bot got), each turn from
+its wake to its end with the outcome and the post count, so a turn that posted
+nothing is a line, not an absence. The events are the daemon's log, where every
+trace event is one line; the text is the platform's as it is now, fetched through
+the daemon by a bot hosted in the room (`posts` on the control socket), `<deleted>`
+for a post the platform no longer has. A turn seen inside the window, or running
+when it opens, is followed to its end past `<to>`. Without the daemon the output is
+the log's alone, with a
+warning. An event the log cannot place in a room (a sweep, a cursor save: gateway
+and bot, no room, thread or wake) is not shown, and a window across a room's rename
+shows the part after it.
+
+The order is the operator's question. `--by post` (the default) is one block per
+post: the post, the turn that sent it, the decision on it (pointing at the turn
+each added bot got, the first to start at or after it), then every turn it was
+delivered in with that turn's lines under it — a turn delivered two posts stands
+under both. A post the window names but has no line for (delivered in it, posted
+before it) gets a block too, its text fetched like any other. `--by turn` is one
+block per turn: its lines, the posts its sends made and the decisions those drew.
+A `rule`, `typing` or platform-error line names its bot and no wake; it joins the
+bot's open turn, and a turn that began before the window is known from its
+`turn_start` earlier in the log, open from the window's first line. A turn the log
+never saw end says so. Both forms
+keep every line's stamp and list what joins neither a turn nor a post last, under
+`other`. `--by time` is one line per event in log order, the two bots' turns
+interleaved as they ran. `--json` writes one object per event, in time order, for
+scripts; it does not combine with a grouping.
 
 Typing: the gateway sends the platform's typing indicator from the bot's account
 when the agent's poll picks up a wake, whatever its source, and again every few
