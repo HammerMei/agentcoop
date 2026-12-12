@@ -486,7 +486,7 @@ answer twice, visibly. A fabricated `done` would skip the posts silently, which 
 the worse side of that trade.
 
 The utility stops the command at `lease_expires_at` (terminate, then kill) and
-sends `done --failed "lease expired"`. It takes no new wake while a command runs.
+sends `done --failed "lease expired"`. It takes no new wake while a wake's command runs.
 
 Scheduled tasks are the agent's own scheduler's (§5.3: cron, launchd), and `coop
 agent once --kind K --room R "<task>"` is what it calls: one command, outside any
@@ -518,12 +518,15 @@ profile` for want of a push, and a bio past `gateway.bio_max_age_days` is pushed
 again within about an hour: at the next check after the limit, which follows the
 poll in flight and any turn it brought, plus the command's time. A failure there is
 a warning and the polling goes on; the next check tries again, so a command that
-keeps failing is tried once an hour. A start push that fails is a warning, and the
-missing-or-stale check follows the next answered poll, so an agent up before its
-gateway pushes once the gateway answers. A gateway unreachable at a
+keeps failing is tried once an hour. The command at start begins with the same
+check: a gateway that does not answer it is asked again after the next answered
+poll, so an agent up before its gateway pushes once the gateway answers; a command
+that fails at start is a warning, and the missing-or-stale check follows the next
+answered poll. A gateway unreachable at a
 check is asked again once it answers a poll (not on every poll: the polls fail
 too); one answering the check with an error is asked again at the next check. The
-next poll waits for the command, at most its timeout (600 s): a wake issued
+next poll waits for the check's command (the command at start runs beside the
+polls), at most its timeout (600 s): a wake issued
 meanwhile is picked up when it ends, and `coop status` shows the agent offline for
 that long. An agent with its own harness and scheduler runs the push itself, from
 the rules document alone, at least as often as the limit.

@@ -71,6 +71,8 @@ class Runner:
     bio_at_start: bool = True  # the bio command at start, beside the polls; off in a test of the polls alone
     _bio: Bio | None = field(default=None, repr=False)  # the bio command, while it runs
     _start: asyncio.Task | None = field(default=None, repr=False)  # the bio command at start, while it runs
+    _start_done: bool = field(default=False, repr=False)  # the start push reached the gateway (ran, or was left to the check)
+    _check: asyncio.Task | None = field(default=None, repr=False)  # the bio check in flight; cancelled by stop(), as a poll is
     _bio_checked_at: float | None = field(default=None, repr=False)  # monotonic; the gateway's last answer to the check
 
     def __post_init__(self) -> None:
@@ -99,8 +101,9 @@ class Runner:
         try:
             return await self._serve(wait)
         finally:
+            self.stopping = True  # whatever ended the loop (a stop, a refused token): the runner is ending
             if self._start is not None and not self._start.done():
-                if self._bio is not None:  # a refused token ends the loop without a stop
+                if self._bio is not None:
                     self._bio.stop()
                 await self._start
 
@@ -128,9 +131,17 @@ class Runner:
             retry = 0
             if wake is not None and not self.stopping:
                 await self.take(wake)  # its lease started at the poll: served before anything else
-            if self._bio_due() and not self.stopping:  # the last check unanswered, or the interval passed
-                await self._bio_check()
+            if not self.stopping:
+                await self._between_polls()
         return 0
+
+    async def _between_polls(self) -> None:
+        """After an answered poll and the wake it brought: the start push again when the
+        gateway did not answer it (it answers polls now), else the check when due."""
+        if self.bio_at_start and not self._start_done and self._start.done():  # type: ignore[union-attr]
+            self._start = asyncio.ensure_future(self._push_at_start())
+        elif self._bio_due():  # the last check unanswered, or the interval passed
+            await self._bio_check()
 
     def _bio_due(self) -> bool:
         if self._start is not None and not self._start.done():
@@ -140,19 +151,36 @@ class Runner:
     async def _push_at_start(self) -> None:
         """The bio command at every start, fresh bio or not: what changed between two
         starts is in the bio without waiting for it to go stale. Beside the polls, so a
-        wake the first poll brings is served meanwhile (the only time the command runs
-        under a lease). A push that landed is the check for this interval; one that did
-        not is a warning, and the missing-or-stale check follows the next answered poll,
-        so an agent up before its gateway pushes once the gateway answers."""
-        print("coop agent run: running the bio command at start, beside the polls", file=sys.stderr)
+        wake the first poll brings is served meanwhile (the one time the command runs
+        under a lease). It begins with the check: a gateway that does not answer it gets
+        the start push again after the next answered poll, so an agent up before its
+        gateway pushes once the gateway answers; one answering with an error, or refusing
+        the token, is left to the hourly check and to the poll. A push that landed is the
+        check for this interval; a command that failed is a warning, and the
+        missing-or-stale check follows the next answered poll."""
+        checked = await self._me()
+        if checked is None:
+            self._start_done = self._bio_checked_at is not None or self.stopping  # answered with an error: not again
+            return
+        self._start_done = True
+        if self.stopping:
+            return
+        version, stale = checked
+        state = "missing" if version == 0 else "stale" if stale else f"at v{version}"
+        print(f"coop agent run: the bio is {state}; running the bio command at start, beside the polls", file=sys.stderr)
         self._bio = Bio(self.doorbell, self.adapter, self.state_dir, self.workdir, self.env)
         try:
             code = await self._bio.run()
+        except Exception as exc:  # a gateway answering 200 with the wrong body: said, not left in the task
+            print(f"[ERROR] the bio command at start: {exc!r}", file=sys.stderr)
+            code = 1
         finally:
             self._bio = None
         if code == 0:
             self._bio_checked_at = time.monotonic()
-        elif not self.stopping:
+            return
+        self._bio_checked_at = None  # the check follows the next answered poll
+        if not self.stopping:
             print("[WARNING] the bio command failed at start; the missing-or-stale check follows the next answered poll",
                   file=sys.stderr)
 
@@ -190,9 +218,9 @@ class Runner:
         and exits."""
         if self.stopping:
             return None
-        self._poll = asyncio.ensure_future(self.doorbell.me())  # cancelled by stop(), as a poll is
+        self._check = asyncio.ensure_future(self.doorbell.me())  # cancelled by stop(), as a poll is
         try:
-            _, version, stale = await self._poll
+            _, version, stale = await self._check
         except asyncio.CancelledError:
             if not self.stopping:
                 raise
@@ -208,7 +236,7 @@ class Runner:
                       "poll", file=sys.stderr)
             return None
         finally:
-            self._poll = None
+            self._check = None
         self._bio_checked_at = time.monotonic()
         return version, stale
 
@@ -228,6 +256,8 @@ class Runner:
         self._stopped.set()
         if self._bio is not None:
             self._bio.stop()
+        if self._check is not None:
+            self._check.cancel()
         if self._poll is not None:
             self._poll.cancel()
         if self._process is not None:
