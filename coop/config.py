@@ -227,11 +227,47 @@ class Config:
 # ── loading ─────────────────────────────────────────────────────────────────
 
 
+class _Loader(yaml.SafeLoader):
+    """``yaml.safe_load`` keeps the last of two equal keys in a mapping and says nothing:
+    a second ``gateway:`` block at the end of the file silently dropped the ``listen``
+    of the first. Here a key written twice is a YAML error naming it and its line."""
+
+    def flatten_mapping(self, node):
+        # the scan runs here, on the node as written: flattening prepends the pairs a ``<<``
+        # merges in, and a node reached through an alias is flattened once for each
+        # reader, so a scan after it would take an inherited key and its override for
+        # two writings. A node is scanned once. The scan constructs nothing: a key is
+        # the scalar as written (its resolved tag and its text), so no tag the mapping's
+        # own construction handles specially (``<<``, ``=``) can fail here first; ``<<``
+        # is not a key, a non-scalar key is left to that construction, and two spellings
+        # of one value (``1`` and ``0x1``) pass as before.
+        scanned = self.__dict__.setdefault("_scanned", set())
+        if node not in scanned:
+            scanned.add(node)
+            seen: dict[tuple[str, str], int] = {}
+            for key_node, _ in node.value:
+                if not isinstance(key_node, yaml.ScalarNode) or key_node.tag == "tag:yaml.org,2002:merge":
+                    continue
+                tag = "tag:yaml.org,2002:str" if key_node.tag == "tag:yaml.org,2002:value" else key_node.tag
+                key = (tag, key_node.value)
+                if key in seen:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, f"the key {key_node.value!r} is written twice (lines {seen[key]} and "
+                        f"{key_node.start_mark.line + 1}); one of the two is silently lost", key_node.start_mark)
+                seen[key] = key_node.start_mark.line + 1
+        super().flatten_mapping(node)
+
+
+def read_yaml(text: str) -> object:
+    """The document, with a key written twice in any mapping refused (:class:`yaml.YAMLError`)."""
+    return yaml.load(text, Loader=_Loader)
+
+
 def load(path: Path, base: Path | None = None) -> Config:
     base = path.parent if base is None else base
     try:
         with open(path, encoding="utf-8") as f:
-            raw = yaml.safe_load(f)
+            raw = read_yaml(f.read())
     except yaml.YAMLError as exc:
         raise ConfigError(f"{path}: not YAML: {exc}") from None
     if raw is None:

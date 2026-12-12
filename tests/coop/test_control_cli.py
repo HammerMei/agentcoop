@@ -104,6 +104,16 @@ def test_the_status_gateway_line_is_the_address_an_agent_host_writes_and_the_pin
         assert capsys.readouterr().out.splitlines() == lines
 
 
+def test_config_commands_refuse_a_file_with_a_key_written_twice(tmp_path, capsys):
+    """`coop config …` reads the file the way the daemon does: a key written twice is an
+    [ERROR] naming it, not a rewrite that keeps whichever block came last."""
+    config = tmp_path / "config.yaml"
+    config.write_text("gateway:\n  listen: 0.0.0.0:7474\ngateway:\n  tls: {cert: c.pem, key: k.pem}\n")
+    assert cli._read_yaml(config) is None
+    err = capsys.readouterr().err
+    assert err.startswith(f"[ERROR] {config}: ") and "the key 'gateway' is written twice (lines 1 and 3)" in err
+
+
 async def test_the_cli_prints_status_list_and_holds(daemon, capsys):
     svc, fc, control, _, _ = daemon
     await fc.human("c1", "H", "@a_bot hi")

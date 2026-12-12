@@ -2543,3 +2543,31 @@ Cost: one reviewer run (~7 min wall), five findings, five fixed (~30 min); 789 t
 ## 2026-12-11 — the agent CLI takes `--config FILE` (PR #252), Codex round 1
 
 On `5dbc804` (the internal round's fixes): "Didn't find any major issues", no review, no inline threads; `chain-check.py` has nothing to measure. The security review did not start again (the paying account's credits). CI green on both platforms and both Pythons. Converged in one round; waiting on the owner to merge.
+
+## 2026-12-11 — a configuration key written twice is refused (PR #255), Codex round 1
+
+On `1dff6b2`: one inline finding, `chain-check.py` reports no chain (round 1).
+
+- K1 (P2, `config.py:239`) the duplicate scan constructed every key node before `flatten_mapping`, so a YAML merge key (`<<`) — a tag `SafeLoader` resolves only in `flatten_mapping` — raised `could not determine a constructor`, and a file that loaded on main failed at start, reload and `coop config …`. True (Codex ran the example); a regression of this change, loud. `cheap` → **FIX**: a merge-key node is skipped by the scan and left to the mapping's own construction, so a key written over a merged one stays the override it is; pinned with an anchor-merge-override document. No second rater: one finding, gated, nothing scored.
+
+Cost: one round (~10 min of waiting), 1 fix (~10 min); 790 tests green.
+
+### Round 2 (`41b629b`)
+
+One inline finding; `chain-check.py` reports no chain.
+
+- K1 (P2, `config.py:247`) the scan ran in `construct_mapping`, after an anchored node reached through a merge had been flattened for its first reader: flattening prepends the inherited pairs to the node, and the second reader's scan took the inherited `url` and its override for two writings. True (reproduced: `yaml.safe_load` loads the example, `read_yaml` refused it); a regression of this change, loud. `cheap` → **FIX**: the scan moved to `flatten_mapping`, on the node as written and once per node; pinned with the example and with a genuinely repeated key under an alias still refused. No second rater: one finding, gated. Codex's label held; the previous round's fix was the ground this one found, which the detector does not count as a chain (different lines, one round apart).
+
+Cost: one round (~15 min of waiting, one re-request), 1 fix (~15 min); 790 tests green.
+
+### Round 3 (`89089ec`)
+
+One inline finding; `chain-check.py`: 1 finding on our own last fix, streak 1 (`config.py`).
+
+- K1 (P2, `config.py:248`) a bare `=` key carries the `value` tag until `flatten_mapping` rewrites it to `str`; the scan constructed the key before that and raised `could not determine a constructor`. True (Codex ran it); a regression of this change, loud. The third round in a row to find a key form the scan constructs before the mapping's own construction normalises it (`<<`, a flattened alias, now `=`) — the *pattern* rule applies, not another patch: the scan now constructs nothing — a key is the scalar as written (resolved tag, `value` read as `str`, text), a non-scalar key is left to YAML's own error — so the class is closed rather than its third member; and a parametrised test enumerates the key forms (`<<`, merged alias, `=`, `!!str`, quoted, `~`/`null`, `1`/`0x1`, a sequence key) against `yaml.safe_load`. Two spellings of one value (`1` and `0x1`) now pass where a constructing scan refused them: a miss keeps the old behaviour, a false refusal stops the daemon, so the miss is the right side. `cheap` → **FIX**. No second rater: one finding, gated.
+
+Cost: one round (~10 min), 1 fix + enumerating test (~25 min); 790 tests green.
+
+### Round 4 (`36535e5`)
+
+Clean: "Didn't find any major issues", reviewed commit `36535e5`. Four rounds; the three findings were one class (a key form the scan constructed before the mapping's own construction normalised it), closed by a scan that constructs nothing plus the enumerating test, not by a third patch.
