@@ -115,6 +115,18 @@ elif mode in ("bio", "bio-then-fails"):
         sys.exit(3)
 elif mode in ("fails", "fails2"):
     sys.exit(2)
+elif mode == "answers-slow-bio":  # the bio prompt: a second's work, then pushed; a wake: answered at once
+    if wake is None:
+        time.sleep(1.0)
+        (here / "bio.md").write_text("I run the deploys")
+        subprocess.run([sys.executable, "-m", "coop", "bio", "--file", str(here / "bio.md")], capture_output=True, text=True, check=True)
+        (here / "pushed.txt").write_text(str(time.time_ns()))
+        print(json.dumps({"type": "result", "session_id": "fresh", "result": "pushed"}))
+    else:
+        subprocess.run([sys.executable, "-m", "coop", "read", "--wake", wake], capture_output=True, text=True, check=True)
+        subprocess.run([sys.executable, "-m", "coop", "done", "--wake", wake, "--answered", "t1"], capture_output=True, text=True, check=True)
+        (here / "done.txt").write_text(str(time.time_ns()))
+        print(json.dumps({"type": "result", "session_id": "s1", "result": "done"}))
 '''
 
 
@@ -147,9 +159,12 @@ def _parts(url: str, tmp_path: Path, mode: str, kind: str) -> tuple[Adapter, dic
     return adapter, env
 
 
-def runner_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Runner:
+def runner_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude",
+               bio_at_start: bool = False) -> Runner:
+    """``bio_at_start`` is off unless the test is about it: on, every fake runs a second
+    time on the bio prompt at start, and most modes push nothing and would warn."""
     adapter, env = _parts(url, tmp_path, mode, kind)
-    return Runner(doorbell, adapter, tmp_path / "state", tmp_path, env)
+    return Runner(doorbell, adapter, tmp_path / "state", tmp_path, env, bio_at_start=bio_at_start)
 
 
 def once_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Once:
@@ -162,21 +177,37 @@ def bio_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: s
     return Bio(doorbell, adapter, tmp_path / "state", tmp_path, env)
 
 
-async def test_agent_run_pushes_a_missing_bio_before_its_first_poll_and_not_a_fresh_one(served, tmp_path, capsys):
-    """A new agent is never `no profile` for want of a scheduled run: the bio command
-    runs at start when the gateway says the bio is missing or stale."""
+async def test_agent_run_runs_the_bio_command_once_at_every_start_fresh_bio_or_not(served, tmp_path, capsys):
+    """What changed between two starts is in the bio without waiting for it to go stale:
+    the bio command runs at every start, once; a new agent is never `no profile` for
+    want of a scheduled run."""
     sb, doorbell, url = served
-    runner = runner_for(doorbell, url, tmp_path, "bio")
+    runner = runner_for(doorbell, url, tmp_path, "bio", bio_at_start=True)
     asyncio.get_running_loop().call_later(0.1, lambda: asyncio.ensure_future(_stop_once_pushed(runner, sb)))
     assert await runner.serve(wait=0.1) == 0
     assert sb.gateway.bios["a"] == "I run the deploys" and sb.gateway.agents["a"].bio_version == 1
     err = capsys.readouterr().err
-    assert "coop agent run: the bio is missing; running the bio command before the next poll" in err and "[WARNING]" not in err
-    # fresh now: a second start runs no command (the fake writes argv.json on every run)
-    runner = runner_for(doorbell, url, tmp_path, "echo")
-    asyncio.get_running_loop().call_later(0.5, runner.stop)
+    assert err.count("coop agent run: running the bio command at start, beside the polls") == 1 and "[WARNING]" not in err
+    assert runner._bio_checked_at is not None  # the push was this interval's check: the next one is an interval away
+    # fresh now, and pushed again at the next start
+    (tmp_path / "second").mkdir()
+    runner = runner_for(doorbell, url, tmp_path / "second", "bio", bio_at_start=True)
+    asyncio.get_running_loop().call_later(0.1, lambda: asyncio.ensure_future(_stop_once_pushed(runner, sb, version=2)))
     assert await runner.serve(wait=0.1) == 0
-    assert not (tmp_path / "echo" / "argv.json").exists() and sb.gateway.agents["a"].bio_version == 1
+    assert sb.gateway.agents["a"].bio_version == 2 and "[WARNING]" not in capsys.readouterr().err
+
+
+async def test_a_wake_on_the_first_poll_is_served_while_the_bio_command_at_start_still_runs(served, tmp_path):
+    """The command at start is beside the polls, not before them: a wake the first poll
+    brings ends `normal` while the bio command is still at work."""
+    sb, doorbell, url = served
+    await sb.human("@a hello", "t1")
+    runner = runner_for(doorbell, url, tmp_path, "answers-slow-bio", bio_at_start=True)
+    asyncio.get_running_loop().call_later(0.1, lambda: asyncio.ensure_future(_stop_once_pushed(runner, sb)))
+    assert await asyncio.wait_for(runner.serve(wait=0.1), 20) == 0
+    assert sb.trace.last("turn_end", bot="a").outcome == "normal" and sb.gateway.agents["a"].bio_version == 1
+    d = tmp_path / "answers-slow-bio"
+    assert int((d / "done.txt").read_text()) < int((d / "pushed.txt").read_text())  # the turn ended before the push landed
 
 
 async def _stop_once_pushed(runner: Runner, sb: Sandbox, version: int = 1) -> None:
@@ -188,24 +219,28 @@ async def _stop_once_pushed(runner: Runner, sb: Sandbox, version: int = 1) -> No
 
 
 async def test_agent_run_warns_and_polls_anyway_when_the_bio_command_fails_at_start(served, tmp_path, capsys):
+    """A start push that fails is a warning, and the missing-or-stale check follows the
+    next answered poll: a bio still missing is tried again there, with its own warning."""
     sb, doorbell, url = served
-    runner = runner_for(doorbell, url, tmp_path, "fails")
-    asyncio.get_running_loop().call_later(0.5, runner.stop)
+    runner = runner_for(doorbell, url, tmp_path, "fails", bio_at_start=True)
+    asyncio.get_running_loop().call_later(1.5, runner.stop)
     assert await runner.serve(wait=0.1) == 0
     err = capsys.readouterr().err
-    assert "[ERROR] the command exited 2; the version is still 0" in err
+    assert err.count("[ERROR] the command exited 2; the version is still 0") == 2  # at start, then at the check
+    assert "[WARNING] the bio command failed at start; the missing-or-stale check follows the next answered poll" in err
+    assert "the bio is missing; running the bio command before the next poll" in err
     assert "[WARNING] the bio is still missing; the classifier sees this bot as `no profile` until" in err
     assert "a" not in sb.gateway.bios
-    # a command that pushed and then failed: the error line says the bio moved, and no second line contradicts it
-    runner = runner_for(doorbell, url, tmp_path, "bio-then-fails")
+    # a command that pushed and then failed: the error line says the bio moved, and the check after it runs nothing
+    runner = runner_for(doorbell, url, tmp_path, "bio-then-fails", bio_at_start=True)
     asyncio.get_running_loop().call_later(0.1, lambda: asyncio.ensure_future(_stop_once_pushed(runner, sb)))
     assert await runner.serve(wait=0.1) == 0
     err = capsys.readouterr().err
-    assert "[ERROR] the command exited 3; the bio moved to v1 anyway" in err and "[WARNING]" not in err
+    assert "[ERROR] the command exited 3; the bio moved to v1 anyway" in err and "the bio is still" not in err
     # stale, and the command fails: the classifier has the old one, not `no profile`
     sb.gateway.agents["a"].bio_pushed_at = time.time() - 8 * 86400
-    runner = runner_for(doorbell, url, tmp_path, "fails2")
-    asyncio.get_running_loop().call_later(0.5, runner.stop)
+    runner = runner_for(doorbell, url, tmp_path, "fails2", bio_at_start=True)
+    asyncio.get_running_loop().call_later(1.5, runner.stop)
     assert await runner.serve(wait=0.1) == 0
     err = capsys.readouterr().err
     assert "the bio is stale; running the bio command before the next poll" in err
@@ -214,17 +249,18 @@ async def test_agent_run_warns_and_polls_anyway_when_the_bio_command_fails_at_st
 
 async def test_a_stop_during_the_bio_command_at_start_ends_it_and_the_runner_promptly(served, tmp_path, capsys):
     sb, doorbell, url = served
-    runner = runner_for(doorbell, url, tmp_path, "sleeps")  # the bio command would sleep 30 s
+    runner = runner_for(doorbell, url, tmp_path, "sleeps", bio_at_start=True)  # the bio command would sleep 30 s
     asyncio.get_running_loop().call_later(0.8, runner.stop)
     assert await asyncio.wait_for(runner.serve(wait=0.1), 10) == 0
     err = capsys.readouterr().err
-    assert "running the bio command before the next poll" in err and "[ERROR] stopped" in err and "[WARNING]" not in err
+    assert "running the bio command at start, beside the polls" in err and "[ERROR] stopped" in err and "[WARNING]" not in err
     assert "a" not in sb.gateway.bios
 
 
 async def test_a_gateway_unreachable_at_start_is_asked_about_the_bio_once_it_answers_a_poll(tmp_path, capsys):
-    """Boot ordering: the runner up before the gateway. The start check fails, the
-    loop backs off, and the first answered poll runs the check again."""
+    """Boot ordering: the runner up before the gateway. The bio command at start fails
+    on the first fetch, the loop backs off, and the first answered poll runs the
+    missing-or-stale check, so the bio is pushed once the gateway answers."""
     stub = StubDoorbell()
     runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path)
     calls = {"me": 0}
@@ -241,14 +277,15 @@ async def test_a_gateway_unreachable_at_start_is_asked_about_the_bio_once_it_ans
     assert await asyncio.wait_for(runner.serve(wait=0.01), 10) == 0
     assert calls["me"] == 2 and runner._bio_checked_at is not None and stub.polls == []
     err = capsys.readouterr().err
-    assert err.count("[WARNING] the bio could not be checked (connection refused); checked again once the gateway answers a poll") == 1
+    assert "[ERROR] connection refused" in err
+    assert err.count("[WARNING] the bio command failed at start; the missing-or-stale check follows the next answered poll") == 1
 
 
 async def test_a_gateway_answering_the_check_with_an_error_is_asked_again_at_the_next_check_not_at_every_poll(tmp_path, capsys):
     """The polls go on while `/me` errors (a 5xx, a route missing): one warning and one
     check per interval, not one per poll (internal lens F1 on #244)."""
     stub = StubDoorbell()
-    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path)  # type: ignore[arg-type]
+    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path, bio_at_start=False)  # type: ignore[arg-type]
     calls = {"me": 0}
 
     async def me():
@@ -277,14 +314,14 @@ async def test_a_gateway_answering_the_check_with_an_error_is_asked_again_at_the
     stub.me, stub.polls, runner.stopping = refused, [DoorbellError(401, "bad token")], False
     assert await asyncio.wait_for(runner.serve(wait=0.01), 10) == 1
     err = capsys.readouterr().err
-    assert calls["me"] == 1 and "[WARNING]" not in err and "[ERROR] the gateway refuses the token: bad token" in err
+    assert calls["me"] == 0 and "[WARNING]" not in err and "[ERROR] the gateway refuses the token: bad token" in err
 
 
 async def test_a_wake_answered_by_the_first_poll_is_served_before_the_deferred_bio_check(served, tmp_path):
-    """A wake on the first answered poll after a check: its lease started at that poll,
-    so the turn runs first and the next check (and its command, up to its own timeout)
-    after it, never under that lease (Codex #243 r1). Every check is recorded, so a loop
-    that checked before the turn would read `["bio", "bio", "take"]`."""
+    """A wake on the first answered poll: its lease started at that poll, so the turn
+    runs first and the check (and its command, up to its own timeout) after it, never
+    under that lease (Codex #243 r1). Every check is recorded, so a loop that checked
+    before the turn would read `["bio", "take", "bio"]`."""
     sb, doorbell, url = served
     runner = runner_for(doorbell, url, tmp_path, "answers")
     order: list[str] = []
@@ -302,7 +339,7 @@ async def test_a_wake_answered_by_the_first_poll_is_served_before_the_deferred_b
     runner.take, runner._bio_check = taking, checking
     await sb.human("@a hello", "t1")
     assert await asyncio.wait_for(runner.serve(wait=0.1), 15) == 0
-    assert order == ["bio", "take", "bio"]
+    assert order == ["take", "bio", "bio"]
     assert sb.trace.last("turn_end", bot="a").outcome == "normal"
 
 
@@ -351,7 +388,7 @@ async def test_a_failing_bio_command_is_tried_again_at_the_next_check(served, tm
 
 async def test_a_fresh_bio_is_asked_about_once_per_interval_not_once_per_poll(tmp_path):
     stub = StubDoorbell()
-    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path)  # type: ignore[arg-type]
+    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path, bio_at_start=False)  # type: ignore[arg-type]
     calls = {"me": 0}
 
     async def me():
@@ -373,7 +410,7 @@ async def test_a_fresh_bio_is_asked_about_once_per_interval_not_once_per_poll(tm
     runner.stopping = False
     stub.polls = [None] * 3 + [OSError("stopped by the test")]
     assert await asyncio.wait_for(runner.serve(wait=0.01), 10) == 0
-    assert calls["me"] == 1 + 1 + 3  # the check at start, then one after each answered poll
+    assert calls["me"] == 1 + 3  # the first check, then one after each answered poll
 
 
 # ── coop agent bio ──────────────────────────────────────────────────────────
@@ -689,7 +726,7 @@ def a_wake(**more) -> Wake:
 
 async def test_a_reset_wake_starts_a_new_session_and_a_newer_rules_version_refetches_the_rules(tmp_path):
     stub = StubDoorbell()
-    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path)  # type: ignore[arg-type]
+    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path, bio_at_start=False)  # type: ignore[arg-type]
     runner.sessions["team"] = "old"
     assert runner._session_for(a_wake()) == ("old", False)
     runner._forget_on_reset(a_wake(reset=True))  # what ``take`` does first on a reset wake
@@ -704,13 +741,13 @@ async def test_a_reset_wake_starts_a_new_session_and_a_newer_rules_version_refet
     assert runner.rules.read_text() == "rules v2"
     await runner._refresh_rules(a_wake(rules_version=3))  # a restored gateway's older version is fetched too
     assert runner.rules.read_text() == "rules v3"
-    again = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path)  # type: ignore[arg-type]
+    again = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path, bio_at_start=False)  # type: ignore[arg-type]
     assert again.sessions["team"] == chosen and again.rules_version == 7  # the state file survives a restart
 
 
 async def test_a_renamed_room_keeps_its_session_the_handle_is_never_the_key(tmp_path):
     stub = StubDoorbell()
-    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path)  # type: ignore[arg-type]
+    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path, bio_at_start=False)  # type: ignore[arg-type]
     chosen, first = runner._session_for(a_wake(room="lab:team", room_id="lab:c01"))
     assert first and runner.sessions == {"lab:c01": chosen}  # keyed by the stable id
     assert runner._session_for(a_wake(room="lab:team-renamed", room_id="lab:c01")) == (chosen, False)
@@ -721,7 +758,7 @@ async def test_a_renamed_room_keeps_its_session_the_handle_is_never_the_key(tmp_
 async def test_a_stop_during_the_backoff_ends_the_wait_at_once(tmp_path, capsys):
     stub = StubDoorbell()
     stub.polls = [OSError("connection refused")]  # then a 60 s wait, were it not for the stop
-    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path)  # type: ignore[arg-type]
+    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path, bio_at_start=False)  # type: ignore[arg-type]
     serving = asyncio.ensure_future(runner.serve(wait=0))
     await asyncio.sleep(0.1)
     runner.stop()
@@ -743,7 +780,7 @@ async def test_the_loop_stops_on_a_refused_token_and_waits_out_an_unreachable_ga
 
     stub.polls = [OSError("connection refused"), httpx.ConnectError("All connection attempts failed"), None,
                   DoorbellError(401, "bad token")]
-    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path)  # type: ignore[arg-type]
+    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path, bio_at_start=False)  # type: ignore[arg-type]
     assert await runner.serve(wait=0) == 1
     err = capsys.readouterr().err
     assert "polling again in 0 s" in err and "refuses the token" in err
