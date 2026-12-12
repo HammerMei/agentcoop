@@ -24,7 +24,9 @@ def test_no_arguments_or_help_prints_the_three_families(capsys):
     assert main([]) == 2
     err = capsys.readouterr().err
     assert "coop legacy <command>" in err and "read send done bio rooms attachment" in err and "start stop restart status" in err
-    assert main(["--help"]) == 0 and "coop legacy" in capsys.readouterr().out
+    assert main(["--help"]) == 0
+    out = capsys.readouterr().out
+    assert "coop legacy" in out and "coop [--config FILE] [--gateway URL --token T]" in out  # the agent's connection, before the command
 
 
 def test_an_agent_command_goes_to_the_agent_cli_with_its_arguments():
