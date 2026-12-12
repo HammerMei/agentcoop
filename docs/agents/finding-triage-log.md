@@ -2652,3 +2652,26 @@ Cost: one round (~15 min), 2 fixes (~15 min); 839 tests green.
 ### Codex round 2 (`3beebb7`)
 
 Clean: "Didn't find any major issues"; the security review found nothing. CI five green. Two rounds; six findings (two already fixed by the internal round before they landed), each fixed once; no chain.
+
+## PR #261 — `coop debug conversation --by post|turn|time`
+
+### Internal round (three lenses, before Codex; `0ed3f45` → `df8846a`)
+
+Three lenses on the first cut (grouping logic with synthetic logs; operator output on five real lab windows and the docs; test gaps by 21 mutants). Their findings overlapped heavily; consolidated to fourteen, all inside the increment ("the same window grouped by turn or by post"). Scored against the method: every one was `cheap` or `silent` with a cheap MAKE-IT-RIGHT, none went to the formula.
+
+- F1 (L2) the classifier's `→` named the first turn delivering the post to that bot, so a post decided on again after a restart (the rc incident, 2026-12-10 14:59) pointed at the turn that had failed 80 s earlier. True on a real window, silent. **FIX**: the first turn to start at or after the decision, among the turns in the output.
+- F2 (L2, L1) `platform_error` and the other bot+thread lines went to `other`; the `end` line dropped `error=`. The cause of a `backend_failure` sat 60 lines from the turn. True, silent (the new default lost what the time form showed between the turn's lines). **FIX**: the join set is every bot-only kind; `end` carries `error=` in all forms.
+- F3 (L2, L1, L3) a turn that began before the window: its `read` before the window too left `delivered` unknown, so it stood alone and not under its post; a `rule` before its first wake line in the window (the 19:20:03 case) went to `other`. True, reproduced twice on the lab log. **FIX**: the scan already parses every `turn_start` of the room's wakes; it now keeps them (`Window.turns`) and `_link` seeds from it; a bot's unattributed lines are adopted by the bot's next wake line when that is not a `turn_start`.
+- F4 (L1) `done_stale` after an `end` reopened the turn, so a later unsolicited send's rule joined it. True, rare, silent. **FIX**: a `done_stale` or any line of an ended wake opens nothing.
+- F5 (L1, L3) "(posted before the window)" was asserted whenever the block's first member was not the post line — a send or a notice before the post's line, the lab's own order — and the post line then printed under it. True on an ordinary path, in the default form. **FIX**: the head is the post member wherever it fell; the fallback says `(no post line in the window)`, which is what the log shows.
+- F6 (L2) posts with no line (before the window, or an older daemon's) got no text, and a `→ post X` could point at nothing. **FIX**: `Window.named_posts`; the grouped forms ask the daemon for every post they name, and every `sent_by` id gets a block.
+- F7 (L2, L1) `alone` turns and `other` printed last regardless of time; a post block's decisions came before its turns, so time ran backwards inside it. **FIX**: one sort by first time over post blocks and alone turns; a post block interleaves its lines and its turns by time.
+- F8 (L2) a turn cut by a restart looked finished in a block. **MAKE IT LOUD**: `(no end in the log)`.
+- F9 (L1) stamps lost the date when a followed turn crossed midnight. **FIX**: the format is chosen over the events' days too.
+- F10 (L1, pre-existing in #258) a followed turn's bot-only lines past `<to>` were dropped, so a followed turn's block never had its rules. In scope: the blocks are the thing it breaks. **FIX**: `read_window` tracks the followed turn still running and keeps its bot's lines; the scan keeps those kinds past the end.
+- F11 (L2) stamp column, `turn`/`wake` keyword, `(N events)` vs `, by post`, `classifier_call` noise, `wake=None`, `send … post=X → post X`, trailing spaces. **FIX**, all one-liners.
+- F12 (L2) docs: four claims the code did not meet (the `→`, the join, the `delivered` from `read`, "posted before"), the PR sample not the real window, the #257 CHANGELOG line describing the old default, `--json` help, stderr still saying "timeline". **FIX**.
+- F13 (L2, L1) a turn repeated verbatim under every post it got, unmarked; under a post whose decision added nobody it reads as a contradiction. **DROP**: the repeat is the owner's spec for this form ("repeat the same turn info, include the turn id"); the header's `delivered [...]` names the other posts. Reversal: the owner reads a catch-up turn's six copies and asks for a mark; revisit 2027-03-12.
+- F14 (L1) the fixture's `rule rate held` after a `turn_start` cannot be written by the daemon (`_hard_hold` returns before rule holds). **FIX**: an unsolicited send's `recipients complied`, which can; the fixture also gained a `typing` and a `rule` past the window's end for F10.
+
+Tests: six added (re-delivery arrow and a bot with no turn; platform error, orphan rule, `done_stale`; block heads and `(no post line)`; a restart with no end, `post=None`, `withdrawn`, a multi-line text at depth 1; a decision on a pre-window post; `--json --by time`), the goldens rewritten to the new column; 849 green. Cost: three lenses in parallel (~12 min), one rework (~90 min).
