@@ -2702,3 +2702,7 @@ Three inline findings, all P2; the security review completed with nothing. `chai
 - K7 (`debug.py:603`) a sent post with no `post` line and delivered nowhere had no time, so `first_time` fell back to the window's start and the reply sorted before its question. True for an older daemon's log. **FIX**: `sent_at`; the block sorts by its send.
 
 One test added, two extended; 853 green. Cost: one round (~8 min), three fixes (~20 min).
+
+### Codex round 3 (`1849f77`)
+
+Clean: "Didn't find any major issues". The security review did not complete on Codex's side (its own failure notice); re-asked on the log commit. CI five green. Three rounds, seven findings, each fixed once; `chain-check.py` final: one hit on our own fix in round 2, streak 1, no chain. Internal round before Codex: fourteen consolidated, thirteen fixed, one dropped (the turn repeated under each post it got — the form's spec).
