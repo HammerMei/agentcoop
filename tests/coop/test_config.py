@@ -104,6 +104,17 @@ def test_load_reads_yaml_and_an_empty_file_is_an_empty_config(tmp_path):
     path.write_text("- a list")
     with pytest.raises(ConfigError, match="not a mapping"):
         load(path, BASE)
+    # a key written twice: yaml.safe_load keeps the last and says nothing — a second
+    # `gateway:` block at the end of a file dropped the first one's `listen`
+    path.write_text("gateway:\n  listen: 0.0.0.0:7474\nservers: {}\ngateway:\n  tls: {cert: c.pem, key: k.pem}\n")
+    with pytest.raises(ConfigError, match="the key 'gateway' is written twice \\(lines 1 and 4\\)"):
+        load(path, BASE)
+    path.write_text("servers:\n  x:\n    type: rocketchat\n    url: u\n    url: v\n")
+    with pytest.raises(ConfigError, match="the key 'url' is written twice \\(lines 4 and 5\\)"):
+        load(path, BASE)  # in any mapping, not only the document's
+    path.write_text("? [a, b]\n: 1\n")
+    with pytest.raises(ConfigError, match="found unhashable key"):
+        load(path, BASE)  # a key YAML itself refuses is still its error, not a traceback
 
 
 @pytest.mark.parametrize("text, message", [

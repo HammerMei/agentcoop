@@ -30,7 +30,7 @@ from pathlib import Path
 import yaml
 
 from . import paths
-from .config import ConfigError
+from .config import ConfigError, read_yaml
 from .connectors.base import is_login_refused
 from .control import send_command
 from .fingerprint import fingerprint_of_file
@@ -312,7 +312,7 @@ def cmd_config_tls(args) -> int:
 
 def _read_yaml(path: Path) -> dict | None:
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+        raw = read_yaml(path.read_text(encoding="utf-8")) if path.exists() else {}
     except (OSError, yaml.YAMLError) as exc:
         print(f"[ERROR] {path}: {exc}", file=sys.stderr)
         return None

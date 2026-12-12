@@ -52,6 +52,7 @@ in a normal install is the runtime directory (``coop/paths.py``).
 
 from __future__ import annotations
 
+import collections.abc
 import ipaddress
 import math
 from dataclasses import dataclass, fields
@@ -227,11 +228,35 @@ class Config:
 # ── loading ─────────────────────────────────────────────────────────────────
 
 
+class _Loader(yaml.SafeLoader):
+    """``yaml.safe_load`` keeps the last of two equal keys in a mapping and says nothing:
+    a second ``gateway:`` block at the end of the file silently dropped the ``listen``
+    of the first. Here a key written twice is a YAML error naming it and its line."""
+
+    def construct_mapping(self, node, deep=False):
+        seen: dict = {}
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, collections.abc.Hashable):
+                continue  # the mapping's own construction refuses it, with YAML's wording
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"the key {key!r} is written twice (lines {seen[key]} and {key_node.start_mark.line + 1}); "
+                    "one of the two is silently lost", key_node.start_mark)
+            seen[key] = key_node.start_mark.line + 1
+        return super().construct_mapping(node, deep)
+
+
+def read_yaml(text: str) -> object:
+    """The document, with a key written twice in any mapping refused (:class:`yaml.YAMLError`)."""
+    return yaml.load(text, Loader=_Loader)
+
+
 def load(path: Path, base: Path | None = None) -> Config:
     base = path.parent if base is None else base
     try:
         with open(path, encoding="utf-8") as f:
-            raw = yaml.safe_load(f)
+            raw = read_yaml(f.read())
     except yaml.YAMLError as exc:
         raise ConfigError(f"{path}: not YAML: {exc}") from None
     if raw is None:
