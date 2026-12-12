@@ -8,11 +8,20 @@ import hashlib
 import ssl
 from pathlib import Path
 
+BEGIN, END = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"
+
 
 def fingerprint(cert_pem: str) -> str:
     """The certificate's SHA-256 fingerprint as ``openssl x509 -fingerprint -sha256``
-    prints it: upper-case hex pairs joined by colons."""
-    der = ssl.PEM_cert_to_DER_cert(cert_pem)
+    prints it: upper-case hex pairs joined by colons. Of the first certificate in the
+    text: a file ``load_cert_chain`` accepts may carry text before the block, the key
+    after it or the chain behind the leaf, and the leaf is what a client is shown."""
+    start = cert_pem.find(BEGIN)
+    end = cert_pem.find(END, start)
+    if start < 0 or end < 0:
+        raise ValueError(f"no {BEGIN} … {END} block in the certificate text "
+                         "(`openssl x509 -in <file> -out <file>` rewrites another label, TRUSTED or X509, as this one)")
+    der = ssl.PEM_cert_to_DER_cert(cert_pem[start:end + len(END)])
     digest = hashlib.sha256(der).hexdigest().upper()
     return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
 

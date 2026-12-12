@@ -87,7 +87,7 @@ def defaults() -> dict[str, str]:
 def parser() -> argparse.ArgumentParser:
     given = defaults()
     top = argparse.ArgumentParser(prog=PROG, description="the agent's side of the room")
-    top.add_argument("--gateway", default=given.get("gateway"), help="doorbell address (COOP_GATEWAY, or agent.toml)")
+    top.add_argument("--gateway", default=given.get("gateway"), help="gateway address (COOP_GATEWAY, or agent.toml)")
     top.add_argument("--token", default=given.get("token"), help="bearer token (COOP_TOKEN, or agent.toml)")
     top.add_argument("--transfer-timeout", type=float, default=float(given.get("transfer_timeout", "120")),
                      metavar="S", help="how long a file transfer may take, the gateway's transfer_timeout_seconds "

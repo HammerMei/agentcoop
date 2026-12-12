@@ -14,7 +14,7 @@ from coop.agent.client import HttpDoorbell
 from coop.config import Listen
 from coop.doorbell.tls import server_context
 from coop.errors import CertificateMismatch
-from coop.fingerprint import fingerprint_of_file, same_fingerprint
+from coop.fingerprint import fingerprint, fingerprint_of_file, same_fingerprint
 from coop.room.clock import AsyncioClock
 
 from .helpers import FAST, Doorbell, Sandbox
@@ -38,6 +38,13 @@ def test_the_fingerprint_matches_openssls_and_compares_loosely(cert):
     assert found == shown.strip().split("=", 1)[1]
     assert same_fingerprint(found, found.lower().replace(":", " ").strip())
     assert not same_fingerprint(found, "00" + found[2:])
+    # the shapes ``load_cert_chain`` serves: text before the block (``openssl x509
+    # -text``), the key behind it, a chain behind the leaf — the leaf's fingerprint, each
+    leaf, key = cert[0].read_text(), cert[1].read_text()
+    for text in ("Certificate:\n    Data:\n" + leaf, leaf + key, leaf + leaf.replace("MII", "MIJ", 1)):
+        assert fingerprint(text) == found
+    with pytest.raises(ValueError, match="no -----BEGIN CERTIFICATE"):
+        fingerprint(key)
 
 
 async def test_the_certificate_preflight_is_bounded_by_the_timeout(monkeypatch):

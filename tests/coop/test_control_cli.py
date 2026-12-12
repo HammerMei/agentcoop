@@ -87,12 +87,30 @@ async def test_a_stale_socket_file_is_replaced(tmp_path):
     shutil.rmtree(socket.parent, ignore_errors=True)
 
 
+def test_the_status_gateway_line_is_the_address_an_agent_host_writes_and_the_pin(monkeypatch, capsys):
+    """The scheme says whether the gateway serves TLS; the fingerprint follows when it does,
+    so the operator hands an agent host ``COOP_GATEWAY`` and ``COOP_FINGERPRINT`` from
+    ``coop status`` rather than from openssl."""
+    pin = "12:DB:3D:07:06:53:0B:02:E5:E7:6E:CC:46:88:60:32:39:DE:F1:B8:0E:58:87:DD:17:21:CD:3F:C7:0F:8F:8C"
+    for listening, fingerprint, lines in [
+        (None, None, ["gateway: not listening"]),
+        ("127.0.0.1:7474", None, ["gateway: http://127.0.0.1:7474"]),
+        ("::1:7474", None, ["gateway: http://[::1]:7474"]),  # `listen: localhost` binds this first on a dual-stack host
+        ("0.0.0.0:7474", pin, ["gateway: https://<this host>:7474", f"fingerprint: {pin}"]),  # as `config add agent` prints it
+    ]:
+        monkeypatch.setattr(cli, "_ask", lambda _cmd: {"listening": listening, "fingerprint": fingerprint, "servers": {},
+                                                       "health": {}, "agents": {}, "rooms": {}, "notes": [], "bio_max_age_days": 7})
+        assert cli.main(["status"]) == 0
+        assert capsys.readouterr().out.splitlines() == lines
+
+
 async def test_the_cli_prints_status_list_and_holds(daemon, capsys):
     svc, fc, control, _, _ = daemon
     await fc.human("c1", "H", "@a_bot hi")
     await settle()
     assert await asyncio.to_thread(cli.main, ["status"]) == 0
     out = capsys.readouterr().out
+    assert out.startswith("gateway: not listening\n")  # the fixture's service does not listen
     assert "server fake: bots a, b" in out and "agent a: offline, bio v0 (never)" in out and "room fake:team: a (a_bot)" in out
     assert "bot 'a'" not in out  # up: no line
     # a refused login waits for the operator: an [ERROR] on stderr; a reconnect heals: a [WARNING] on stdout
