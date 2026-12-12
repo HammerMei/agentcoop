@@ -349,6 +349,8 @@ def _address(listen: str, tls: bool) -> str:
     host, _, port = listen.rpartition(":")
     if host in ("0.0.0.0", "::", ""):
         host = "<this host>"
+    elif ":" in host and not host.startswith("["):  # the kernel's bound address is never bracketed
+        host = f"[{host}]"
     return f"{'https' if tls else 'http'}://{host}:{port}"
 
 

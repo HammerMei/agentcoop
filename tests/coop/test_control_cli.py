@@ -95,6 +95,7 @@ def test_the_status_gateway_line_is_the_address_an_agent_host_writes_and_the_pin
     for listening, fingerprint, lines in [
         (None, None, ["gateway: not listening"]),
         ("127.0.0.1:7474", None, ["gateway: http://127.0.0.1:7474"]),
+        ("::1:7474", None, ["gateway: http://[::1]:7474"]),  # `listen: localhost` binds this first on a dual-stack host
         ("0.0.0.0:7474", pin, ["gateway: https://<this host>:7474", f"fingerprint: {pin}"]),  # as `config add agent` prints it
     ]:
         monkeypatch.setattr(cli, "_ask", lambda _cmd: {"listening": listening, "fingerprint": fingerprint, "servers": {},
