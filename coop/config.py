@@ -52,7 +52,6 @@ in a normal install is the runtime directory (``coop/paths.py``).
 
 from __future__ import annotations
 
-import collections.abc
 import ipaddress
 import math
 from dataclasses import dataclass, fields
@@ -237,21 +236,24 @@ class _Loader(yaml.SafeLoader):
         # the scan runs here, on the node as written: flattening prepends the pairs a ``<<``
         # merges in, and a node reached through an alias is flattened once for each
         # reader, so a scan after it would take an inherited key and its override for
-        # two writings. A node is scanned once; ``<<`` itself is not a key.
+        # two writings. A node is scanned once. The scan constructs nothing: a key is
+        # the scalar as written (its resolved tag and its text), so no tag the mapping's
+        # own construction handles specially (``<<``, ``=``) can fail here first; ``<<``
+        # is not a key, a non-scalar key is left to that construction, and two spellings
+        # of one value (``1`` and ``0x1``) pass as before.
         scanned = self.__dict__.setdefault("_scanned", set())
         if node not in scanned:
             scanned.add(node)
-            seen: dict = {}
+            seen: dict[tuple[str, str], int] = {}
             for key_node, _ in node.value:
-                if key_node.tag == "tag:yaml.org,2002:merge":
+                if not isinstance(key_node, yaml.ScalarNode) or key_node.tag == "tag:yaml.org,2002:merge":
                     continue
-                key = self.construct_object(key_node)
-                if not isinstance(key, collections.abc.Hashable):
-                    continue  # the mapping's own construction refuses it, with YAML's wording
+                tag = "tag:yaml.org,2002:str" if key_node.tag == "tag:yaml.org,2002:value" else key_node.tag
+                key = (tag, key_node.value)
                 if key in seen:
                     raise yaml.constructor.ConstructorError(
-                        None, None, f"the key {key!r} is written twice (lines {seen[key]} and {key_node.start_mark.line + 1}); "
-                        "one of the two is silently lost", key_node.start_mark)
+                        None, None, f"the key {key_node.value!r} is written twice (lines {seen[key]} and "
+                        f"{key_node.start_mark.line + 1}); one of the two is silently lost", key_node.start_mark)
                 seen[key] = key_node.start_mark.line + 1
         super().flatten_mapping(node)
 
