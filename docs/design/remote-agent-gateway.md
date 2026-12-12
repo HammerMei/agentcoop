@@ -283,14 +283,19 @@ and bot, no room, thread or wake) is not shown, and a window across a room's ren
 shows the part after it.
 
 The order is the operator's question. `--by post` (the default) is one block per
-post: the post, the turn that sent it, the decision on it, then every turn it was
+post: the post, the turn that sent it, the decision on it (pointing at the turn
+each added bot got, the first to start at or after it), then every turn it was
 delivered in with that turn's lines under it — a turn delivered two posts stands
-under both. `--by turn` is one block per turn: its lines, the posts its sends made
-and the decisions those drew. A `rule` or `typing` line names its bot and no wake;
-it joins the bot's open turn. Both keep every line's stamp and list what joins
-neither a turn nor a post last, under `other`. `--by time` is one line per event in
-log order, the two bots' turns interleaved as they ran. `--json` writes one object
-per event, in time order, for scripts; it does not combine with a grouping.
+under both. A post the window names but has no line for (delivered in it, posted
+before it) gets a block too, its text fetched like any other. `--by turn` is one
+block per turn: its lines, the posts its sends made and the decisions those drew.
+A `rule`, `typing` or platform-error line names its bot and no wake; it joins the
+bot's open turn, and a turn that began before the window is known from its
+`turn_start` earlier in the log. A turn the log never saw end says so. Both forms
+keep every line's stamp and list what joins neither a turn nor a post last, under
+`other`. `--by time` is one line per event in log order, the two bots' turns
+interleaved as they ran. `--json` writes one object per event, in time order, for
+scripts; it does not combine with a grouping.
 
 Typing: the gateway sends the platform's typing indicator from the bot's account
 when the agent's poll picks up a wake, whatever its source, and again every few

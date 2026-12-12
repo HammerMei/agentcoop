@@ -75,7 +75,7 @@ def parser() -> argparse.ArgumentParser:
     conv.add_argument("--by", choices=("post", "turn", "time"), default=None,
                       help="the blocks: post (default: each post with the turns it was delivered in), "
                            "turn (each turn with the posts it made), time (one line per event, in order)")
-    conv.add_argument("--json", action="store_true", help="one JSON object per line, in time order, instead of the blocks")
+    conv.add_argument("--json", action="store_true", help="one JSON object per line, in time order (not with --by post|turn)")
     conv.add_argument("--log", type=Path, default=paths.LOG_FILE, help="the daemon's log (default: the runtime directory's coop.log)")
     conv.set_defaults(run=cmd_debug_conversation)
 
@@ -226,7 +226,7 @@ def cmd_reload(args) -> int:
 
 def cmd_debug_conversation(args) -> int:
     """The window from the log, the texts from the daemon; without the daemon the
-    timeline is the log's alone, said once on stderr."""
+    output is the log's alone, said once on stderr."""
     from .debug import parse_when, read_window
 
     if args.json and args.by in ("post", "turn"):
@@ -250,10 +250,11 @@ def cmd_debug_conversation(args) -> int:
         print(warning, file=sys.stderr)
     texts: dict[str, str | None] = {}
     errors: dict[str, str] = {}
-    if window.post_ids:
-        texts, errors, why = _post_texts(args.room, window.post_ids)
+    ids = window.post_ids if args.json or args.by == "time" else window.named_posts
+    if ids:
+        texts, errors, why = _post_texts(args.room, ids)
         if why is not None:
-            print(f"[WARNING] no post text ({why}); the timeline is the log's alone", file=sys.stderr)
+            print(f"[WARNING] no post text ({why}); the output is the log's alone", file=sys.stderr)
     out = _rendered(args, start, end, window, texts, errors)
     if out:
         print(out)
