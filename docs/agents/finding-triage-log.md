@@ -2652,3 +2652,9 @@ Cost: one round (~15 min), 2 fixes (~15 min); 839 tests green.
 ### Codex round 2 (`3beebb7`)
 
 Clean: "Didn't find any major issues"; the security review found nothing. CI five green. Two rounds; six findings (two already fixed by the internal round before they landed), each fixed once; no chain.
+
+## PR #260 — a post's fetch error names the exception type when httpx gives it no text
+
+### Codex round 1 (`153ada6`)
+
+Clean: "Didn't find any major issues". The security review did not complete on Codex's side (its own failure notice, not a finding); re-asked. CI five green. Four lines across two connectors, no internal lens round: the change is the form `cli.py` already uses.

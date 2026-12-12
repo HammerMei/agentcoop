@@ -341,9 +341,9 @@ class MattermostConnector:
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return None
-            raise PlatformError(f"{self.name}: post {post_id}: {exc}") from exc
+            raise PlatformError(f"{self.name}: post {post_id}: {str(exc) or type(exc).__name__}") from exc
         except httpx.HTTPError as exc:
-            raise PlatformError(f"{self.name}: post {post_id}: {exc}") from exc
+            raise PlatformError(f"{self.name}: post {post_id}: {str(exc) or type(exc).__name__}") from exc
 
     async def typing(self, username: str, room_id: str, thread: str | None, active: bool = True) -> None:
         """``user_typing`` has no stop: the client clears the indicator itself a few seconds

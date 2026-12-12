@@ -327,7 +327,10 @@ async def test_post_text_is_the_posts_message_now_none_for_a_404_and_a_platform_
     assert await connector.post_text("laomei_bot", post["id"]) == "first line\nsecond"
     assert await connector.post_text("laomei_bot", "p-gone") is None  # a 404: deleted (a 403, not the account's, is an error)
     mm.failure = httpx.ConnectError("down")
-    with pytest.raises(PlatformError, match="post p001: "):
+    with pytest.raises(PlatformError, match="post p001: down"):
+        await connector.post_text("laomei_bot", post["id"])
+    mm.failure = httpx.ReadError("")  # the kind httpx raises with no text of its own: the type says what happened
+    with pytest.raises(PlatformError, match="post p001: ReadError"):
         await connector.post_text("laomei_bot", post["id"])
     mm.failure = None
 

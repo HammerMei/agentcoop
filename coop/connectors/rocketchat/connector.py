@@ -411,9 +411,9 @@ class RocketChatConnector:
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in (400, 404):
                 return None
-            raise PlatformError(f"{self.name}: message {post_id}: {exc}") from exc
+            raise PlatformError(f"{self.name}: message {post_id}: {str(exc) or type(exc).__name__}") from exc
         except httpx.HTTPError as exc:
-            raise PlatformError(f"{self.name}: message {post_id}: {exc}") from exc
+            raise PlatformError(f"{self.name}: message {post_id}: {str(exc) or type(exc).__name__}") from exc
 
     async def typing(self, username: str, room_id: str, thread: str | None, active: bool = True) -> None:
         """The thread goes with the second frame as the method's ``extras``; the client keys
