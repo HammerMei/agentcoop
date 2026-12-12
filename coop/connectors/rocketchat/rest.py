@@ -286,6 +286,12 @@ class RocketChatREST:
             params["inclusive"] = "true"
         return (await self._json("GET", f"/{HISTORY[kind]}", params=params)).get("messages") or []
 
+    async def message(self, msg_id: str) -> dict:
+        """One message by id (``chat.getMessage``); 400 for one it does not have. A
+        deleted one is gone unless it was a thread's root or ``Message_ShowDeletedStatus``
+        is on: then it stays, ``t: 'rm'`` and its text emptied (``deleteMessage.ts``)."""
+        return (await self._json("GET", "/chat.getMessage", params={"msgId": msg_id})).get("message") or {}
+
     async def post_message(self, room_id: str, text: str, tmid: str | None = None) -> dict:
         payload: dict[str, Any] = {"roomId": room_id, "text": text}
         if tmid:

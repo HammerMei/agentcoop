@@ -227,6 +227,12 @@ class Connector(Protocol):
         have and ``PlatformError`` when it did not answer are raised by the first chunk."""
         ...
 
+    async def post_text(self, username: str, post_id: str) -> str | None:
+        """The post's text as the platform has it now, read by ``username``'s account;
+        ``None`` for a post the platform no longer has (deleted). ``PlatformError``
+        when it did not answer."""
+        ...
+
     async def typing(self, username: str, room_id: str, thread: str | None, active: bool = True) -> None:
         """The indicator in the room and, when given, in ``thread`` (both clients key it by
         thread: a frame for the thread shows in its pane, not in the room's view). ``active``

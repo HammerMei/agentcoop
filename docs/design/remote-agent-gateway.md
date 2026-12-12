@@ -269,6 +269,19 @@ per-watcher notification does. This covers the one transport in this increment.
 A push transport (MCP Events, A2A) gives the gateway no periodic request, so
 liveness for those is decided with them.
 
+Reading what happened: `coop debug conversation <handle> <from> <to> [--json]`
+prints one room's window as a timeline — each post with its text, the classifier's
+decision on it (who it added, each bot's reason), each turn from its wake to its
+end with the outcome and the post count, so a turn that posted nothing is a line,
+not an absence. The events are the daemon's log, where every trace event is one
+line; the text is the platform's as it is now, fetched through the daemon by a bot
+hosted in the room (`posts` on the control socket), `<deleted>` for a post the
+platform no longer has. A turn seen inside the window is followed to its end past
+`<to>`. Without the daemon the timeline is the log's alone, with a warning. An event
+the log cannot place in a room (a sweep, a cursor save: gateway and bot, no room,
+thread or wake) is not shown, and a window across a room's rename shows the part
+after it. `--json` writes one object per event for scripts.
+
 Typing: the gateway sends the platform's typing indicator from the bot's account
 when the agent's poll picks up a wake, whatever its source, and again every few
 seconds until the turn ends (`done`, the lease's expiry, the bot removed), so the

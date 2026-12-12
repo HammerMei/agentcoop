@@ -2618,3 +2618,33 @@ Clean: "Didn't find any major issues", reviewed commit `a10143f`. CI: ubuntu 3.1
 ### Codex round 5 (`7e7a69d`, and `a2ca187` the log commit)
 
 Clean on both: "Didn't find any major issues". CI five green. Five rounds; three findings (the rules race, its first fix's lower bound, the check left in flight on a refused token), each fixed once, no chain by the detector.
+
+## PR #258 — `coop debug conversation`
+
+### Internal round (three lenses, before Codex; `8080684`)
+
+Lenses: the log parser and window; the daemon side (connectors, service, control); the operator surface (CLI, renderers, tests, docs). 23 findings, 18 after de-duplication. Gate `cheap` took 15, two were dropped, one is a note. No blind rater: nothing was scored — every FIX passed the cheap gate on its own and both drops rest on checkable facts, not on a rate; the round is recorded as uncorroborated.
+
+FIX (cheap), by lens:
+- window: a thread the log never saw posted (backfilled after a restart) lost its wake-less events (`typing`, `rule`, `notice`): ids now also come from the room's `turn_start` lines (thread + delivered). A mistyped handle printed `(0 events)` and exit 0: `[WARNING] the log never names the room`. A cut-short trace line was a traceback: skipped and counted, one warning. A zoned time crashed in `_scan`: refused by `parse_when`. The "log begins at" warning took the first *trace* line; now the first stamped line. Past `<to>` a followed wake's reply post was not kept (only its `send`): kept in either line order. Past `<to>` every line was stored and parsed: only a wake's lines and the room's posts are.
+- daemon: Rocket.Chat keeps a deleted thread root (or any deleted post with `Message_ShowDeletedStatus`) as a `t: 'rm'` stub with an empty text, read from `deleteMessage.ts` — was `<empty>`, now `<deleted>`. Rocket.Chat's limiter (ten calls a minute per endpoint) made any window of eleven posts or more time out the whole answer at the CLI's 60 s, the ten texts already fetched discarded and the daemon's loop outliving the client: `post_texts` runs under a 50 s budget and marks the ids not reached. The control server read request lines at `asyncio`'s 64 KiB default (≈2,200 ids) and dropped the client past it: `limit=RESPONSE_LIMIT`. Mattermost's docstring said 404 for a post the account may not read; the server answers 403 (`GetPostIfAuthorized`): words fixed.
+- surface: the classifier line showed a reason only for the bots it added, so "add nobody" hid the 0.37/0.12 the operator came for: `not engineer (…), skeptic (…)`. The daemon's refusal (`unknown command 'posts'` from an older daemon, an unhosted handle) was reported as "did not answer" under an `[ERROR]` line from `_ask`: the command asks `send_command` itself and says which in one `[WARNING]`. Empty `--json` printed one blank line. A whitespace-only text was a blank `| ` line, now `<empty>`. The wake short form kept all thirteen digits of a production wake number: the last five. `--help` positionals named `room start end`, the docs `<handle> <from> <to>`: metavars. Tests added for each, plus multi-line text, the day heading across midnight, a tuple field and `text_error` in `--json`.
+
+DROP:
+- D1 `hosted[0]` reads the texts even when that bot's login is refused and another hosted bot is healthy. Consistent with the established path (`RoomLog` fetches files through `hosted[0]`); the failure is loud (`<not fetched: … 401 …>` on every post, `coop status` says LOGIN_REFUSED). Reversal: an operator hits it in production with a second healthy bot in the room. Revisit 2027-03-12.
+- D2 `_posts`'s `except KeyError` would turn a missing `connector._bots[username]` into a bare `[ERROR] <username>`. Traced unreachable: a bot is hosted only after `add_bot` returned and unhosted before `remove_bot`; the swap writes the entry with no absent window. `cannot-occur` (unreachable).
+
+Note: `sweep`/`turn_held`/`done_stale` are logged at DEBUG under an INFO root, so they are never in the file; the design paragraph's "cannot place in a room" is the reason for the kinds that are.
+
+Cost: three lenses in parallel (~10 min), fixes ~40 min; 838 tests green.
+
+### Codex round 1 (`007cc3e`; two of the four landed on `8080684`, the push before the internal fixes)
+
+Four inline findings; `chain-check.py`: round 2 shows 2 findings on our own last fix, streak 1 (the internal round's commit), no chain.
+
+- K1 (P2, `cli.py:248`, on `8080684`) the control server's 64 KiB request line. Already fixed in `887f098` (internal round, `limit=RESPONSE_LIMIT`); replied with the commit, resolved.
+- K2 (P2, `debug.py:52`, on `8080684`) a zoned time crashes the comparison. Already fixed in `887f098` (`parse_when` refuses a zone); replied, resolved.
+- K3 (P2, `debug.py:152`) `_scan`'s wake check was the substring `w-<handle>-`, so `mm:product` took `mm:product-design`'s wakes: their threads and delivered posts went into `ids`, the room was marked as named, and a log of the other room alone gave a non-empty timeline without the warning. True, silent (the internal lens had checked the prefix case in `read_window` and in the `room='…'` mark, not in the scan's new `is_wake`). `cheap` → **FIX**: the scan matches the whole `wake='w-<handle>-<digits>'`; a test with the two handles.
+- K4 (P2, `debug.py:108`) a reply post whose line came before its `send`, past `<to>`, was appended at the send's position, after any event of another followed wake in between: the timeline reversed the log's order. True, silent. `cheap` → **FIX**: the post goes back into its place by time (`insort_left`: an equal stamp's line was the earlier one); the test adds the intervening wake.
+
+Cost: one round (~15 min), 2 fixes (~15 min); 839 tests green.
