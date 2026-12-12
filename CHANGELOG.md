@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **coop** — a post `coop debug conversation` could not fetch names the error: an httpx error that carries no text of its own (`ReadError`, as a connection dropped mid-read) rendered as `<not fetched: mm-lab: post …: >`; the type now stands in for the missing text.
+
 ### Added
 - **coop** — `coop debug conversation --by post|turn|time`: the window in blocks. `--by post` (now the default) is one block per post — the post and its text, the turn that sent it, the classifier's decision on it pointing at the turn each added bot got, then every turn the post was delivered in with that turn's lines under it; a post the window names but has no line for gets a block and its text too. `--by turn` is one block per turn with the posts its sends made. `--by time` is the one-line-per-event form, as before, now headed `turn #…` like the blocks. A `rule`, `typing` or platform-error line joins its bot's open turn (a turn that began before the window included); a failed turn's `end` line carries its `error=`; a turn the log never saw end says so; what joins no turn or post is listed last under `other`. `--json` stays one object per event in time order and refuses a grouping. (#259)
 - **coop** — `coop debug conversation <handle> <from> <to> [--json]`: one room's window as a timeline (now `--by time`; see #259 above) — each post with its text, the classifier's decision on it with each bot's reason, each turn from its wake to its end with the outcome and the post count, so a turn that posted nothing is a line. The events are read back from the daemon's log (`coop.trace` lines); the texts come through the daemon, read by a bot hosted in the room (`posts` on the control socket), `<deleted>` for a post the platform no longer has. A turn seen inside the window is followed to its end; without the daemon the timeline is the log's alone, with a warning. (#257)
