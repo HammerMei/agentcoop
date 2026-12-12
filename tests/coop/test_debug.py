@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from coop import cli
-from coop.debug import json_lines, parse_when, read_window, timeline
+from coop.debug import grouped, json_lines, parse_when, read_window, timeline
 from coop.room.trace import TraceEvent, parse_described
 
 HANDLE = "mm-lab:product"
@@ -252,6 +252,143 @@ def test_the_json_form_is_one_object_per_event_with_the_text_on_a_post(log):
                            "answered": []}
 
 
+# ── the grouped forms ───────────────────────────────────────────────────────
+
+
+def test_by_turn_is_one_block_per_turn_holding_its_posts_and_their_decisions_with_the_turn_each_decision_woke(log):
+    window = read_window(log, HANDLE, at("19:27:10"), at("19:27:14"))
+    out = grouped(HANDLE, at("19:27:10"), at("19:27:14"), window, {"p1": "hi", "p2": None}, {}, "turn")
+    assert out.splitlines() == [
+        "mm-lab:product  2026-12-11 19:27:10 .. 2026-12-11 19:27:14  (13 events, by turn)",
+        "",
+        "19:27:10.441  post  p1  glin  in p0  @engineer",
+        "              | hi",
+        "  19:27:10.598  classifier  on p1  add engineer (p(add or revise)=0.66)  not skeptic (p(add or revise)=0.12)  → engineer #7",
+        "",
+        "19:27:10.600  turn #7  engineer  addressed  thread p0  delivered [p1]",
+        "  19:27:11.000  lease  expires_at=1797046335.4",
+        "  19:27:12.000  read  delivered=[p1]",
+        "  19:27:13.000  send  thread=p0  post=p2",
+        "  19:27:13.001  post  p2  engineer  in p0",
+        "                | <deleted>",
+        "  19:27:13.100  end  normal  posts=1",
+        "  19:27:13.200  classifier  on p2  add skeptic (p(add or revise)=0.54)  → skeptic #8",
+        "",
+        "19:27:13.300  turn #8  skeptic  picked  thread p0  delivered [p2]",
+        "  19:27:13.400  rule  rate  held  thread p0",  # no wake on a rule line: the bot's open turn
+        "  19:27:31.000  lease  expires_at=1797046355.0",
+        "  19:27:40.000  end  normal  posts=0",
+    ]
+
+
+def test_by_post_is_one_block_per_post_with_the_turn_that_sent_it_its_decision_and_the_turns_it_was_delivered_in(log):
+    window = read_window(log, HANDLE, at("19:27:10"), at("19:27:14"))
+    out = grouped(HANDLE, at("19:27:10"), at("19:27:14"), window, {"p1": "hi", "p2": None}, {}, "post")
+    assert out.splitlines() == [
+        "mm-lab:product  2026-12-11 19:27:10 .. 2026-12-11 19:27:14  (13 events, by post)",
+        "",
+        "19:27:10.441  post  p1  glin  in p0  @engineer",
+        "              | hi",
+        "  19:27:10.598  classifier  on p1  add engineer (p(add or revise)=0.66)  not skeptic (p(add or revise)=0.12)  → engineer #7",
+        "  19:27:10.600  turn #7  engineer  addressed  thread p0  delivered [p1]",
+        "    19:27:11.000  lease  expires_at=1797046335.4",
+        "    19:27:12.000  read  delivered=[p1]",
+        "    19:27:13.000  send  thread=p0  post=p2  → post p2",
+        "    19:27:13.100  end  normal  posts=1",
+        "",
+        "19:27:13.001  post  p2  engineer  in p0  ← turn #7",
+        "              | <deleted>",
+        "  19:27:13.200  classifier  on p2  add skeptic (p(add or revise)=0.54)  → skeptic #8",
+        "  19:27:13.300  turn #8  skeptic  picked  thread p0  delivered [p2]",
+        "    19:27:13.400  rule  rate  held  thread p0",
+        "    19:27:31.000  lease  expires_at=1797046355.0",
+        "    19:27:40.000  end  normal  posts=0",
+    ]
+
+
+OVERLAP = "\n".join([  # two turns at once: a turn delivered two posts, one of them from before the window; a rule with no turn open
+    f"{stamp('19:00:00,100')} INFO coop.trace: post room='mm-lab:product' id='q2' thread='q1' author='glin' post_kind='human' mentions=[]",
+    f"{stamp('19:00:00,200')} INFO coop.trace: turn_start gateway='coop' bot='a' source='picked' thread='q1' exempt=False delivered=['q1', 'q2'] wake='w-mm-lab:product-1'",
+    f"{stamp('19:00:00,300')} INFO coop.trace: read gateway='coop' bot='b' wake='w-mm-lab:product-2' delivered=['q1']",
+    f"{stamp('19:00:00,400')} INFO coop.trace: rule gateway='coop' bot='a' thread='q1' mechanism='hinted_thread' outcome='complied'",
+    f"{stamp('19:00:00,500')} INFO coop.trace: rule gateway='coop' bot='b' thread='q1' mechanism='must_reply' outcome='complied'",
+    f"{stamp('19:00:00,600')} INFO coop.trace: turn_end gateway='coop' bot='b' wake='w-mm-lab:product-2' outcome='normal' posts=0 attachments=0 fetched=0 answered=['q1']",
+    f"{stamp('19:00:00,700')} INFO coop.trace: turn_end gateway='coop' bot='a' wake='w-mm-lab:product-1' outcome='backend_failure' posts=0 attachments=0 fetched=0 error='lease expired'",
+    f"{stamp('19:00:00,800')} INFO coop.trace: rule gateway='coop' bot='a' thread='q1' mechanism='recipients' outcome='violated'",
+    f"{stamp('19:00:00,900')} INFO coop.trace: turn_start gateway='coop' bot='a' source='catch-up' thread='q1' exempt=False delivered=[] wake='w-mm-lab:product-3'",
+]) + "\n"
+
+
+def test_by_turn_keeps_two_overlapping_turns_apart_each_with_its_own_rules_and_lists_what_joins_no_turn_last(tmp_path):
+    path = tmp_path / "coop.log"
+    path.write_text(OVERLAP)
+    window = read_window(path, HANDLE, at("19:00"), at("19:01"))
+    lines = grouped(HANDLE, at("19:00"), at("19:01"), window, {}, {}, "turn").splitlines()
+    assert lines[1:] == [
+        "",
+        "19:00:00.100  post  q2  glin  in q1",
+        "",
+        "19:00:00.200  turn #1  a  picked  thread q1  delivered [q1, q2]",
+        "  19:00:00.400  rule  hinted_thread  complied  thread q1",
+        "  19:00:00.700  end  backend_failure  posts=0",
+        "",
+        "turn #2  b  (began before the window)  delivered [q1]",
+        "  19:00:00.300  read  delivered=[q1]",
+        "  19:00:00.500  rule  must_reply  complied  thread q1",
+        "  19:00:00.600  end  normal  posts=0",
+        "",
+        "19:00:00.900  turn #3  a  catch-up  thread q1  delivered []",
+        "",
+        "other",
+        "  19:00:00.800  rule  bot='a'  thread=q1  mechanism='recipients'  outcome='violated'",  # after a's end, before its next turn
+    ]
+    assert sum(1 for line in lines if line.startswith(("19:", "  19:", "turn ", "other"))) == len(window.events) + 2  # each event once, two headers
+
+
+def test_by_post_shows_a_turn_under_each_post_it_got_a_post_from_before_the_window_and_a_turn_delivered_nothing_alone(tmp_path):
+    path = tmp_path / "coop.log"
+    path.write_text(OVERLAP)
+    window = read_window(path, HANDLE, at("19:00"), at("19:01"))
+    lines = grouped(HANDLE, at("19:00"), at("19:01"), window, {"q2": "second"}, {}, "post").splitlines()
+    assert lines[1:] == [
+        "",
+        "19:00:00.100  post  q2  glin  in q1",
+        "              | second",
+        "  19:00:00.200  turn #1  a  picked  thread q1  delivered [q1, q2]",
+        "    19:00:00.400  rule  hinted_thread  complied  thread q1",
+        "    19:00:00.700  end  backend_failure  posts=0",
+        "",
+        "post  q1  (posted before the window)",
+        "  19:00:00.200  turn #1  a  picked  thread q1  delivered [q1, q2]",
+        "    19:00:00.400  rule  hinted_thread  complied  thread q1",
+        "    19:00:00.700  end  backend_failure  posts=0",
+        "  turn #2  b  (began before the window)  delivered [q1]",
+        "    19:00:00.300  read  delivered=[q1]",
+        "    19:00:00.500  rule  must_reply  complied  thread q1",
+        "    19:00:00.600  end  normal  posts=0",
+        "",
+        "19:00:00.900  turn #3  a  catch-up  thread q1  delivered []",
+        "",
+        "other",
+        "  19:00:00.800  rule  bot='a'  thread=q1  mechanism='recipients'  outcome='violated'",
+    ]
+
+
+def test_a_grouped_window_across_days_dates_its_stamps(tmp_path):
+    path = tmp_path / "coop.log"
+    path.write_text("\n".join([
+        f"{stamp('23:59:59,000')} INFO coop.trace: post room='mm-lab:product' id='p1' thread='p1' author='glin' post_kind='human' mentions=[]",
+        "2026-12-12 00:00:00,100 INFO coop.trace: turn_start gateway='coop' bot='a' source='picked' thread='p1' exempt=False delivered=['p1'] wake='w-mm-lab:product-1'",
+    ]) + "\n")
+    end = datetime.fromisoformat("2026-12-12T00:01")
+    window = read_window(path, HANDLE, at("23:59"), end)
+    assert grouped(HANDLE, at("23:59"), end, window, {"p1": "x"}, {}, "post").splitlines()[2:] == [
+        "12-11 23:59:59.000  post  p1  glin",
+        "                    | x",
+        "  12-12 00:00:00.100  turn #1  a  picked  thread p1  delivered [p1]",
+    ]
+
+
 # ── the times ───────────────────────────────────────────────────────────────
 
 
@@ -287,10 +424,21 @@ def test_the_command_reads_the_log_asks_the_daemon_for_the_texts_and_prints_the_
     assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T19:27:10", "2026-12-11T19:27:14", "--log", str(log)]) == 0
     out, err = capsys.readouterr()
     assert asked == [{"cmd": "posts", "room": HANDLE, "ids": ["p1", "p2"]}] and err == ""
-    assert "              | hello engineer" in out and "              | <deleted>" in out and "end #8  normal  posts=0" in out
+    assert "              | hello engineer" in out and "              | <deleted>" in out and "    19:27:40.000  end  normal  posts=0" in out
+    assert out.splitlines()[0].endswith("(13 events, by post)") and "  19:27:13.300  turn #8  skeptic  picked" in out
+    assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T19:27:10", "2026-12-11T19:27:14", "--log", str(log), "--by", "time"]) == 0
+    out, _ = capsys.readouterr()
+    assert out.splitlines()[0].endswith("(13 events)") and "19:27:40.000    skeptic  end #8  normal  posts=0" in out
+    assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T19:27:10", "2026-12-11T19:27:14", "--log", str(log), "--by", "turn"]) == 0
+    out, _ = capsys.readouterr()
+    assert out.splitlines()[0].endswith("(13 events, by turn)") and "\n19:27:13.300  turn #8  skeptic  picked" in out
     assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T19:27:10", "2026-12-11T19:27:14", "--log", str(log), "--json"]) == 0
     out, _ = capsys.readouterr()
     assert json.loads(out.splitlines()[0])["text"] == "hello engineer"
+    for by in ("post", "turn"):
+        assert cli.main(["debug", "conversation", HANDLE, "19:27:10", "19:27:14", "--log", str(log), "--json", "--by", by]) == 2
+        _, err = capsys.readouterr()
+        assert err == f"[ERROR] --json is one line per event in time order; it does not go with --by {by}\n"
 
 
 def test_without_the_daemon_or_refused_by_it_the_timeline_is_the_logs_alone_with_one_warning_saying_which(log, monkeypatch, capsys):
@@ -298,7 +446,7 @@ def test_without_the_daemon_or_refused_by_it_the_timeline_is_the_logs_alone_with
     assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T19:27:10", "2026-12-11T19:27:14", "--log", str(log)]) == 0
     out, err = capsys.readouterr()
     assert err.startswith("[WARNING] no post text (cannot reach the daemon at ") and err.endswith("); the timeline is the log's alone\n")
-    assert "19:27:10.441  post  p1  glin  in p0  @engineer\n19:27:10.598  classifier" in out
+    assert "19:27:10.441  post  p1  glin  in p0  @engineer\n  19:27:10.598  classifier" in out  # no text line under the post
     daemon_says(monkeypatch, {"ok": False, "error": "unknown command 'posts'"})  # a daemon from before this command
     assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T19:27:10", "2026-12-11T19:27:14", "--log", str(log)]) == 0
     assert capsys.readouterr().err == "[WARNING] no post text (the daemon refused: unknown command 'posts'); the timeline is the log's alone\n"
@@ -315,7 +463,7 @@ def test_an_empty_window_prints_no_json_line_and_a_handle_the_log_never_names_is
     assert out == "" and err == "[WARNING] the log never names the room 'mm-lab:prodcut'; the handle is as `coop list` shows it\n"
     assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T19:29", "2026-12-11T19:30", "--log", str(log)]) == 0
     out, err = capsys.readouterr()
-    assert out.endswith("(0 events)\n") and err == ""  # a quiet window of a room the log knows: nothing to warn about
+    assert out.endswith("(0 events, by post)\n") and err == ""  # a quiet window of a room the log knows: nothing to warn about
 
 
 def test_a_bad_time_a_backwards_window_and_a_missing_log_are_errors(log, monkeypatch, capsys):
@@ -332,4 +480,4 @@ def test_a_window_before_the_log_warns_on_stderr_and_still_exits_0(log, monkeypa
     daemon_says(monkeypatch)
     assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T18:00", "2026-12-11T19:00", "--log", str(log)]) == 0
     out, err = capsys.readouterr()
-    assert err.startswith("[WARNING] the log begins at") and out.endswith("(0 events)\n")
+    assert err.startswith("[WARNING] the log begins at") and out.endswith("(0 events, by post)\n")
