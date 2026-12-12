@@ -771,6 +771,35 @@ def test_the_connection_defaults_come_from_agent_toml_under_the_environment(tmp_
     assert cli.defaults()["token"] == "from-env"
     args = cli.parser().parse_args(["read", "--room", "r"])
     assert (args.gateway, args.token, args.transfer_timeout) == ("http://g:1", "from-env", 300.0)
+    # --config names another file: a second agent on the host, with no variable set
+    second = tmp_path / "second.toml"
+    with pytest.raises(SystemExit):
+        cli.defaults(second)  # a file the operator named must be there, where the default's absence is nothing
+    second.write_text('[connection]\ngateway = "http://h:2"\ntoken = "u"\n')
+    assert cli.defaults(second) == {"gateway": "http://h:2", "token": "from-env"}  # the variable still wins
+    monkeypatch.delenv("COOP_TOKEN")
+    argv = ["--config", str(second), "read", "--room", "r"]
+    assert cli.config_flag(argv) == second and cli.config_flag(["read", "--room", "r"]) is None
+    args = cli.parser(cli.config_flag(argv)).parse_args(argv)
+    assert (args.config, args.gateway, args.token) == (second, "http://h:2", "u")
+    assert cli.config_flag(["--config=" + str(second), "read", "--room", "r"]) == second
+    # a command's own option is not the flag by abbreviation: `send --con mute=a` is --control
+    assert cli.config_flag(["send", "--wake", "w", "--con", "mute=a", "hi"]) is None
+    assert cli.config_flag(["read", "--config", str(second), "--room", "r"]) is None  # after the command: a usage error
+    # the child of `coop agent run` is given the whole connection and opens no file: the
+    # default file is another agent's when the utility ran with --config
+    (tmp_path / "agent.toml").write_text("[connection\nbroken")
+    env = cli.child_env(args)
+    assert env["COOP_FINGERPRINT"] == "" and env["COOP_GATEWAY"] == "http://h:2"
+    for key, value in env.items():
+        if key != "PATH":
+            monkeypatch.setenv(key, value)
+    assert cli.defaults() == {"gateway": "http://h:2", "token": "u", "fingerprint": "", "transfer_timeout": "120.0"}
+    assert cli.parser().parse_args(["read", "--room", "r"]).fingerprint == ""  # run() pins nothing on it
+    # a usage error with --config stands is said without reading the default file
+    with pytest.raises(SystemExit) as exit_:
+        cli.usage_error("send: text needs --to")
+    assert exit_.value.code == 2
 
 
 def test_a_plain_http_gateway_off_loopback_is_the_utilitys_to_say_once():

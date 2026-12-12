@@ -42,6 +42,21 @@ async def test_read_prints_the_reminder_the_hint_and_the_posts(sb, coop, capsys)
     assert out[-2:] == ["[t1] #p1 b (agent): a bot speaks", "[t1] #p2 H (owner, trigger): @a hello"]
 
 
+async def test_the_connection_file_named_by_config_carries_the_whole_connection(sb, capsys, tmp_path, monkeypatch):
+    """A second agent on the host runs with its own file and no ``COOP_*`` variable set."""
+    for key in ("COOP_GATEWAY", "COOP_TOKEN", "COOP_FINGERPRINT", "COOP_TRANSFER_TIMEOUT"):
+        monkeypatch.delenv(key, raising=False)
+    await sb.human("news")
+    async with Doorbell(sb.gateway, TOKENS) as doorbell:
+        second = tmp_path / "second.toml"
+        second.write_text(f'[connection]\ngateway = "{doorbell.url}"\ntoken = "tok-b"\n')
+        assert await run(["--config", str(second), "read", "--room", "team"]) == 0
+        assert capsys.readouterr().out.splitlines() == ["[main] #p1 H (owner): news"]
+        with pytest.raises(SystemExit):  # as a malformed file: the CLI exits 1 with the error line
+            await run(["--config", str(tmp_path / "missing.toml"), "read", "--room", "team"])
+        assert capsys.readouterr().err.startswith(f"[ERROR] {tmp_path / 'missing.toml'}: ")
+
+
 async def test_read_by_room_prints_the_posts_after_the_cursor(sb, coop, capsys):
     await sb.human("news")
     assert await coop("read", "--room", "team") == 0

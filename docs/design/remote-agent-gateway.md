@@ -542,7 +542,9 @@ How the utility runs, `coop agent run`:
 - Its connection is the agent CLI's (`--gateway`, `--token`, `--fingerprint`,
   `--transfer-timeout`, or their `COOP_*` variables), and `~/.coop/agent.toml`
   holds the same four as defaults, so neither the operator's shell nor a service
-  unit carries the token on a command line. The child command gets them as the
+  unit carries the token on a command line. `--config FILE` names another such
+  file: two agents on one host each run with their own, and a file named must be
+  there. The child command gets them as the
   `COOP_*` variables in its environment, and the utility's own directory on
   `PATH`, so the bare `coop read --wake …` the wake text names works; the token
   is never in the command line or the wake text.

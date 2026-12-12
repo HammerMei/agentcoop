@@ -13,9 +13,10 @@ coop agent bio  --kind claude|opencode|codex [--timeout S] [--program P] [--work
 ```
 
 They are the ``coop`` binary's agent family (coop/entry.py); ``python -m coop <command>`` is the same.
-The gateway address and the token come from ``--gateway`` / ``--token`` or the
+The gateway address and the token come from ``--gateway`` / ``--token``, the
 environment (``COOP_GATEWAY``, ``COOP_TOKEN``; ``COOP_TRANSFER_TIMEOUT`` matches the gateway's
-``transfer_timeout_seconds`` when it is raised above 120). A failure prints one ``[ERROR]`` line
+``transfer_timeout_seconds`` when it is raised above 120) or the connection file,
+``~/.coop/agent.toml`` or the one ``--config`` names. A failure prints one ``[ERROR]`` line
 on stderr and exits 1; a usage error exits 2. A ``send`` a room that does not enforce
 let through against a rule prints a ``[WARNING]`` line per rule and exits 0.
 """
@@ -35,6 +36,7 @@ import sys
 import tomllib
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import NoReturn
 from urllib.parse import urlsplit
 
 import httpx
@@ -58,42 +60,71 @@ PROG = "coop"
 
 
 AGENT_TOML = Path.home() / ".coop" / "agent.toml"
+CONNECTION_KEYS = ("gateway", "token", "fingerprint", "transfer_timeout")
 
 
-def defaults() -> dict[str, str]:
-    """The connection: the ``COOP_*`` variables, else ``~/.coop/agent.toml``'s
-    ``[connection]`` (``gateway``, ``token``, ``fingerprint``, ``transfer_timeout``),
-    so a service unit carries no token on its command line (design §3.4)."""
-    found: dict[str, str] = {}
+def defaults(config: Path | None = None) -> dict[str, str]:
+    """The connection: the ``COOP_*`` variables, and for what they leave out the
+    ``[connection]`` table (``gateway``, ``token``, ``fingerprint``, ``transfer_timeout``)
+    of the connection file, ``~/.coop/agent.toml`` or the one ``--config`` names in
+    its place, so a service unit carries no token on its command line (design §3.4);
+    two agents on one host each name their own file. The file is not read when the
+    variables cover all four: the child of ``coop agent run`` gets them so and never
+    opens the file the utility was not given."""
+    path = AGENT_TOML if config is None else config
+    found = {key: value for key in CONNECTION_KEYS if (value := os.environ.get(f"COOP_{key.upper()}")) is not None}
+    if len(found) == len(CONNECTION_KEYS):
+        return found
     try:
-        section = tomllib.loads(AGENT_TOML.read_text()).get("connection", {})
-    except OSError:  # no file: nothing to read
-        section = {}
+        section = tomllib.loads(path.read_text()).get("connection", {})
+    except OSError as exc:
+        if config is not None:  # a file the operator named must be there
+            print(f"[ERROR] {path}: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
+        section = {}  # no file: nothing to read
     except tomllib.TOMLDecodeError as exc:  # a malformed one is an error, said as the CLI says errors
-        print(f"[ERROR] {AGENT_TOML}: {exc}", file=sys.stderr)
+        print(f"[ERROR] {path}: {exc}", file=sys.stderr)
         raise SystemExit(1) from None
     if not isinstance(section, dict):
-        print(f"[ERROR] {AGENT_TOML}: [connection] must be a table", file=sys.stderr)
+        print(f"[ERROR] {path}: [connection] must be a table", file=sys.stderr)
         raise SystemExit(1)
-    for key in ("gateway", "token", "fingerprint", "transfer_timeout"):
-        value = os.environ.get(f"COOP_{key.upper()}")
-        if value is None and isinstance(section.get(key), (str, int, float)):
-            value = str(section[key])
-        if value is not None:
-            found[key] = value
+    for key in CONNECTION_KEYS:
+        if key not in found and isinstance(section.get(key), (str, int, float)):
+            found[key] = str(section[key])
     return found
 
 
-def parser() -> argparse.ArgumentParser:
-    given = defaults()
+def config_flag(argv: list[str] | None) -> Path | None:
+    """``--config`` is read before the parser is built: its file supplies the defaults.
+    Only the words before the command are looked at (``coop --config F read …``), so a
+    command's own option is never taken for it by abbreviation."""
+    argv = sys.argv[1:] if argv is None else argv
+    i = 0
+    while i < len(argv) and argv[i].startswith("-") and argv[i] not in ("-h", "--help"):
+        i += 1 if "=" in argv[i] else 2  # ``--opt value`` takes two words, ``--opt=value`` one
+    pre = argparse.ArgumentParser(prog=PROG, add_help=False)
+    pre.add_argument("--config", type=Path)
+    return pre.parse_known_args(argv[:i])[0].config
+
+
+def usage_error(message: str) -> NoReturn:
+    """A usage error (exit 2) said without reading the connection file again."""
+    argparse.ArgumentParser(prog=PROG).error(message)
+
+
+def parser(config: Path | None = None) -> argparse.ArgumentParser:
+    given = defaults(config)
     top = argparse.ArgumentParser(prog=PROG, description="the agent's side of the room")
-    top.add_argument("--gateway", default=given.get("gateway"), help="gateway address (COOP_GATEWAY, or agent.toml)")
-    top.add_argument("--token", default=given.get("token"), help="bearer token (COOP_TOKEN, or agent.toml)")
+    top.add_argument("--config", type=Path, default=config, metavar="FILE",
+                     help="the connection file, [connection] with gateway, token, fingerprint, transfer_timeout "
+                          "(default ~/.coop/agent.toml); the COOP_* variables and the options below win over it")
+    top.add_argument("--gateway", default=given.get("gateway"), help="gateway address (COOP_GATEWAY, or the connection file)")
+    top.add_argument("--token", default=given.get("token"), help="bearer token (COOP_TOKEN, or the connection file)")
     top.add_argument("--transfer-timeout", type=float, default=float(given.get("transfer_timeout", "120")),
                      metavar="S", help="how long a file transfer may take, the gateway's transfer_timeout_seconds "
                      "(COOP_TRANSFER_TIMEOUT, default 120)")
     top.add_argument("--fingerprint", default=given.get("fingerprint"),
-                     help="the gateway certificate's SHA-256 fingerprint to pin (COOP_FINGERPRINT, or agent.toml)")
+                     help="the gateway certificate's SHA-256 fingerprint to pin (COOP_FINGERPRINT, or the connection file)")
     sub = top.add_subparsers(dest="command", required=True)
 
     read = sub.add_parser("read", help="the hint and the posts of a wake, or a room's posts after the cursor")
@@ -165,11 +196,12 @@ def main(argv: list[str] | None = None) -> int:
 
 
 async def run(argv: list[str] | None = None) -> int:
-    args = parser().parse_args(argv)
+    config = config_flag(argv)
+    args = parser(config).parse_args(argv)
     if not args.gateway or not args.token:
-        parser().error("--gateway and --token (or COOP_GATEWAY and COOP_TOKEN) are required")
+        usage_error("--gateway and --token (or COOP_GATEWAY and COOP_TOKEN) are required")
     try:
-        async with HttpDoorbell(args.gateway, args.token, fingerprint=args.fingerprint,
+        async with HttpDoorbell(args.gateway, args.token, fingerprint=args.fingerprint or None,
                                 transfer_timeout=args.transfer_timeout) as doorbell:
             return await COMMANDS[args.command](doorbell, args)
     except (DoorbellError, NoLiveLease, InvalidReply, RefusedSend, RefusedPost, RefusedAttachment, AttachmentRefused,
@@ -184,7 +216,7 @@ async def run(argv: list[str] | None = None) -> int:
 async def cmd_read(doorbell: HttpDoorbell, args) -> int:
     trigger = None
     if args.wake is not None and (args.after is not None or args.last is not None):
-        parser().error("read --after and --last go with --room")
+        usage_error("read --after and --last go with --room")
     if args.wake is not None:
         wake, posts = await doorbell.read(args.wake)
         trigger = wake.trigger.post_id if wake.trigger is not None else None
@@ -205,14 +237,14 @@ async def cmd_send(doorbell: HttpDoorbell, args) -> int:
     text = text.strip() if text else None
     control = parse_controls(args.control) if args.control else None
     if text is None and control is None and not args.attach:
-        parser().error("send: text, --control or --attach")
+        usage_error("send: text, --control or --attach")
     for path in args.attach:
         if not path.is_file():
-            parser().error(f"send --attach: no file {path}")
+            usage_error(f"send --attach: no file {path}")
     if text is not None and not args.to:
-        parser().error("send: text needs --to")
+        usage_error("send: text needs --to")
     if args.unsolicited and args.room is None and args.thread is None:
-        parser().error("send --unsolicited: --room or --thread")
+        usage_error("send --unsolicited: --room or --thread")
     # --room is a new top-level post there (its own thread); --thread a reply; a wake's
     # send with neither goes to the wake's starting thread, which the gateway fills in
     reply = Reply(thread=args.thread, to=names(args.to) if args.to else None, text=text, control=control,
@@ -306,6 +338,15 @@ def count_from_zero(value: str) -> int:
     return count
 
 
+def child_env(args) -> dict[str, str]:
+    """The child command's connection, whole: all four ``COOP_*`` variables (a pin the
+    utility has none of is the empty string), so the bare ``coop read`` it runs never
+    opens a connection file — the default one is another agent's when the utility ran
+    with ``--config``."""
+    return {"COOP_GATEWAY": args.gateway, "COOP_TOKEN": args.token, "COOP_FINGERPRINT": args.fingerprint or "",
+            "COOP_TRANSFER_TIMEOUT": str(args.transfer_timeout), "PATH": os.environ.get("PATH", "")}
+
+
 def default_state(kind: str, gateway: str, token: str) -> Path:
     """``~/.coop/agents/<id>``, the id from the CLI kind and the connection: two agents
     on one host, or one agent switched to another CLI, never share a session file."""
@@ -339,8 +380,7 @@ async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
     from .run import Bio, Once, Runner
 
     adapter = ADAPTERS[args.kind](args.program or DEFAULT_PROGRAM[args.kind])
-    env = {"COOP_GATEWAY": args.gateway, "COOP_TOKEN": args.token, "COOP_TRANSFER_TIMEOUT": str(args.transfer_timeout),
-           "PATH": os.environ.get("PATH", "")}
+    env = child_env(args)
     # the child runs a bare ``coop``: this interpreter's own, when its scripts directory has
     # one, ahead of any other installation's on PATH
     scripts = Path(sys.executable).resolve().parent
@@ -348,8 +388,6 @@ async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
         env["PATH"] = f"{scripts}{os.pathsep}{env['PATH']}"
     elif shutil.which("coop") is None:
         print("[WARNING] no `coop` on PATH: the agent's `coop read` will not run", file=sys.stderr)
-    if args.fingerprint:
-        env["COOP_FINGERPRINT"] = args.fingerprint
     state = args.state or default_state(args.kind, args.gateway, args.token)
     # absolute: the command runs in ``--workdir``, and the rules path is passed to it
     state, workdir = state.expanduser().resolve(), args.workdir.expanduser().resolve()
@@ -419,7 +457,7 @@ def parse_controls(items: list[str]) -> dict:
     for item in items:
         key, sep, value = item.partition("=")
         if not sep or not key or not value:
-            parser().error(f"--control takes key=names, not {item!r}")
+            usage_error(f"--control takes key=names, not {item!r}")
         control[key] = ALL if value == ALL else names(value)
     return control
 
