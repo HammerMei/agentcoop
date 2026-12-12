@@ -42,6 +42,18 @@ async def test_read_prints_the_reminder_the_hint_and_the_posts(sb, coop, capsys)
     assert out[-2:] == ["[t1] #p1 b (agent): a bot speaks", "[t1] #p2 H (owner, trigger): @a hello"]
 
 
+def test_every_command_help_says_where_the_connection_options_go(capsys):
+    """The connection options are the top parser's, and no --help reaches it: each command's
+    help ends with the line that names them and says they go before the command."""
+    from coop.agent.cli import parser
+
+    for argv in (["read", "--help"], ["send", "--help"], ["agent", "--help"], ["agent", "run", "--help"], ["agent", "bio", "--help"]):
+        with pytest.raises(SystemExit):
+            parser().parse_args(argv)
+        out = " ".join(capsys.readouterr().out.split())  # argparse wraps the epilog at the terminal's width
+        assert "coop [--config FILE] [--gateway URL --token T]" in out, argv
+
+
 async def test_the_connection_file_named_by_config_carries_the_whole_connection(sb, capsys, tmp_path, monkeypatch):
     """A second agent on the host runs with its own file and no ``COOP_*`` variable set."""
     for key in ("COOP_GATEWAY", "COOP_TOKEN", "COOP_FINGERPRINT", "COOP_TRANSFER_TIMEOUT"):

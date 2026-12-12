@@ -61,6 +61,11 @@ PROG = "coop"
 
 AGENT_TOML = Path.home() / ".coop" / "agent.toml"
 CONNECTION_KEYS = ("gateway", "token", "fingerprint", "transfer_timeout")
+# every command's --help ends with this: the connection options are the top parser's, which
+# no --help reaches (coop/entry.py answers `coop --help` itself)
+CONNECTION_HELP = ("the connection goes before the command: coop [--config FILE] [--gateway URL --token T] "
+                   "[--fingerprint F] [--transfer-timeout S] <command> ...; else the COOP_* variables, else "
+                   "~/.coop/agent.toml")
 
 
 def defaults(config: Path | None = None) -> dict[str, str]:
@@ -127,7 +132,7 @@ def parser(config: Path | None = None) -> argparse.ArgumentParser:
                      help="the gateway certificate's SHA-256 fingerprint to pin (COOP_FINGERPRINT, or the connection file)")
     sub = top.add_subparsers(dest="command", required=True)
 
-    read = sub.add_parser("read", help="the hint and the posts of a wake, or a room's posts after the cursor")
+    read = sub.add_parser("read", epilog=CONNECTION_HELP, help="the hint and the posts of a wake, or a room's posts after the cursor")
     where = read.add_mutually_exclusive_group(required=True)
     where.add_argument("--wake", metavar="W")
     where.add_argument("--room", metavar="R")
@@ -135,7 +140,7 @@ def parser(config: Path | None = None) -> argparse.ArgumentParser:
     start.add_argument("--after", metavar="ID", help="with --room: start after this post instead of the cursor")
     start.add_argument("--last", type=positive_count, metavar="N", help="with --room: the newest N posts, whatever the cursor")
 
-    send = sub.add_parser("send", help="one reply, as the bot")
+    send = sub.add_parser("send", epilog=CONNECTION_HELP, help="one reply, as the bot")
     mode = send.add_mutually_exclusive_group(required=True)
     mode.add_argument("--wake", metavar="W", help="the wake this reply answers")
     mode.add_argument("--unsolicited", action="store_true", help="a send outside any wake")
@@ -149,28 +154,28 @@ def parser(config: Path | None = None) -> argparse.ArgumentParser:
                       help="a control word (mute, unmute); repeatable")
     send.add_argument("text", nargs="?", help="the reply text; `-` reads it from stdin")
 
-    done = sub.add_parser("done", help="end the turn")
+    done = sub.add_parser("done", epilog=CONNECTION_HELP, help="end the turn")
     done.add_argument("--wake", metavar="W", required=True)
     done.add_argument("--answered", metavar="T1,T2", help="threads answered without a send")
     done.add_argument("--failed", metavar="REASON")
 
-    bio = sub.add_parser("bio", help="push the bot's bio")
+    bio = sub.add_parser("bio", epilog=CONNECTION_HELP, help="push the bot's bio")
     bio.add_argument("--file", required=True, type=Path)
-    sub.add_parser("rooms", help="the rooms you are in, one handle per line")
+    sub.add_parser("rooms", epilog=CONNECTION_HELP, help="the rooms you are in, one handle per line")
 
-    attachment = sub.add_parser("attachment", help="download one attachment by the handle read printed")
+    attachment = sub.add_parser("attachment", epilog=CONNECTION_HELP, help="download one attachment by the handle read printed")
     attachment.add_argument("id")
     attachment.add_argument("--out", type=Path, help="where to write it (default: its name, here)")
-    agent = sub.add_parser("agent", help="the utility for CLI agents")
+    agent = sub.add_parser("agent", epilog=CONNECTION_HELP, help="the utility for CLI agents")
     asub = agent.add_subparsers(dest="what", required=True)
-    run_ = asub.add_parser("run", help="one command per wake, done --failed when the agent sent none (design §3.4)")
+    run_ = asub.add_parser("run", epilog=CONNECTION_HELP, help="one command per wake, done --failed when the agent sent none (design §3.4)")
     run_.add_argument("--kind", required=True, choices=sorted(ADAPTERS), help="which CLI drives the turns")
     run_.add_argument("--program", help="the CLI's program (default: its name on PATH)")
     run_.add_argument("--workdir", type=Path, default=Path.cwd(), help="the command's working directory (default: here)")
     run_.add_argument("--state", type=Path, help="where the sessions and the rules are kept "
                       "(default: ~/.coop/agents/<id>, the id derived from the connection, so two agents on one host do not share)")
     run_.add_argument("--wait", type=positive_seconds, default=30.0, metavar="S", help="the long-poll wait (default 30)")
-    once = asub.add_parser("once", help="one command for a scheduled task in a room, outside any wake (design §3.4)")
+    once = asub.add_parser("once", epilog=CONNECTION_HELP, help="one command for a scheduled task in a room, outside any wake (design §3.4)")
     once.add_argument("--kind", required=True, choices=sorted(ADAPTERS), help="which CLI runs the task")
     once.add_argument("--room", required=True, metavar="R", help="the room the task is about: its handle, as list shows it")
     once.add_argument("--history", type=count_from_zero, default=10, metavar="N",
@@ -181,7 +186,7 @@ def parser(config: Path | None = None) -> argparse.ArgumentParser:
     once.add_argument("--workdir", type=Path, default=Path.cwd(), help="the command's working directory (default: here)")
     once.add_argument("--state", type=Path, help="where the rules are kept (default: run's directory for this kind and connection)")
     once.add_argument("text", help="the task")
-    bio_ = asub.add_parser("bio", help="one command that writes the bio and pushes it, by hand or from a scheduler; what `coop agent run` runs when the gateway reports the bio missing or stale (design §3.4)")
+    bio_ = asub.add_parser("bio", epilog=CONNECTION_HELP, help="one command that writes the bio and pushes it, by hand or from a scheduler; what `coop agent run` runs when the gateway reports the bio missing or stale (design §3.4)")
     bio_.add_argument("--kind", required=True, choices=sorted(ADAPTERS), help="which CLI writes the bio")
     bio_.add_argument("--timeout", type=positive_seconds, default=600.0, metavar="S",
                       help="the command is ended after S seconds (default 600)")
