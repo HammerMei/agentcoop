@@ -2637,3 +2637,14 @@ DROP:
 Note: `sweep`/`turn_held`/`done_stale` are logged at DEBUG under an INFO root, so they are never in the file; the design paragraph's "cannot place in a room" is the reason for the kinds that are.
 
 Cost: three lenses in parallel (~10 min), fixes ~40 min; 838 tests green.
+
+### Codex round 1 (`007cc3e`; two of the four landed on `8080684`, the push before the internal fixes)
+
+Four inline findings; `chain-check.py`: round 2 shows 2 findings on our own last fix, streak 1 (the internal round's commit), no chain.
+
+- K1 (P2, `cli.py:248`, on `8080684`) the control server's 64 KiB request line. Already fixed in `887f098` (internal round, `limit=RESPONSE_LIMIT`); replied with the commit, resolved.
+- K2 (P2, `debug.py:52`, on `8080684`) a zoned time crashes the comparison. Already fixed in `887f098` (`parse_when` refuses a zone); replied, resolved.
+- K3 (P2, `debug.py:152`) `_scan`'s wake check was the substring `w-<handle>-`, so `mm:product` took `mm:product-design`'s wakes: their threads and delivered posts went into `ids`, the room was marked as named, and a log of the other room alone gave a non-empty timeline without the warning. True, silent (the internal lens had checked the prefix case in `read_window` and in the `room='…'` mark, not in the scan's new `is_wake`). `cheap` → **FIX**: the scan matches the whole `wake='w-<handle>-<digits>'`; a test with the two handles.
+- K4 (P2, `debug.py:108`) a reply post whose line came before its `send`, past `<to>`, was appended at the send's position, after any event of another followed wake in between: the timeline reversed the log's order. True, silent. `cheap` → **FIX**: the post goes back into its place by time (`insort_left`: an equal stamp's line was the earlier one); the test adds the intervening wake.
+
+Cost: one round (~15 min), 2 fixes (~15 min); 839 tests green.

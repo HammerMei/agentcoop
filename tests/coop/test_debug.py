@@ -154,6 +154,18 @@ def test_a_cut_short_line_is_skipped_and_counted_a_zoned_time_refused_and_the_lo
         parse_when("2026-12-11T19:27+02:00", date(2026, 12, 12))
 
 
+def test_a_handle_that_is_a_prefix_of_another_takes_none_of_the_others_wakes(tmp_path):
+    path = tmp_path / "coop.log"
+    path.write_text("\n".join([
+        f"{stamp('19:00:00,000')} INFO coop.trace: turn_start gateway='coop' bot='a' source='picked' thread='t' exempt=False delivered=['t'] wake='w-mm-lab:product-design-1'",
+        f"{stamp('19:00:00,100')} INFO coop.trace: rule gateway='coop' bot='a' thread='t' mechanism='rate' outcome='held'",
+        f"{stamp('19:00:00,200')} INFO coop.trace: turn_end gateway='coop' bot='a' wake='w-mm-lab:product-design-1' outcome='normal' posts=0 attachments=0 fetched=0 answered=[]",
+    ]) + "\n")
+    window = read_window(path, HANDLE, at("19:00"), at("19:01"))
+    assert window.events == [] and window.warnings == [f"[WARNING] the log never names the room {HANDLE!r}; the handle is as `coop list` shows it"]
+    assert [e.kind for e in read_window(path, "mm-lab:product-design", at("19:00"), at("19:01")).events] == ["turn_start", "rule", "turn_end"]
+
+
 def test_past_the_window_a_followed_wakes_reply_post_is_kept_with_its_send_whichever_line_came_first(log, tmp_path):
     window = read_window(log, HANDLE, at("19:27:10.6"), at("19:27:12.5"))  # engineer's wake began inside; its send, then the post, are after
     assert [(e.kind, e.fields.get("id") or e.fields.get("bot")) for e in window.events][-4:] == [
@@ -167,6 +179,14 @@ def test_past_the_window_a_followed_wakes_reply_post_is_kept_with_its_send_which
     window = read_window(swapped, HANDLE, at("19:27:10.6"), at("19:27:12.5"))
     assert [(e.kind, e.fields.get("id") or e.fields.get("bot")) for e in window.events][-4:] == [
         ("read", "engineer"), ("post", "p2"), ("send", "engineer"), ("turn_end", "engineer")]
+    # another followed wake's event between the post's line and the send: the post keeps its place (Codex #258 r1)
+    between = tmp_path / "between.log"
+    rows.insert(i + 1, (stamp("19:27:13,000"), "INFO", "read gateway='coop' bot='b' wake='w-mm-lab:product-9' delivered=['p1']"))
+    rows.insert(i, (stamp("19:27:12,400"), "INFO", "turn_start gateway='coop' bot='b' source='picked' thread='p0' exempt=False delivered=['p1'] wake='w-mm-lab:product-9'"))
+    between.write_text("\n".join(f"{at} {level} coop.trace: {text}" for at, level, text in rows) + "\n")
+    window = read_window(between, HANDLE, at("19:27:10.6"), at("19:27:12.5"))
+    assert [(e.kind, e.fields.get("id") or e.fields.get("bot")) for e in window.events][-6:] == [
+        ("read", "engineer"), ("turn_start", "b"), ("post", "p2"), ("read", "b"), ("send", "engineer"), ("turn_end", "engineer")]
 
 
 # ── the two forms ───────────────────────────────────────────────────────────

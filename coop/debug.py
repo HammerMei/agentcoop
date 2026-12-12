@@ -13,6 +13,7 @@ before carry the old handle.
 
 from __future__ import annotations
 
+import bisect
 import json
 import re
 import tokenize
@@ -104,8 +105,8 @@ def _after_end(window: Window, event: LoggedEvent, followed: bool, pending: dict
     elif followed:
         if event.kind == "send":
             named = event.fields.get("post")
-            if named in pending:
-                window.events.append(pending.pop(named))
+            if named in pending:  # its line came earlier: back into its place, not the send's
+                bisect.insort_left(window.events, pending.pop(named), key=lambda e: e.time)  # before an equal stamp: its line was first
             else:
                 wanted.add(named)
         window.events.append(event)
@@ -138,7 +139,8 @@ def _scan(log: Path, handle: str, start: datetime, end: datetime) -> _Scan:
     restart, is known from the wakes on it); the lines from ``start`` on, parsed once
     the ids are known — past ``end`` only a wake's lines and the room's posts can
     qualify, so only those are kept."""
-    room_mark, wake_mark = f"room={handle!r}", f"w-{handle}-"
+    room_mark = f"room={handle!r}"
+    own_wake = re.compile(rf"wake='w-{re.escape(handle)}-\d+'")  # whole: `mm:prod` is a prefix of `mm:prod-2`
     scan = _Scan()
     with log.open(encoding="utf-8", errors="replace") as lines:
         for line in lines:
@@ -148,7 +150,7 @@ def _scan(log: Path, handle: str, start: datetime, end: datetime) -> _Scan:
             if m is None:
                 continue
             text = m[2]
-            is_post, is_wake = text.startswith("post ") and room_mark in text, wake_mark in text
+            is_post, is_wake = text.startswith("post ") and room_mark in text, own_wake.search(text) is not None
             if is_post or (is_wake and text.startswith("turn_start ")):
                 try:
                     _, fields = parse_described(text)
