@@ -276,8 +276,9 @@ its wake to its end with the outcome and the post count, so a turn that posted
 nothing is a line, not an absence. The events are the daemon's log, where every
 trace event is one line; the text is the platform's as it is now, fetched through
 the daemon by a bot hosted in the room (`posts` on the control socket), `<deleted>`
-for a post the platform no longer has. A turn seen inside the window is followed to
-its end past `<to>`. Without the daemon the output is the log's alone, with a
+for a post the platform no longer has. A turn seen inside the window, or running
+when it opens, is followed to its end past `<to>`. Without the daemon the output is
+the log's alone, with a
 warning. An event the log cannot place in a room (a sweep, a cursor save: gateway
 and bot, no room, thread or wake) is not shown, and a window across a room's rename
 shows the part after it.
@@ -291,7 +292,8 @@ before it) gets a block too, its text fetched like any other. `--by turn` is one
 block per turn: its lines, the posts its sends made and the decisions those drew.
 A `rule`, `typing` or platform-error line names its bot and no wake; it joins the
 bot's open turn, and a turn that began before the window is known from its
-`turn_start` earlier in the log. A turn the log never saw end says so. Both forms
+`turn_start` earlier in the log, open from the window's first line. A turn the log
+never saw end says so. Both forms
 keep every line's stamp and list what joins neither a turn nor a post last, under
 `other`. `--by time` is one line per event in log order, the two bots' turns
 interleaved as they ran. `--json` writes one object per event, in time order, for
