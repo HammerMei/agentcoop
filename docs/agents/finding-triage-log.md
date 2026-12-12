@@ -2551,3 +2551,11 @@ On `1dff6b2`: one inline finding, `chain-check.py` reports no chain (round 1).
 - K1 (P2, `config.py:239`) the duplicate scan constructed every key node before `flatten_mapping`, so a YAML merge key (`<<`) — a tag `SafeLoader` resolves only in `flatten_mapping` — raised `could not determine a constructor`, and a file that loaded on main failed at start, reload and `coop config …`. True (Codex ran the example); a regression of this change, loud. `cheap` → **FIX**: a merge-key node is skipped by the scan and left to the mapping's own construction, so a key written over a merged one stays the override it is; pinned with an anchor-merge-override document. No second rater: one finding, gated, nothing scored.
 
 Cost: one round (~10 min of waiting), 1 fix (~10 min); 790 tests green.
+
+### Round 2 (`41b629b`)
+
+One inline finding; `chain-check.py` reports no chain.
+
+- K1 (P2, `config.py:247`) the scan ran in `construct_mapping`, after an anchored node reached through a merge had been flattened for its first reader: flattening prepends the inherited pairs to the node, and the second reader's scan took the inherited `url` and its override for two writings. True (reproduced: `yaml.safe_load` loads the example, `read_yaml` refused it); a regression of this change, loud. `cheap` → **FIX**: the scan moved to `flatten_mapping`, on the node as written and once per node; pinned with the example and with a genuinely repeated key under an alias still refused. No second rater: one finding, gated. Codex's label held; the previous round's fix was the ground this one found, which the detector does not count as a chain (different lines, one round apart).
+
+Cost: one round (~15 min of waiting, one re-request), 1 fix (~15 min); 790 tests green.

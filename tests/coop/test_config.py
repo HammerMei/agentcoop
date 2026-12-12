@@ -115,6 +115,14 @@ def test_load_reads_yaml_and_an_empty_file_is_an_empty_config(tmp_path):
     # a merge key is not a key written twice, and a key written over a merged one is an override
     assert read_yaml("base: &b {listen: '0.0.0.0:1'}\ngateway: {<<: *b, listen: '0.0.0.0:2'}\n") == {
         "base": {"listen": "0.0.0.0:1"}, "gateway": {"listen": "0.0.0.0:2"}}
+    # an anchored mapping that merges and overrides, read through a merge and then through
+    # an alias: flattening it for the first reader prepends the inherited `url` to the node,
+    # and the second reader must not take that and the override for two writings
+    merged_twice = ("servers: {first: {<<: &b {<<: {type: rocketchat, url: 'https://old.example'}, "
+                    "url: 'https://new.example'}}, second: *b}")
+    assert read_yaml(merged_twice) == yaml.safe_load(merged_twice)
+    with pytest.raises(yaml.YAMLError, match="the key 'url' is written twice"):
+        read_yaml("a: &b {url: u, url: v}\nc: *b\n")  # still refused when it is written twice
     path.write_text("? [a, b]\n: 1\n")
     with pytest.raises(ConfigError, match="found unhashable key"):
         load(path, BASE)  # a key YAML itself refuses is still its error, not a traceback

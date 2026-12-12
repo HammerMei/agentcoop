@@ -233,20 +233,27 @@ class _Loader(yaml.SafeLoader):
     a second ``gateway:`` block at the end of the file silently dropped the ``listen``
     of the first. Here a key written twice is a YAML error naming it and its line."""
 
-    def construct_mapping(self, node, deep=False):
-        seen: dict = {}
-        for key_node, _ in node.value:
-            if key_node.tag == "tag:yaml.org,2002:merge":
-                continue  # ``<<``: the mapping's own construction merges it; a key written over a merged one is an override
-            key = self.construct_object(key_node, deep=deep)
-            if not isinstance(key, collections.abc.Hashable):
-                continue  # the mapping's own construction refuses it, with YAML's wording
-            if key in seen:
-                raise yaml.constructor.ConstructorError(
-                    None, None, f"the key {key!r} is written twice (lines {seen[key]} and {key_node.start_mark.line + 1}); "
-                    "one of the two is silently lost", key_node.start_mark)
-            seen[key] = key_node.start_mark.line + 1
-        return super().construct_mapping(node, deep)
+    def flatten_mapping(self, node):
+        # the scan runs here, on the node as written: flattening prepends the pairs a ``<<``
+        # merges in, and a node reached through an alias is flattened once for each
+        # reader, so a scan after it would take an inherited key and its override for
+        # two writings. A node is scanned once; ``<<`` itself is not a key.
+        scanned = self.__dict__.setdefault("_scanned", set())
+        if node not in scanned:
+            scanned.add(node)
+            seen: dict = {}
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    continue
+                key = self.construct_object(key_node)
+                if not isinstance(key, collections.abc.Hashable):
+                    continue  # the mapping's own construction refuses it, with YAML's wording
+                if key in seen:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, f"the key {key!r} is written twice (lines {seen[key]} and {key_node.start_mark.line + 1}); "
+                        "one of the two is silently lost", key_node.start_mark)
+                seen[key] = key_node.start_mark.line + 1
+        super().flatten_mapping(node)
 
 
 def read_yaml(text: str) -> object:
