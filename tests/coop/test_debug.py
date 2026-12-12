@@ -533,6 +533,69 @@ def test_a_decision_on_a_post_from_before_the_window_heads_its_block_in_both_for
             "              post  p1  (no post line in the window)", "              | early", "19:00:00.100    classifier  on p1  add nobody"]
 
 
+def test_a_turn_running_when_the_window_opens_is_followed_and_owns_its_wake_less_lines_inside_it(tmp_path):
+    # Codex #261 r1: a window cut from the middle of a turn, holding only its typing
+    path = tmp_path / "coop.log"
+    path.write_text(lines_of(
+        "18:58:00,000 turn_start gateway='coop' bot='a' source='picked' thread='p1' exempt=False delivered=['p1'] wake='w-mm-lab:product-1'",
+        "18:58:00,100 turn_end gateway='coop' bot='a' wake='w-mm-lab:product-1' outcome='normal' posts=0 attachments=0 fetched=0 answered=[]",  # an earlier turn, over
+        "18:59:00,000 turn_start gateway='coop' bot='a' source='picked' thread='p1' exempt=False delivered=['p1'] wake='w-mm-lab:product-2'",
+        "18:59:00,100 lease_started gateway='coop' bot='a' wake='w-mm-lab:product-2' expires_at=1.0",
+        "19:00:00,100 typing gateway='coop' bot='a' thread='p1'",
+        "19:02:00,000 rule gateway='coop' bot='a' thread='p1' mechanism='must_reply' outcome='complied'",  # past the end, while the turn runs
+        "19:02:00,100 turn_end gateway='coop' bot='a' wake='w-mm-lab:product-2' outcome='normal' posts=0 attachments=0 fetched=0 answered=['p1']",
+        "19:02:00,200 done_stale gateway='coop' bot='a' wake='w-mm-lab:product-2'",
+        "19:02:00,300 typing gateway='coop' bot='a' thread='p1'",  # after the end: not the turn's, not kept
+    ))
+    window = read_window(path, HANDLE, at("19:00"), at("19:01"))
+    assert window.open_at_start == {"a": "w-mm-lab:product-2"}
+    assert [e.kind for e in window.events] == ["typing", "rule", "turn_end", "done_stale"]
+    assert grouped(HANDLE, at("19:00"), at("19:01"), window, {"p1": "the question"}, {}, "post").splitlines()[2:] == [
+        "              post  p1  (no post line in the window)",
+        "              | the question",
+        "                turn #2  a  picked  thread p1  delivered [p1]",
+        "19:00:00.100      typing  thread=p1",
+        "19:02:00.000      rule  must_reply  complied  thread p1",
+        "19:02:00.100      end  normal  posts=0",
+        "19:02:00.200      done_stale",
+    ]
+
+
+def test_a_decision_with_no_later_turn_in_the_window_gets_no_arrow(tmp_path):
+    # Codex #261 r1: decided on again, the new turn past the window: the earlier, failed turn is not the decision's
+    path = tmp_path / "coop.log"
+    path.write_text(lines_of(
+        "19:00:00,000 post room='mm-lab:product' id='n1' thread='n1' author='glin' post_kind='human' mentions=[]",
+        "19:00:00,100 classifier_decision gateway='coop' room='mm-lab:product' post='n1' add=['a'] remove=[] fallback=None reasons={}",
+        "19:00:00,101 turn_start gateway='coop' bot='a' source='picked' thread='n1' exempt=False delivered=['n1'] wake='w-mm-lab:product-1'",
+        "19:00:00,200 turn_end gateway='coop' bot='a' wake='w-mm-lab:product-1' outcome='backend_failure' posts=0 attachments=0 fetched=0 error='lease expired'",
+        "19:00:05,000 classifier_decision gateway='coop' room='mm-lab:product' post='n1' add=['a'] remove=[] fallback=None reasons={}",
+        "19:00:09,000 turn_start gateway='coop' bot='a' source='picked' thread='n1' exempt=False delivered=['n1'] wake='w-mm-lab:product-2'",
+    ))
+    window = read_window(path, HANDLE, at("19:00"), at("19:00:06"))
+    lines = grouped(HANDLE, at("19:00"), at("19:00:06"), window, {}, {}, "post").splitlines()
+    assert lines[3] == "19:00:00.100    classifier  on n1  add a  → a #1" and lines[-1] == "19:00:05.000    classifier  on n1  add a"
+
+
+def test_by_turn_shows_the_text_of_a_sent_post_the_log_has_no_line_for(tmp_path):
+    # Codex #261 r1: an older daemon's log, no post lines; the text was fetched for the send's post
+    path = tmp_path / "coop.log"
+    path.write_text(lines_of(
+        "19:00:00,000 turn_start gateway='coop' bot='a' source='picked' thread='t' exempt=False delivered=['t'] wake='w-mm-lab:product-1'",
+        "19:00:00,100 send gateway='coop' bot='a' wake='w-mm-lab:product-1' thread='t' post='r1'",
+        "19:00:00,200 turn_end gateway='coop' bot='a' wake='w-mm-lab:product-1' outcome='normal' posts=1 attachments=0 fetched=0 answered=['t']",
+    ))
+    window = read_window(path, HANDLE, at("19:00"), at("19:01"))
+    assert window.named_posts == ["t", "r1"]
+    assert grouped(HANDLE, at("19:00"), at("19:01"), window, {"r1": "the reply"}, {}, "turn").splitlines()[2:] == [
+        "19:00:00.000  turn #1  a  picked  thread t  delivered [t]",
+        "19:00:00.100    send  thread=t  post=r1",
+        "                post  r1  (no post line in the window)",
+        "                | the reply",
+        "19:00:00.200    end  normal  posts=1",
+    ]
+
+
 def test_a_grouped_window_across_days_dates_its_stamps(tmp_path):
     path = tmp_path / "coop.log"
     path.write_text("\n".join([

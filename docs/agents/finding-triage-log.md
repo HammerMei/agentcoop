@@ -2675,3 +2675,14 @@ Three lenses on the first cut (grouping logic with synthetic logs; operator outp
 - F14 (L1) the fixture's `rule rate held` after a `turn_start` cannot be written by the daemon (`_hard_hold` returns before rule holds). **FIX**: an unsolicited send's `recipients complied`, which can; the fixture also gained a `typing` and a `rule` past the window's end for F10.
 
 Tests: six added (re-delivery arrow and a bot with no turn; platform error, orphan rule, `done_stale`; block heads and `(no post line)`; a restart with no end, `post=None`, `withdrawn`, a multi-line text at depth 1; a decision on a pre-window post; `--json --by time`), the goldens rewritten to the new column; 849 green. Cost: three lenses in parallel (~12 min), one rework (~90 min).
+
+### Codex round 1 (`fc05bf7`)
+
+Four inline findings, all P2; `chain-check.py`: no chain (one round). All four gated `cheap` (none scored, so no blind rater this round); re-ranked: K3 and K1 above K2 and K4, as both change which turn a line is shown under, silently.
+
+- K1 (`debug.py:127`) `_running` had no ended set, so a `done_stale` after a followed turn's `turn_end` reopened it and the bot's later wake-less lines past `<to>` were kept as that turn's. True (the lens had closed the same hole in `_link`, not in `read_window`), silent. **FIX**: `_Running` with the same safeguards.
+- K2 (`debug.py:448`) with no turn starting at or after the decision in the window, the arrow fell back to the last earlier turn on the post — the failed one, in the restart case the selection exists for. True, silent. **FIX**: no arrow then.
+- K3 (`debug.py:375`) a window cut from inside a turn, holding only its wake-less lines, had nothing to adopt them: `other`, and no post block. True, reproduced on the lab log (19:27:15.377–15.4). **FIX** at the layer that owns it: the scan records which turns are still running when the window opens (`Window.open_at_start`); `read_window` follows them like turns seen inside, and `_link` opens them from the first line.
+- K4 (`debug.py:618`) `--by turn` fetched a sent post's text (`named_posts`) but had no line to show it under when the log has no `post` line. True for an older daemon's log. **FIX**: the send is followed by a `post … (no post line in the window)` head with the text.
+
+Three tests added; 852 green. Cost: one round (~10 min), four fixes (~30 min).

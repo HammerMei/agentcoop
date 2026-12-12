@@ -44,6 +44,7 @@ class Window:
     events: list[LoggedEvent]
     warnings: list[str] = field(default_factory=list)
     turns: dict[str, tuple[datetime, dict]] = field(default_factory=dict)  # every turn_start of the room's wakes in the log, by wake id
+    open_at_start: dict[str, str] = field(default_factory=dict)  # bot -> its turn running when the window opens
 
     @property
     def post_ids(self) -> list[str]:
@@ -80,17 +81,18 @@ def parse_when(text: str, today: date) -> datetime:
 
 def read_window(log: Path, handle: str, start: datetime, end: datetime) -> Window:
     """The room's events between ``start`` and ``end`` (inclusive), and every later
-    event of a wake seen inside them, the post its ``send`` names included: a turn at
-    the edge is read to its end, not left looking hung. Warnings when the log begins
-    after ``start``, never names the room, or holds lines that cannot be read."""
+    event of a wake seen inside them or running when they open, the post its ``send``
+    names included: a turn at the edge is read to its end, not left looking hung.
+    Warnings when the log begins after ``start``, never names the room, or holds lines
+    that cannot be read."""
     scan = _scan(log, handle, start, end)
     window = Window([], _warnings(scan, log, handle, start))
     if scan.first is None:
         return window
     wake_mark = f"w-{handle}-"
-    window.turns = scan.turns
-    followed: set[str] = set()  # wakes seen inside the window
-    open_turn: dict[str, str] = {}  # bot -> its followed wake still running
+    window.turns, window.open_at_start = scan.turns, scan.open_at_start
+    followed = set(scan.open_at_start.values())  # wakes running at the start, then those seen inside the window
+    running = _Running(dict(scan.open_at_start))
     pending: dict[str, LoggedEvent] = {}  # posts after ``end``, kept if a followed wake's send names them
     wanted: set[str] = set()  # posts a followed wake's send named before their line
     for at, text in scan.later:
@@ -105,26 +107,35 @@ def read_window(log: Path, handle: str, start: datetime, end: datetime) -> Windo
             continue
         event = LoggedEvent(at, kind, fields)
         if at > end:
-            _after_end(window, event, (own_wake and wake in followed) or (kind in IN_TURN and fields.get("bot") in open_turn), pending, wanted)
+            _after_end(window, event, (own_wake and wake in followed) or (kind in IN_TURN and fields.get("bot") in running.open_turn), pending, wanted)
             if own_wake and wake in followed:
-                _running(open_turn, event)
+                running.saw(event)
             continue
         if own_wake:
             followed.add(wake)
-            _running(open_turn, event)
+            running.saw(event)
         window.events.append(event)
     if scan.unreadable:
         window.warnings.append(f"[WARNING] {scan.unreadable} trace line(s) could not be read (cut short?) and were skipped")
     return window
 
 
-def _running(open_turn: dict[str, str], event: LoggedEvent) -> None:
-    """``open_turn``: each bot's followed wake until its end."""
-    bot = event.fields.get("bot")
-    if event.kind == "turn_end":
-        open_turn.pop(bot, None)
-    else:
-        open_turn[bot] = event.fields["wake"]
+@dataclass
+class _Running:
+    """Each bot's followed wake until its end; a late ``done_stale`` names an ended
+    wake and opens nothing."""
+    open_turn: dict[str, str]
+    ended: set[str] = field(default_factory=set)
+
+    def saw(self, event: LoggedEvent) -> None:
+        bot, wake = event.fields.get("bot"), event.fields["wake"]
+        if event.kind == "done_stale" or wake in self.ended:
+            return
+        if event.kind == "turn_end":
+            self.ended.add(wake)
+            self.open_turn.pop(bot, None)
+        else:
+            self.open_turn[bot] = wake
 
 
 def _after_end(window: Window, event: LoggedEvent, followed: bool, pending: dict[str, LoggedEvent],
@@ -165,6 +176,20 @@ class _Scan:
     named: bool = False  # the log names the room somewhere
     ids: set[str] = field(default_factory=set)  # the room's post and thread ids
     turns: dict[str, tuple[datetime, dict]] = field(default_factory=dict)  # every turn_start of the room's wakes
+    open_at_start: dict[str, str] = field(default_factory=dict)  # bot -> the wake it was in when the window opened
+
+    def turn(self, kind: str, at: datetime, fields: dict, start: datetime) -> None:
+        """A ``turn_start`` or ``turn_end`` of the room's: the turn, and whether it is
+        still running when the window opens."""
+        bot, wake = fields.get("bot"), fields["wake"]
+        if kind == "turn_start":
+            self.turns[wake] = (at, fields)
+        if at >= start:
+            return
+        if kind == "turn_start":
+            self.open_at_start[bot] = wake
+        elif self.open_at_start.get(bot) == wake:
+            self.open_at_start.pop(bot)
     later: list[tuple[datetime, str]] = field(default_factory=list)  # the lines from ``start`` on
     unreadable: int = 0
 
@@ -172,9 +197,10 @@ class _Scan:
 def _scan(log: Path, handle: str, start: datetime, end: datetime) -> _Scan:
     """One pass: the room's post and thread ids from every ``post`` line and every
     ``turn_start`` of its wakes (a thread the log never saw posted, backfilled after a
-    restart, is known from the wakes on it); the lines from ``start`` on, parsed once
-    the ids are known — past ``end`` only a wake's lines, a bot's wake-less lines and
-    the room's posts can qualify, so only those are kept."""
+    restart, is known from the wakes on it), the turns themselves, and which were still
+    running when the window opens; the lines from ``start`` on, parsed once the ids are
+    known — past ``end`` only a wake's lines, a bot's wake-less lines and the room's
+    posts can qualify, so only those are kept."""
     room_mark = f"room={handle!r}"
     own_wake = re.compile(rf"wake='w-{re.escape(handle)}-\d+'")  # whole: `mm:prod` is a prefix of `mm:prod-2`
     scan = _Scan()
@@ -187,19 +213,19 @@ def _scan(log: Path, handle: str, start: datetime, end: datetime) -> _Scan:
                 continue
             text = m[2]
             is_post, is_wake = text.startswith("post ") and room_mark in text, own_wake.search(text) is not None
-            if is_post or (is_wake and text.startswith("turn_start ")):
+            at = datetime.strptime(m[1], STAMP)
+            if is_post or (is_wake and text.startswith(("turn_start ", "turn_end "))):
                 try:
-                    _, fields = parse_described(text)
+                    kind, fields = parse_described(text)
                 except (SyntaxError, ValueError, tokenize.TokenError):
                     scan.unreadable += 1
                     continue
                 scan.ids.update((fields.get("id"), fields.get("thread"), *(fields.get("delivered") or ())))
                 scan.ids.discard(None)
-                if not is_post:
-                    scan.turns[fields["wake"]] = (datetime.strptime(m[1], STAMP), fields)
+                if kind != "post":
+                    scan.turn(kind, at, fields, start)
             if is_post or is_wake or room_mark in text:
                 scan.named = True
-            at = datetime.strptime(m[1], STAMP)
             if at >= start and (at <= end or is_wake or is_post or text.split(" ", 1)[0] in IN_TURN):
                 scan.later.append((at, text))
     return scan
@@ -354,16 +380,17 @@ class _Links:
     delivered: dict[tuple[str, str], list[str]] = field(default_factory=dict)  # (bot, post id) -> the wakes it was delivered in, in start order
 
 
-def _link(events: list[LoggedEvent], known: dict[str, tuple[datetime, dict]]) -> _Links:
+def _link(events: list[LoggedEvent], window: Window) -> _Links:
     """A ``rule``, ``typing`` or platform line carries the bot but no wake: it joins the
-    bot's open turn (the trace writes a turn's rules before its end). Lines before the
-    first wake line of a turn that began before the window are that turn's; lines before
-    a ``turn_start`` — an unsolicited send's rules — are nobody's. A late ``done_stale``
-    names an ended turn and opens nothing."""
+    bot's open turn (the trace writes a turn's rules before its end) — the turn running
+    when the window opens included. Lines before the first wake line of a turn the log
+    never saw start are that turn's; lines before a ``turn_start`` — an unsolicited
+    send's rules — are nobody's. A late ``done_stale`` names an ended turn and opens
+    nothing."""
     links = _Links()
-    for wake, (at, fields) in known.items():
+    for wake, (at, fields) in window.turns.items():
         links.turns[wake], links.started[wake] = dict(fields), at
-    state = _Linking()
+    state = _Linking(dict(window.open_at_start))
     for i, e in enumerate(events):
         bot = e.fields.get("bot")
         if isinstance(e.fields.get("wake"), str):
@@ -438,14 +465,14 @@ def _in_turn(kind: str, fields: dict, by_post: bool) -> str:
 def _decision(fields: dict, links: _Links, shown: set[str]) -> str:
     """The classifier line, pointing at the turn each added bot got for the post: the
     first to start at or after the decision (a post decided on again, after a restart,
-    woke a later turn), among the turns in the output."""
+    woke a later turn, and an earlier one is never the decision's), among the turns in
+    the output."""
     out = _classifier(fields)
     woke = []
     for bot in fields.get("add") or []:
-        wakes = [w for w in links.delivered.get((bot, fields.get("post")), []) if w in shown]
-        after = [w for w in wakes if links.started[w] >= fields["_time"]]
-        if after or wakes:
-            woke.append(f"{bot} {_short((after or wakes)[0 if after else -1])}")
+        after = [w for w in links.delivered.get((bot, fields.get("post")), []) if w in shown and links.started[w] >= fields["_time"]]
+        if after:
+            woke.append(f"{bot} {_short(after[0])}")
     return out + (f"  → {', '.join(woke)}" if woke else "")
 
 
@@ -459,6 +486,7 @@ class _Blocks:
         self.width = len(f"{start:{self.fmt}}.000  ")
         self.texts, self.errors, self.links = texts, errors, links
         self.shown = set(links.turn_of.values())
+        self.posted = {e.fields["id"] for e in window.events if e.kind == "post"}
         self.lines: list[str] = []
 
     def line(self, depth: int, e: LoggedEvent | None, text: str) -> None:
@@ -511,7 +539,7 @@ def by_turn(start: datetime, end: datetime, window: Window, texts: dict[str, str
     """One block per turn, in the order the turns first appear; a turn's block holds its
     lines, the posts its sends made and the classifier's decisions on those. A post no
     turn sent heads a block of its own. Every event is shown once."""
-    events, links = window.events, _link(window.events, window.turns)
+    events, links = window.events, _link(window.events, window)
     groups, other = _group_by_turn(events, links)
     out = _Blocks(start, end, window, texts, errors, links)
     for key, members in sorted(groups.items(), key=lambda kv: kv[1][0]):
@@ -566,7 +594,7 @@ def by_post(start: datetime, end: datetime, window: Window, texts: dict[str, str
     sent it, the classifier's decision on it, then every turn it was delivered in, each
     turn's lines under it. A turn delivered two posts is shown under both. A turn
     delivered nothing is a block of its own, in its place by time."""
-    events, links = window.events, _link(window.events, window.turns)
+    events, links = window.events, _link(window.events, window)
     posts, turns, other, under, alone = _group_by_post(events, links)
     out = _Blocks(start, end, window, texts, errors, links)
 
@@ -616,6 +644,9 @@ def _turn_block(out: _Blocks, depth: int, wake: str, events: list[LoggedEvent], 
     for i in members:
         if i != head:
             out.event(depth + 1, events[i], in_turn=i in links.turn_of, by_post=by_post)
+            sent = events[i].fields.get("post") if events[i].kind == "send" else None
+            if not by_post and isinstance(sent, str) and sent not in out.posted:  # its text was fetched: it has no line to go under
+                out.post_head(depth + 1, sent, "")
     kinds = {events[i].kind for i in members}
     if "turn_end" not in kinds and kinds - {"done_stale"}:
         out.line(depth + 1, None, "(no end in the log)")
