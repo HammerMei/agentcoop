@@ -25,6 +25,7 @@ import secrets
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -64,6 +65,16 @@ def parser() -> argparse.ArgumentParser:
                                     "<server>:dm:<bot>:<person> or <server>:gdm:<digest>")
         c.set_defaults(run=cmd_hold, hold=name)
     sub.add_parser("reload", help="re-read the configuration and apply it in place").set_defaults(run=cmd_reload)
+
+    debug = sub.add_parser("debug", help="read what happened")
+    dsub = debug.add_subparsers(dest="what", required=True)
+    conv = dsub.add_parser("conversation", help="one room's window as a timeline: posts, classifier decisions, agent turns")
+    conv.add_argument("room", metavar="handle", help="the room handle, as `coop list` shows it")
+    conv.add_argument("start", metavar="from", help="local time: 2026-12-11T19:27 or 19:27 (today); seconds optional")
+    conv.add_argument("end", metavar="to", help="same form; a turn seen inside the window is followed to its end")
+    conv.add_argument("--json", action="store_true", help="one JSON object per line instead of the timeline")
+    conv.add_argument("--log", type=Path, default=paths.LOG_FILE, help="the daemon's log (default: the runtime directory's coop.log)")
+    conv.set_defaults(run=cmd_debug_conversation)
 
     config = sub.add_parser("config", help="edit the configuration file")
     config.add_argument("--config", type=Path, default=paths.CONFIG_FILE)
@@ -208,6 +219,51 @@ def cmd_reload(args) -> int:
         print(note)
     print("configuration applied.")
     return 0
+
+
+def cmd_debug_conversation(args) -> int:
+    """The window from the log, the texts from the daemon; without the daemon the
+    timeline is the log's alone, said once on stderr."""
+    from .debug import json_lines, parse_when, read_window, timeline
+
+    today = datetime.now().date()
+    try:
+        start, end = parse_when(args.start, today), parse_when(args.end, today)
+    except ValueError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 2
+    if end < start:
+        print(f"[ERROR] the window ends before it starts ({args.end} < {args.start})", file=sys.stderr)
+        return 2
+    try:
+        window = read_window(args.log, args.room, start, end)
+    except OSError as exc:
+        print(f"[ERROR] cannot read the log: {exc}", file=sys.stderr)
+        return 1
+    for warning in window.warnings:
+        print(warning, file=sys.stderr)
+    texts: dict[str, str | None] = {}
+    errors: dict[str, str] = {}
+    if window.post_ids:
+        texts, errors, why = _post_texts(args.room, window.post_ids)
+        if why is not None:
+            print(f"[WARNING] no post text ({why}); the timeline is the log's alone", file=sys.stderr)
+    out = json_lines(window, texts, errors) if args.json else timeline(args.room, start, end, window, texts, errors)
+    if out:
+        print(out)
+    return 0
+
+
+def _post_texts(room: str, ids: list[str]) -> tuple[dict[str, str | None], dict[str, str], str | None]:
+    """The daemon's ``posts`` answer, or why there is none: unreachable, or refused
+    (an older daemon, a handle it does not host)."""
+    try:
+        response = asyncio.run(send_command(paths.SOCKET_FILE, {"cmd": "posts", "room": room, "ids": ids}, 60))
+    except (OSError, asyncio.TimeoutError, ValueError) as exc:
+        return {}, {}, f"cannot reach the daemon at {paths.SOCKET_FILE}: {str(exc) or type(exc).__name__}"
+    if not response.get("ok"):
+        return {}, {}, f"the daemon refused: {response.get('error', '')}"
+    return response["data"]["texts"], response["data"]["errors"], None
 
 
 def _ask(request: dict, timeout: float = 60) -> dict | None:

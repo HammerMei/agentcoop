@@ -403,6 +403,18 @@ class RocketChatConnector:
         except httpx.HTTPError as exc:
             raise PlatformError(f"{self.name}: file {file_id}: {exc}") from exc
 
+    async def post_text(self, username: str, post_id: str) -> str | None:
+        rest = self._bots[username].rest
+        try:
+            message = await rest.message(post_id)
+            return None if message.get("t") == "rm" else str(message.get("msg", ""))  # ``rm``: deleted, kept as a stub
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (400, 404):
+                return None
+            raise PlatformError(f"{self.name}: message {post_id}: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise PlatformError(f"{self.name}: message {post_id}: {exc}") from exc
+
     async def typing(self, username: str, room_id: str, thread: str | None, active: bool = True) -> None:
         """The thread goes with the second frame as the method's ``extras``; the client keys
         the indicator by it (``UserAction.ts``: ``rid = extras?.tmid || rid``) and clears it

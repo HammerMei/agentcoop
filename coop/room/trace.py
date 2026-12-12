@@ -42,6 +42,9 @@ Kinds and their fields:
 
 from __future__ import annotations
 
+import ast
+import io
+import tokenize
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -70,6 +73,30 @@ class TraceEvent:
 
     def __str__(self) -> str:
         return f"[{self.time:8.1f}] {self.describe()}"
+
+
+def parse_described(text: str) -> tuple[str, dict[str, Any]]:
+    """The inverse of :meth:`TraceEvent.describe`: the kind and the fields of a log
+    line's text. Every value is the ``repr`` of a str, number, bool, ``None``, or a
+    list, tuple or dict of those, so the text tokenizes as Python and a field begins
+    at each ``name=`` outside brackets; a ``=`` inside a string or a dict is not one."""
+    kind, _, tail = text.partition(" ")
+    tokens = list(tokenize.generate_tokens(io.StringIO(tail).readline))
+    starts: list[int] = []
+    depth = 0
+    for i, tok in enumerate(tokens):
+        if tok.type == tokenize.OP and tok.string in ("(", "[", "{"):
+            depth += 1
+        elif tok.type == tokenize.OP and tok.string in (")", "]", "}"):
+            depth -= 1
+        elif (depth == 0 and tok.type == tokenize.NAME and i + 1 < len(tokens)
+              and tokens[i + 1].type == tokenize.OP and tokens[i + 1].string == "="):
+            starts.append(i)
+    fields: dict[str, Any] = {}
+    for n, i in enumerate(starts):
+        end = tokens[starts[n + 1]].start[1] if n + 1 < len(starts) else len(tail)
+        fields[tokens[i].string] = ast.literal_eval(tail[tokens[i + 2].start[1]:end].strip())
+    return kind, fields
 
 
 class Trace:

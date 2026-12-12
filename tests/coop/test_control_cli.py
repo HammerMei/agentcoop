@@ -56,6 +56,31 @@ async def test_status_list_and_holds_round_trip_through_the_socket(daemon):
     assert "unknown command" in (await send_command(control.socket_path, {"cmd": "dance"}))["error"]
 
 
+async def test_posts_answers_each_ids_text_through_a_hosted_bot_none_for_a_post_gone_and_a_reason_for_a_failure(daemon):
+    svc, fc, control, _, _ = daemon
+    post = await fc.human("c1", "H", "hello bots")
+    fc.unreachable.add("m-down")
+    answer = await send_command(control.socket_path, {"cmd": "posts", "room": "fake:team", "ids": [post.id, "m-gone", "m-down"]})
+    assert answer["ok"] and answer["data"] == {"texts": {post.id: "hello bots", "m-gone": None},
+                                                "errors": {"m-down": "fake: post m-down: the connection dropped"}}
+    refused = await send_command(control.socket_path, {"cmd": "posts", "room": "fake:zzz", "ids": [post.id]})
+    assert not refused["ok"] and "no hosted room" in refused["error"]
+
+
+async def test_posts_answers_within_its_budget_with_the_ids_not_reached_marked_and_takes_a_windows_worth_of_ids_on_one_line(daemon):
+    svc, fc, control, _, _ = daemon
+    post = await fc.human("c1", "H", "quick")
+    fc.slow.add("m-slow")  # Rocket.Chat's limiter: the eleventh call in a minute waits for the minute
+    svc.posts_budget_seconds = 0.05
+    answer = await asyncio.wait_for(send_command(control.socket_path, {"cmd": "posts", "room": "fake:team", "ids": [post.id, "m-slow", "m-after"]}), 2)
+    assert answer["data"] == {"texts": {post.id: "quick"},
+                              "errors": {i: "not fetched in time (the platform's rate limit?); ask for a narrower window" for i in ("m-slow", "m-after")}}
+    svc.posts_budget_seconds = 50
+    ids = [f"{post.id}{n:026d}" for n in range(3000)]  # a week of a busy room: past the 64 KiB a server reads by default
+    answer = await send_command(control.socket_path, {"cmd": "posts", "room": "fake:team", "ids": ids})
+    assert answer["ok"] and len(answer["data"]["texts"]) == 3000
+
+
 async def test_reload_reads_the_file_and_a_bad_file_changes_nothing(daemon):
     svc, fc, control, _, base = daemon
     (base / "config.yaml").write_text(CONFIG.replace("agents: [a, b, x]", "agents: [a, x]"))

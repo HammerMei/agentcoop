@@ -14,6 +14,7 @@ The simulated environment (clock, room, scripted classifier) is the fake agent's
 
 from __future__ import annotations
 
+import asyncio
 import json
 import ssl
 import time
@@ -245,6 +246,8 @@ class FakeConnector:
         self.file_limit: int = 0  # the platform's own size limit, 0 = none
         self.chunk_size: int = 4  # a fetch streams in small chunks, so a test sees several
         self.break_fetch_after: int | None = None  # a fetch fails after this many bytes
+        self.unreachable: set[str] = set()  # post ids whose text fetch fails
+        self.slow: set[str] = set()  # post ids whose text fetch takes longer than any budget
         self.transfer_timeout: float = 120.0
         self.bots: dict[str, str] = {}  # username -> token
         self.rosters: dict[str, Roster] = {}
@@ -387,6 +390,17 @@ class FakeConnector:
             if self.break_fetch_after is not None and start >= self.break_fetch_after:
                 raise PlatformError(f"fake: file {file_id}: the connection dropped")
             yield data[start:start + self.chunk_size]
+
+    async def post_text(self, username: str, post_id: str) -> str | None:
+        if post_id in self.unreachable:
+            raise PlatformError(f"fake: post {post_id}: the connection dropped")
+        if post_id in self.slow:
+            await asyncio.sleep(10)
+        for posts in self.posts.values():
+            for post in posts:
+                if post.id == post_id:
+                    return post.text
+        return None
 
     async def typing(self, username: str, room_id: str, thread: str | None, active: bool = True) -> None:
         (self.typed if active else self.typing_stopped).append((username, room_id, thread))

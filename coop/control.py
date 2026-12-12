@@ -2,7 +2,7 @@
 line in, one JSON response line out, owner-only (design §3.1 operator commands).
 The agent commands never come this way; they use the doorbell.
 
-Request: ``{"cmd": "status" | "list" | "pause" | "resume" | "reset" | "reload" | "stop",
+Request: ``{"cmd": "status" | "list" | "pause" | "resume" | "reset" | "reload" | "posts" | "stop",
 ...}``. Response: ``{"ok": true, "data": ...}`` or ``{"ok": false, "error": "..."}``.
 The socket-file handling is the frozen gateway's: a live socket refuses the start,
 a stale one is replaced.
@@ -39,7 +39,8 @@ class ControlServer:
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         if self.socket_path.exists():
             await self._replace_stale()
-        self._server = await asyncio.start_unix_server(self._handle_client, path=str(self.socket_path))
+        # ``posts`` sends every post id of a window on one line: the request's limit is the response's
+        self._server = await asyncio.start_unix_server(self._handle_client, path=str(self.socket_path), limit=RESPONSE_LIMIT)
         os.chmod(self.socket_path, 0o600)
         logger.info("control socket listening at %s", self.socket_path)
 
@@ -105,12 +106,9 @@ class ControlServer:
                                  "room_id": run.info.id, "dm": run.info.is_dm, "name": run.info.name}
                         for handle, run in sorted(service.rooms.items())})
         if cmd in ("pause", "resume", "reset"):
-            agent, room = str(request.get("agent", "")), str(request.get("room", ""))
-            try:
-                getattr(service, cmd)(agent, room)
-            except KeyError as exc:
-                return _error(str(exc.args[0]))
-            return _ok({"agent": agent, "room": room})
+            return _hold(service, cmd, request)
+        if cmd == "posts":
+            return await _posts(service, request)
         if cmd == "reload":
             try:
                 notes = await service.reload(load(self.config_path))
@@ -123,6 +121,24 @@ class ControlServer:
                 await result
             return _ok({"stopping": True})
         return _error(f"unknown command {cmd!r}")
+
+
+def _hold(service: Service, cmd: str, request: dict) -> dict:
+    agent, room = str(request.get("agent", "")), str(request.get("room", ""))
+    try:
+        getattr(service, cmd)(agent, room)
+    except KeyError as exc:
+        return _error(str(exc.args[0]))
+    return _ok({"agent": agent, "room": room})
+
+
+async def _posts(service: Service, request: dict) -> dict:
+    """``coop debug conversation``: the texts behind the log's post ids."""
+    room, ids = str(request.get("room", "")), [str(i) for i in request.get("ids") or []]
+    try:
+        return _ok(await service.post_texts(room, ids))
+    except KeyError as exc:
+        return _error(str(exc.args[0]))
 
 
 def _ok(data) -> dict:

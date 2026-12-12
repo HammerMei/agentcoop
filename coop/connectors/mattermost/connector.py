@@ -334,6 +334,17 @@ class MattermostConnector:
         except httpx.HTTPError as exc:
             raise PlatformError(f"{self.name}: file {file_id}: {exc}") from exc
 
+    async def post_text(self, username: str, post_id: str) -> str | None:
+        rest = self._bots[username].rest
+        try:
+            return str((await rest.post(post_id)).get("message", ""))
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return None
+            raise PlatformError(f"{self.name}: post {post_id}: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise PlatformError(f"{self.name}: post {post_id}: {exc}") from exc
+
     async def typing(self, username: str, room_id: str, thread: str | None, active: bool = True) -> None:
         """``user_typing`` has no stop: the client clears the indicator itself a few seconds
         after the last frame, so ``active=False`` sends nothing."""
