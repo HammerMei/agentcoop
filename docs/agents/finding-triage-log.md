@@ -2567,3 +2567,7 @@ One inline finding; `chain-check.py`: 1 finding on our own last fix, streak 1 (`
 - K1 (P2, `config.py:248`) a bare `=` key carries the `value` tag until `flatten_mapping` rewrites it to `str`; the scan constructed the key before that and raised `could not determine a constructor`. True (Codex ran it); a regression of this change, loud. The third round in a row to find a key form the scan constructs before the mapping's own construction normalises it (`<<`, a flattened alias, now `=`) — the *pattern* rule applies, not another patch: the scan now constructs nothing — a key is the scalar as written (resolved tag, `value` read as `str`, text), a non-scalar key is left to YAML's own error — so the class is closed rather than its third member; and a parametrised test enumerates the key forms (`<<`, merged alias, `=`, `!!str`, quoted, `~`/`null`, `1`/`0x1`, a sequence key) against `yaml.safe_load`. Two spellings of one value (`1` and `0x1`) now pass where a constructing scan refused them: a miss keeps the old behaviour, a false refusal stops the daemon, so the miss is the right side. `cheap` → **FIX**. No second rater: one finding, gated.
 
 Cost: one round (~10 min), 1 fix + enumerating test (~25 min); 790 tests green.
+
+### Round 4 (`36535e5`)
+
+Clean: "Didn't find any major issues", reviewed commit `36535e5`. Four rounds; the three findings were one class (a key form the scan constructed before the mapping's own construction normalised it), closed by a scan that constructs nothing plus the enumerating test, not by a third patch.
