@@ -2610,3 +2610,7 @@ One inline finding; `chain-check.py`: no chain.
 - K1 (P2, `run.py:110`) `serve()`'s finally stopped the Bio command but not the start push's check: a token refused by the poll while that `/me` was still in flight left `await self._start` waiting on the request, up to the client's 30 s. True by reading (`stop()` cancels `_check`; this exit did not). Loud, bounded. `cheap` → **FIX**: the finally cancels `_check` as `stop()` does; a stub whose `me()` hangs until cancelled pins the exit within 2 s.
 
 Cost: one round (~10 min), 1 fix (~5 min); 807 tests green.
+
+### Codex round 4 (`a10143f`)
+
+Clean: "Didn't find any major issues", reviewed commit `a10143f`. CI: ubuntu 3.13 red on two tests — the new served-meanwhile test (its start mark was the child's first line, 2.5 s after the wake's done on a runner starting four interpreters at once; now the runner's spawn, `7e7a69d`) and `test_once_stopped_during_the_fetch…` (the `sleeps` fake's heartbeat not yet written; a pre-existing `coop agent once` test this change does not touch). Round 5 asked on `7e7a69d`.
