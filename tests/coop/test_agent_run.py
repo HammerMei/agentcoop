@@ -488,21 +488,20 @@ async def test_a_fresh_bio_is_asked_about_once_per_interval_not_once_per_poll(tm
 # ── coop agent bio ──────────────────────────────────────────────────────────
 
 
-async def test_the_bio_command_never_writes_rules_older_than_the_ones_on_disk(tmp_path):
+async def test_the_bio_command_writes_its_own_rules_file_and_leaves_the_runners_cache_alone(tmp_path):
     """Under `coop agent run` the command at start fetches the rules beside a wake: an
-    older answer arriving after the wake wrote newer rules must not overwrite them, or
-    every later wake at that version would run on the old text (Codex #256 r1)."""
+    answer arriving after the wake wrote its rules must not overwrite them while the
+    runner's version cache says they are current (Codex #256 r1), and the bio must still
+    run on whatever the gateway serves now, a restored older version included (r2)."""
     stub = StubDoorbell()
     state = tmp_path / "state"
     state.mkdir()
     (state / "rules.md").write_text("rules v9")
     (state / "rules.version").write_text("9\n")
     bio = Bio(stub, ADAPTERS["claude"]("claude"), state, tmp_path, {})  # type: ignore[arg-type]
-    assert await bio._bio_context(state / "rules.md") == ([], 1)  # the stub answers version 7
+    assert await bio._bio_context(state / "rules.bio.md") == ([], 1)
+    assert (state / "rules.bio.md").read_text() == "rules v1"  # the stub's text, whatever its version
     assert (state / "rules.md").read_text() == "rules v9" and (state / "rules.version").read_text() == "9\n"
-    (state / "rules.version").write_text("3\n")
-    await bio._bio_context(state / "rules.md")  # newer than the disk: written
-    assert (state / "rules.md").read_text() == "rules v2" and (state / "rules.version").read_text() == "7\n"
 
 
 async def test_agent_bio_runs_one_command_with_the_rooms_and_reports_the_version_the_agent_pushed(served, tmp_path, capsys):
@@ -513,7 +512,7 @@ async def test_agent_bio_runs_one_command_with_the_rooms_and_reports_the_version
     assert "--session-id" in argv and "-r" not in argv  # a fresh session
     assert "Write your bio" in text and "`Your bio` section" in text and "\n- team\n" in text
     assert "coop bio --file" in text and "no `coop done`" in text
-    assert (tmp_path / "state" / "rules.md").read_text() == "rules"
+    assert (tmp_path / "state" / "rules.bio.md").read_text() == "rules"
     assert (tmp_path / "bio" / "pushed.txt").read_text() == "bio v1\nexit 0"
     assert sb.gateway.bios["a"] == "I run the deploys"
     out, err = capsys.readouterr()

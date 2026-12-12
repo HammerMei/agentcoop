@@ -2594,3 +2594,11 @@ One inline finding; `chain-check.py`: no chain. CI: macOS 3.13 red on the pre-ex
 - K1 (P2, `run.py:173`) the start push's `Bio._bio_context` and a wake's `_refresh_rules` fetch the rules beside each other; a slower, older answer to the bio's fetch overwrites the wake's newer `rules.md` while `Runner.rules_version` holds the newer number, so every later wake at that version skips the refresh and runs on the old text. True by reading (`run.py:230` skips on a matching version). Silent. Reachable only when the rules version changes inside the bio's fetch window at start (a gateway restart with new rules in that sub-second) — rare, and silent, so priced: the fix is three lines in `_bio_context` (never write rules older than the version on disk) → `cheap` → **FIX**, pinned by a direct test on `_bio_context` in both directions.
 
 Cost: one round (~12 min), 1 fix (~10 min); 807 tests green.
+
+### Codex round 2 (`ce15ec8`)
+
+One inline finding; `chain-check.py`: 1 finding on our own last fix, streak 1 (`run.py`).
+
+- K1 (P2, `run.py:565`) round 1's fix made the persisted rules version a permanent lower bound: a gateway restored with an older rules version was refused by every bio command, standalone `coop agent bio` included, while the runner's own `_refresh_rules` fetches any differing version. True; a regression of round 1's fix. The re-read: round 1 chose the cheaper-looking comparison over the layer that owns the concern — the bio command has no business in the runner's `rules.md`/`rules.version` cache at all. `cheap` → **FIX** by removing the comparison: the bio command writes its own `rules.bio.md` and never touches the cache; the test asserts both halves (cache untouched; the bio runs on whatever the gateway serves now).
+
+Cost: one round (~10 min), 1 fix (~10 min); 807 tests green.

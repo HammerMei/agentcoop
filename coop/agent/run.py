@@ -17,7 +17,9 @@ then whenever the gateway reports the bio missing or stale, asked once per
 schedules no push of its own.
 
 State lives under one directory: ``sessions.json`` (the session or thread id per
-room) and ``rules.md`` (the room rules at the version the last wake carried).
+room), ``rules.md`` (the room rules at the version the last wake carried) and
+``rules.bio.md`` (the rules the bio command last ran with: its own file, so it never
+overwrites the wake's).
 """
 
 from __future__ import annotations
@@ -525,7 +527,7 @@ class Bio(Once):
 
     async def run(self, timeout: float = 600.0) -> int:  # type: ignore[override]
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        rules = self.state_dir / "rules.md"
+        rules = self.state_dir / "rules.bio.md"
         before: int | None = None
         try:
             rooms, before = await self._fetched(self._bio_context(rules))
@@ -556,13 +558,12 @@ class Bio(Once):
         return f"; the bio moved to v{after} anyway" if after != before else f"; the version is still {before}"
 
     async def _bio_context(self, rules: Path) -> tuple[list[str], int]:
-        version, text = await self.doorbell.rules()
-        held = self.state_dir / "rules.version"
-        # never behind what is on disk: under ``coop agent run`` the command at start fetches
-        # beside a wake, and a slower, older answer must not overwrite the wake's newer rules
-        if not rules.exists() or not held.exists() or version >= int(held.read_text().strip() or -1):
-            _atomic_write(rules, text)
-            _atomic_write(held, f"{version}\n")
+        """The rules go to the bio command's own file (``rules.bio.md``), never to the
+        runner's ``rules.md``/``rules.version`` cache: under ``coop agent run`` the command
+        at start fetches beside a wake, and a slower answer would otherwise overwrite the
+        wake's rules while the cache said they were current."""
+        _, text = await self.doorbell.rules()
+        _atomic_write(rules, text)
         rooms, bio_version, _ = await self.doorbell.me()
         return rooms, bio_version
 
