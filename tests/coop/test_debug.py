@@ -122,6 +122,53 @@ def test_a_wake_seen_inside_the_window_is_followed_to_its_end_even_when_it_began
     assert [(e.kind, e.fields["bot"]) for e in window.events] == [("lease_started", "skeptic"), ("turn_end", "skeptic")]
 
 
+def test_a_thread_the_log_never_saw_posted_is_known_from_the_wakes_on_it(tmp_path):
+    """After a restart the backfilled posts get no ``post`` line, but the core wakes
+    bots on them: the wake's ``turn_start`` names the thread and the delivered posts,
+    so the typing and rule lines on that thread are placed."""
+    path = tmp_path / "coop.log"
+    path.write_text("\n".join([
+        f"{stamp('19:00:00,000')} INFO coop.trace: turn_start gateway='coop' bot='a' source='picked' thread='old' exempt=False delivered=['old', 'bf1'] wake='w-mm-lab:product-1'",
+        f"{stamp('19:00:00,100')} INFO coop.trace: typing gateway='coop' bot='a' thread='old'",
+        f"{stamp('19:00:00,200')} INFO coop.trace: notice gateway='coop' bot='a' post='bf1' cause='x'",
+        f"{stamp('19:00:00,300')} INFO coop.trace: rule gateway='coop' bot='a' thread='elsewhere' mechanism='rate' outcome='held'",
+    ]) + "\n")
+    window = read_window(path, HANDLE, at("19:00"), at("19:01"))
+    assert [e.kind for e in window.events] == ["turn_start", "typing", "notice"] and window.warnings == []
+
+
+def test_a_cut_short_line_is_skipped_and_counted_a_zoned_time_refused_and_the_logs_start_is_any_stamped_line(tmp_path):
+    path = tmp_path / "coop.log"
+    path.write_text("\n".join([
+        f"{stamp('18:59:00,000')} INFO coop.service: started",  # the log begins here, not at its first trace line
+        f"{stamp('19:00:00,000')} INFO coop.trace: post room='mm-lab:product' id='p1' thread='p1' author='glin' post_kind='human' mentions=[]",
+        f"{stamp('19:00:00,100')} INFO coop.trace: post room='mm-lab:product' id='p2' thread='p1' author='glin' post_kind='hu",
+        f"{stamp('19:00:00,200')} INFO coop.trace: turn_end gateway='coop' bot='a' wake='w-mm-lab:product-3' outcome='normal' posts=[",
+        f"{stamp('19:00:00,300')} INFO coop.trace: paused gateway='coop' bot='a' thread='p1'",
+    ]) + "\n")
+    window = read_window(path, HANDLE, at("18:59:30"), at("19:01"))
+    assert [e.kind for e in window.events] == ["post", "paused"]
+    assert window.warnings == ["[WARNING] 2 trace line(s) could not be read (cut short?) and were skipped"]
+    assert read_window(path, HANDLE, at("18:58"), at("19:01")).warnings[0].startswith("[WARNING] the log begins at 2026-12-11 18:59:00")
+    with pytest.raises(ValueError, match="a local time without a zone"):
+        parse_when("2026-12-11T19:27+02:00", date(2026, 12, 12))
+
+
+def test_past_the_window_a_followed_wakes_reply_post_is_kept_with_its_send_whichever_line_came_first(log, tmp_path):
+    window = read_window(log, HANDLE, at("19:27:10.6"), at("19:27:12.5"))  # engineer's wake began inside; its send, then the post, are after
+    assert [(e.kind, e.fields.get("id") or e.fields.get("bot")) for e in window.events][-4:] == [
+        ("read", "engineer"), ("send", "engineer"), ("post", "p2"), ("turn_end", "engineer")]
+    assert window.post_ids == ["p2"]
+    swapped = tmp_path / "swapped.log"  # the platform's delivery lands before the send returns: the lab's order
+    rows = list(LOG)
+    i = next(n for n, row in enumerate(rows) if row[2].startswith("send "))
+    rows[i], rows[i + 1] = (rows[i][0], *rows[i + 1][1:]), (rows[i + 1][0], *rows[i][1:])  # the post's line first
+    swapped.write_text("\n".join(f"{at} {level} coop.trace: {text}" for at, level, text in rows) + "\n")
+    window = read_window(swapped, HANDLE, at("19:27:10.6"), at("19:27:12.5"))
+    assert [(e.kind, e.fields.get("id") or e.fields.get("bot")) for e in window.events][-4:] == [
+        ("read", "engineer"), ("post", "p2"), ("send", "engineer"), ("turn_end", "engineer")]
+
+
 # ── the two forms ───────────────────────────────────────────────────────────
 
 
@@ -134,7 +181,7 @@ def test_the_timeline_shows_each_posts_text_the_decision_and_a_turn_that_posted_
     assert lines[1] == "── 2026-12-11 ──"
     assert lines[2] == "19:27:10.441  post  p1  glin  in p0  @engineer"
     assert lines[3] == "              | @engineer what host are you on?"
-    assert lines[4] == "19:27:10.598  classifier  on p1  add engineer (p(add or revise)=0.66)"
+    assert lines[4] == "19:27:10.598  classifier  on p1  add engineer (p(add or revise)=0.66)  not skeptic (p(add or revise)=0.12)"
     assert lines[5] == "19:27:10.600  wake #7  engineer  addressed  thread p0  delivered [p1]"
     assert lines[6] == "19:27:11.000    engineer  lease #7  expires_at=1797046335.4"
     assert lines[7] == "19:27:12.000    engineer  read #7  delivered=[p1]"
@@ -150,6 +197,28 @@ def test_a_text_the_daemon_could_not_fetch_says_why_and_a_text_not_asked_for_is_
     out = timeline(HANDLE, at("19:27:10"), at("19:27:14"), window, {}, {"p1": "mm: post p1: down"})
     assert "              | <not fetched: mm: post p1: down>" in out.splitlines()
     assert sum(line.startswith("              | ") for line in out.splitlines()) == 1
+
+
+def test_the_timeline_indents_every_line_of_a_text_says_empty_for_whitespace_shortens_a_long_wake_number_and_heads_each_day(tmp_path):
+    path = tmp_path / "coop.log"
+    path.write_text("\n".join([
+        f"{stamp('23:59:59,000')} INFO coop.trace: post room='mm-lab:product' id='p1' thread='p1' author='glin' post_kind='human' mentions=[]",
+        f"{stamp('23:59:59,500')} INFO coop.trace: post room='mm-lab:product' id='p2' thread='p1' author='glin' post_kind='human' mentions=[]",
+        "2026-12-12 00:00:00,100 INFO coop.trace: turn_start gateway='coop' bot='a' source='picked' thread='p1' exempt=False delivered=['p1'] wake='w-mm-lab:product-1797044344698'",
+        "2026-12-12 00:00:00,200 INFO coop.trace: cursor_saved gateway='coop' bot='a' position=(1797044344698, 'p2')",
+    ]) + "\n")
+    window = read_window(path, HANDLE, at("23:59"), datetime.fromisoformat("2026-12-12T00:01"))
+    out = timeline(HANDLE, at("23:59"), datetime.fromisoformat("2026-12-12T00:01"), window, {"p1": "line one\nline two", "p2": "  \n"}, {})
+    assert out.splitlines()[1:] == [
+        "── 2026-12-11 ──",
+        "23:59:59.000  post  p1  glin", "              | line one", "              | line two",
+        "23:59:59.500  post  p2  glin  in p1", "              | <empty>",
+        "── 2026-12-12 ──",
+        "00:00:00.100  wake #…44698  a  picked  thread p1  delivered [p1]",
+    ]  # the cursor save names no room, thread or wake: not the room's by the log
+    records = [json.loads(line) for line in json_lines(window, {"p1": "x"}, {"p2": "mm: post p2: down"}).splitlines()]
+    assert records[0]["text"] == "x" and records[1]["text_error"] == "mm: post p2: down" and "text" not in records[1]
+    assert records[2]["wake"] == "w-mm-lab:product-1797044344698"
 
 
 def test_the_json_form_is_one_object_per_event_with_the_text_on_a_post(log):
@@ -179,14 +248,22 @@ def test_a_time_is_a_date_and_time_or_todays_clock_seconds_optional():
 # ── the command ─────────────────────────────────────────────────────────────
 
 
-def test_the_command_reads_the_log_asks_the_daemon_for_the_texts_and_prints_the_timeline(log, monkeypatch, capsys):
-    asked = []
+def daemon_says(monkeypatch, answer=None, raises: Exception | None = None) -> list[dict]:
+    """``send_command`` as the CLI sees it: the requests it made, and one answer."""
+    asked: list[dict] = []
 
-    def ask(request):
+    async def send(socket, request, timeout):
         asked.append(request)
-        return {"texts": {"p1": "hello engineer", "p2": None}, "errors": {}}
+        if raises is not None:
+            raise raises
+        return answer
 
-    monkeypatch.setattr(cli, "_ask", ask)
+    monkeypatch.setattr(cli, "send_command", send)
+    return asked
+
+
+def test_the_command_reads_the_log_asks_the_daemon_for_the_texts_and_prints_the_timeline(log, monkeypatch, capsys):
+    asked = daemon_says(monkeypatch, {"ok": True, "data": {"texts": {"p1": "hello engineer", "p2": None}, "errors": {}}})
     assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T19:27:10", "2026-12-11T19:27:14", "--log", str(log)]) == 0
     out, err = capsys.readouterr()
     assert asked == [{"cmd": "posts", "room": HANDLE, "ids": ["p1", "p2"]}] and err == ""
@@ -196,16 +273,33 @@ def test_the_command_reads_the_log_asks_the_daemon_for_the_texts_and_prints_the_
     assert json.loads(out.splitlines()[0])["text"] == "hello engineer"
 
 
-def test_without_the_daemon_the_timeline_is_the_logs_alone_with_a_warning(log, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_ask", lambda request: None)
+def test_without_the_daemon_or_refused_by_it_the_timeline_is_the_logs_alone_with_one_warning_saying_which(log, monkeypatch, capsys):
+    daemon_says(monkeypatch, raises=FileNotFoundError(2, "No such file or directory"))
     assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T19:27:10", "2026-12-11T19:27:14", "--log", str(log)]) == 0
     out, err = capsys.readouterr()
-    assert err == "[WARNING] no post text: the daemon did not answer; the timeline is the log's alone\n"
+    assert err.startswith("[WARNING] no post text (cannot reach the daemon at ") and err.endswith("); the timeline is the log's alone\n")
     assert "19:27:10.441  post  p1  glin  in p0  @engineer\n19:27:10.598  classifier" in out
+    daemon_says(monkeypatch, {"ok": False, "error": "unknown command 'posts'"})  # a daemon from before this command
+    assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T19:27:10", "2026-12-11T19:27:14", "--log", str(log)]) == 0
+    assert capsys.readouterr().err == "[WARNING] no post text (the daemon refused: unknown command 'posts'); the timeline is the log's alone\n"
+    daemon_says(monkeypatch, raises=TimeoutError())  # a slow platform: the daemon's own budget should answer first
+    assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T19:27:10", "2026-12-11T19:27:14", "--log", str(log)]) == 0
+    err = capsys.readouterr().err
+    assert "cannot reach the daemon at" in err and "TimeoutError" in err  # an empty exception text: its name instead
+
+
+def test_an_empty_window_prints_no_json_line_and_a_handle_the_log_never_names_is_warned_about(log, monkeypatch, capsys):
+    daemon_says(monkeypatch)
+    assert cli.main(["debug", "conversation", "mm-lab:prodcut", "2026-12-11T19:27", "2026-12-11T19:28", "--log", str(log), "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert out == "" and err == "[WARNING] the log never names the room 'mm-lab:prodcut'; the handle is as `coop list` shows it\n"
+    assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T19:29", "2026-12-11T19:30", "--log", str(log)]) == 0
+    out, err = capsys.readouterr()
+    assert out.endswith("(0 events)\n") and err == ""  # a quiet window of a room the log knows: nothing to warn about
 
 
 def test_a_bad_time_a_backwards_window_and_a_missing_log_are_errors(log, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_ask", lambda request: None)
+    daemon_says(monkeypatch)
     assert cli.main(["debug", "conversation", HANDLE, "7pm", "8pm", "--log", str(log)]) == 2
     assert capsys.readouterr().err.startswith("[ERROR] not a time: '7pm'")
     assert cli.main(["debug", "conversation", HANDLE, "19:28", "19:27", "--log", str(log)]) == 2
@@ -215,7 +309,7 @@ def test_a_bad_time_a_backwards_window_and_a_missing_log_are_errors(log, monkeyp
 
 
 def test_a_window_before_the_log_warns_on_stderr_and_still_exits_0(log, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_ask", lambda request: None)
+    daemon_says(monkeypatch)
     assert cli.main(["debug", "conversation", HANDLE, "2026-12-11T18:00", "2026-12-11T19:00", "--log", str(log)]) == 0
     out, err = capsys.readouterr()
     assert err.startswith("[WARNING] the log begins at") and out.endswith("(0 events)\n")

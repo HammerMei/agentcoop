@@ -39,7 +39,8 @@ class ControlServer:
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         if self.socket_path.exists():
             await self._replace_stale()
-        self._server = await asyncio.start_unix_server(self._handle_client, path=str(self.socket_path))
+        # ``posts`` sends every post id of a window on one line: the request's limit is the response's
+        self._server = await asyncio.start_unix_server(self._handle_client, path=str(self.socket_path), limit=RESPONSE_LIMIT)
         os.chmod(self.socket_path, 0o600)
         logger.info("control socket listening at %s", self.socket_path)
 

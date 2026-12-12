@@ -158,6 +158,7 @@ class Service:
         self.clock = clock or AsyncioClock()
         self.trace = trace or Trace()
         self.wake_seed = int(time.time() * 1000) if wake_seed is None else wake_seed
+        self.posts_budget_seconds = 50.0  # ``post_texts``: under the CLI's 60 s, so a slow platform leaves a partial answer, not none
         # the handle prefix is this run's: a handle from before a restart names nothing (design §3.3)
         self.gateway = Gateway(self.clock, self.trace, name="coop", rules_version=rules_version,
                                handle_prefix=f"a{secrets.token_hex(4)}-", limits=self.config.gateway.attachments,
@@ -807,9 +808,10 @@ class Service:
         return [a for a in (self.gateway.agent_of(run.handle, u) for u in list(run.core.hosted)) if a is not None]
 
     async def post_texts(self, handle: str, ids: list[str]) -> dict:
-        """Each post's text as the platform has it now, read by one of the room's
-        hosted bots (``coop debug conversation``): ``texts[id]`` is the text, ``None``
-        for a post the platform no longer has; ``errors[id]`` says why a fetch failed."""
+        """Each post's text as the platform has it now, read by the room's first hosted
+        bot (as ``RoomLog`` reads files; ``coop debug conversation``): ``texts[id]`` is
+        the text, ``None`` for a post the platform no longer has; ``errors[id]`` says
+        why a fetch failed, "not fetched in time" past the budget."""
         run = self.room(handle)
         hosted = self.hosted_agents(run)
         if not hosted:
@@ -818,11 +820,17 @@ class Service:
         connector = self.connectors[run.server]
         texts: dict[str, str | None] = {}
         errors: dict[str, str] = {}
-        for post_id in ids:
-            try:
-                texts[post_id] = await connector.post_text(username, post_id)
-            except PlatformError as exc:
-                errors[post_id] = str(exc)
+        try:
+            async with asyncio.timeout(self.posts_budget_seconds):
+                for post_id in ids:
+                    try:
+                        texts[post_id] = await connector.post_text(username, post_id)
+                    except PlatformError as exc:
+                        errors[post_id] = str(exc)
+        except TimeoutError:  # Rocket.Chat allows ten calls a minute per endpoint: a wide window runs out of time
+            for post_id in ids:
+                if post_id not in texts and post_id not in errors:
+                    errors[post_id] = "not fetched in time (the platform's rate limit?); ask for a narrower window"
         return {"texts": texts, "errors": errors}
 
     def _note(self, text: str) -> None:

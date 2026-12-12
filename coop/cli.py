@@ -69,9 +69,9 @@ def parser() -> argparse.ArgumentParser:
     debug = sub.add_parser("debug", help="read what happened")
     dsub = debug.add_subparsers(dest="what", required=True)
     conv = dsub.add_parser("conversation", help="one room's window as a timeline: posts, classifier decisions, agent turns")
-    conv.add_argument("room", help="the room handle, as `coop list` shows it")
-    conv.add_argument("start", help="local time: 2026-12-11T19:27 or 19:27 (today); seconds optional")
-    conv.add_argument("end", help="same form; a turn seen inside the window is followed to its end")
+    conv.add_argument("room", metavar="handle", help="the room handle, as `coop list` shows it")
+    conv.add_argument("start", metavar="from", help="local time: 2026-12-11T19:27 or 19:27 (today); seconds optional")
+    conv.add_argument("end", metavar="to", help="same form; a turn seen inside the window is followed to its end")
     conv.add_argument("--json", action="store_true", help="one JSON object per line instead of the timeline")
     conv.add_argument("--log", type=Path, default=paths.LOG_FILE, help="the daemon's log (default: the runtime directory's coop.log)")
     conv.set_defaults(run=cmd_debug_conversation)
@@ -245,13 +245,25 @@ def cmd_debug_conversation(args) -> int:
     texts: dict[str, str | None] = {}
     errors: dict[str, str] = {}
     if window.post_ids:
-        data = _ask({"cmd": "posts", "room": args.room, "ids": window.post_ids})
-        if data is None:
-            print("[WARNING] no post text: the daemon did not answer; the timeline is the log's alone", file=sys.stderr)
-        else:
-            texts, errors = data["texts"], data["errors"]
-    print(json_lines(window, texts, errors) if args.json else timeline(args.room, start, end, window, texts, errors))
+        texts, errors, why = _post_texts(args.room, window.post_ids)
+        if why is not None:
+            print(f"[WARNING] no post text ({why}); the timeline is the log's alone", file=sys.stderr)
+    out = json_lines(window, texts, errors) if args.json else timeline(args.room, start, end, window, texts, errors)
+    if out:
+        print(out)
     return 0
+
+
+def _post_texts(room: str, ids: list[str]) -> tuple[dict[str, str | None], dict[str, str], str | None]:
+    """The daemon's ``posts`` answer, or why there is none: unreachable, or refused
+    (an older daemon, a handle it does not host)."""
+    try:
+        response = asyncio.run(send_command(paths.SOCKET_FILE, {"cmd": "posts", "room": room, "ids": ids}, 60))
+    except (OSError, asyncio.TimeoutError, ValueError) as exc:
+        return {}, {}, f"cannot reach the daemon at {paths.SOCKET_FILE}: {str(exc) or type(exc).__name__}"
+    if not response.get("ok"):
+        return {}, {}, f"the daemon refused: {response.get('error', '')}"
+    return response["data"]["texts"], response["data"]["errors"], None
 
 
 def _ask(request: dict, timeout: float = 60) -> dict | None:

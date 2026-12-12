@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import tokenize
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from pathlib import Path
@@ -22,6 +23,7 @@ from typing import Any
 
 from .room.trace import parse_described
 
+STAMPED = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3}) ")
 LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3}) \w+ coop\.trace: (.*)$")
 STAMP = "%Y-%m-%d %H:%M:%S,%f"
 
@@ -45,64 +47,122 @@ class Window:
 
 def parse_when(text: str, today: date) -> datetime:
     """A local time: ``2026-12-11T19:27``, ``2026-12-11 19:27:05``, or ``19:27`` for
-    today; seconds optional."""
+    today; seconds optional. No zone: the log's stamps have none."""
     try:
-        if "-" in text:
-            return datetime.fromisoformat(text)
-        return datetime.combine(today, time.fromisoformat(text))
+        when = datetime.fromisoformat(text) if "-" in text else datetime.combine(today, time.fromisoformat(text))
     except ValueError:
         raise ValueError(f"not a time: {text!r} (2026-12-11T19:27, or 19:27 for today; seconds optional)") from None
+    if when.tzinfo is not None:
+        raise ValueError(f"a local time without a zone, as the log's are: {text!r}")
+    return when
 
 
 def read_window(log: Path, handle: str, start: datetime, end: datetime) -> Window:
     """The room's events between ``start`` and ``end`` (inclusive), and every later
-    event of a wake seen inside them: a turn at the edge is read to its end, not left
-    looking hung. A warning when the log begins after ``start``."""
-    first, ids, later = _scan(log, handle, start)
-    window = Window([])
-    if first is None:
-        window.warnings.append(f"[WARNING] {log}: no trace line; is it the daemon's log?")
+    event of a wake seen inside them, the post its ``send`` names included: a turn at
+    the edge is read to its end, not left looking hung. Warnings when the log begins
+    after ``start``, never names the room, or holds lines that cannot be read."""
+    scan = _scan(log, handle, start, end)
+    window = Window([], _warnings(scan, log, handle, start))
+    if scan.first is None:
         return window
-    if first > start:
-        window.warnings.append(f"[WARNING] the log begins at {first:%Y-%m-%d %H:%M:%S}, after {start:%Y-%m-%d %H:%M:%S}: "
-                               "the timeline's start may be missing")
     wake_mark = f"w-{handle}-"
     followed: set[str] = set()  # wakes seen inside the window
-    for at, text in later:
-        kind, fields = parse_described(text)
+    pending: dict[str, LoggedEvent] = {}  # posts after ``end``, kept if a followed wake's send names them
+    wanted: set[str] = set()  # posts a followed wake's send named before their line
+    for at, text in scan.later:
+        try:
+            kind, fields = parse_described(text)
+        except (SyntaxError, ValueError, tokenize.TokenError):
+            scan.unreadable += 1
+            continue
         wake = fields.get("wake")
         own_wake = isinstance(wake, str) and wake.startswith(wake_mark) and wake[len(wake_mark):].isdigit()
-        if not (own_wake or fields.get("room") == handle or fields.get("thread") in ids or fields.get("post") in ids):
+        if not (own_wake or fields.get("room") == handle or fields.get("thread") in scan.ids or fields.get("post") in scan.ids):
             continue
-        if at <= end:
-            if own_wake:
-                followed.add(wake)
-        elif wake not in followed:
+        event = LoggedEvent(at, kind, fields)
+        if at > end:
+            _after_end(window, event, own_wake and wake in followed, pending, wanted)
             continue
-        window.events.append(LoggedEvent(at, kind, fields))
+        if own_wake:
+            followed.add(wake)
+        window.events.append(event)
+    if scan.unreadable:
+        window.warnings.append(f"[WARNING] {scan.unreadable} trace line(s) could not be read (cut short?) and were skipped")
     return window
 
 
-def _scan(log: Path, handle: str, start: datetime) -> tuple[datetime | None, set[str], list[tuple[datetime, str]]]:
-    """One pass: the first line's time, the room's post and thread ids from every
-    ``post`` line, and the lines from ``start`` on, parsed once the ids are known."""
-    room_mark = f"room={handle!r}"
-    first: datetime | None = None
-    ids: set[str] = set()
-    later: list[tuple[datetime, str]] = []
+def _after_end(window: Window, event: LoggedEvent, followed: bool, pending: dict[str, LoggedEvent],
+               wanted: set[str]) -> None:
+    """Past the window: a followed wake's events are kept, and so is the post its
+    ``send`` names, whichever line the platform's delivery put first; the rest dropped."""
+    if event.kind == "post":
+        if event.fields.get("id") in wanted:
+            window.events.append(event)
+        else:
+            pending[event.fields.get("id")] = event
+    elif followed:
+        if event.kind == "send":
+            named = event.fields.get("post")
+            if named in pending:
+                window.events.append(pending.pop(named))
+            else:
+                wanted.add(named)
+        window.events.append(event)
+
+
+def _warnings(scan: _Scan, log: Path, handle: str, start: datetime) -> list[str]:
+    if scan.first is None:
+        return [f"[WARNING] {log}: no stamped line; is it the daemon's log?"]
+    out = []
+    if scan.first > start:
+        out.append(f"[WARNING] the log begins at {scan.first:%Y-%m-%d %H:%M:%S}, after {start:%Y-%m-%d %H:%M:%S}: "
+                   "the timeline's start may be missing")
+    if not scan.named:
+        out.append(f"[WARNING] the log never names the room {handle!r}; the handle is as `coop list` shows it")
+    return out
+
+
+@dataclass
+class _Scan:
+    first: datetime | None = None  # the first stamped line's time, trace or not
+    named: bool = False  # the log names the room somewhere
+    ids: set[str] = field(default_factory=set)  # the room's post and thread ids
+    later: list[tuple[datetime, str]] = field(default_factory=list)  # the lines from ``start`` on
+    unreadable: int = 0
+
+
+def _scan(log: Path, handle: str, start: datetime, end: datetime) -> _Scan:
+    """One pass: the room's post and thread ids from every ``post`` line and every
+    ``turn_start`` of its wakes (a thread the log never saw posted, backfilled after a
+    restart, is known from the wakes on it); the lines from ``start`` on, parsed once
+    the ids are known — past ``end`` only a wake's lines and the room's posts can
+    qualify, so only those are kept."""
+    room_mark, wake_mark = f"room={handle!r}", f"w-{handle}-"
+    scan = _Scan()
     with log.open(encoding="utf-8", errors="replace") as lines:
         for line in lines:
+            if scan.first is None and (stamped := STAMPED.match(line)):
+                scan.first = datetime.strptime(stamped[1], STAMP)
             m = LINE.match(line.rstrip("\n"))
             if m is None:
                 continue
+            text = m[2]
+            is_post, is_wake = text.startswith("post ") and room_mark in text, wake_mark in text
+            if is_post or (is_wake and text.startswith("turn_start ")):
+                try:
+                    _, fields = parse_described(text)
+                except (SyntaxError, ValueError, tokenize.TokenError):
+                    scan.unreadable += 1
+                    continue
+                scan.ids.update((fields.get("id"), fields.get("thread"), *(fields.get("delivered") or ())))
+                scan.ids.discard(None)
+            if is_post or is_wake or room_mark in text:
+                scan.named = True
             at = datetime.strptime(m[1], STAMP)
-            first = at if first is None else first
-            if m[2].startswith("post ") and room_mark in m[2]:
-                _, fields = parse_described(m[2])
-                ids.update((fields.get("id"), fields.get("thread")))
-            if at >= start:
-                later.append((at, m[2]))
-    return first, ids, later
+            if at >= start and (at <= end or is_wake or is_post):
+                scan.later.append((at, text))
+    return scan
 
 
 # ── rendering ───────────────────────────────────────────────────────────────
@@ -115,8 +175,9 @@ def _short(value: Any) -> str:
     """A post or thread id cut to eight characters; a wake id to its number."""
     if not isinstance(value, str):
         return str(value)
-    if value.startswith("w-"):
-        return "#" + value.rsplit("-", 1)[-1]
+    if value.startswith("w-"):  # the daemon seeds the number with the epoch millisecond: 13 digits, the last few tell
+        number = value.rsplit("-", 1)[-1]
+        return "#" + number if len(number) <= 5 else "#…" + number[-5:]
     return value[:8]
 
 
@@ -141,16 +202,22 @@ def _post(fields: dict, texts: dict[str, str | None], errors: dict[str, str]) ->
     elif texts[pid] is None:
         body = "<deleted>"
     else:
-        body = texts[pid] or "<empty>"
+        body = texts[pid] if texts[pid].strip() else "<empty>"
     return head + "\n" + "\n".join(f"{' ' * 14}| {line}" for line in body.splitlines() or [""])
 
 
 def _classifier(fields: dict) -> str:
-    reasons = fields.get("reasons") or {}
-    add = ", ".join(f"{b} ({reasons[b]})" if b in reasons else b for b in fields.get("add") or []) or "nobody"
-    out = f"classifier  on {_short(fields.get('post'))}  add {add}"
-    if fields.get("remove"):
-        out += f"  remove {', '.join(fields['remove'])}"
+    reasons = dict(fields.get("reasons") or {})
+    added, removed = list(fields.get("add") or []), list(fields.get("remove") or [])
+
+    def named(bots: list[str]) -> str:
+        return ", ".join(f"{b} ({reasons.pop(b)})" if b in reasons else b for b in bots)
+
+    out = f"classifier  on {_short(fields.get('post'))}  add {named(added) or 'nobody'}"
+    if removed:
+        out += f"  remove {named(removed)}"
+    if reasons:  # the bots it left as they were: their reasons say how close it was
+        out += f"  not {named(list(reasons))}"
     if fields.get("fallback"):
         out += f"  fallback={fields['fallback']}"
     return out

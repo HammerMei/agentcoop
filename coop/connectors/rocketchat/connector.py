@@ -406,7 +406,8 @@ class RocketChatConnector:
     async def post_text(self, username: str, post_id: str) -> str | None:
         rest = self._bots[username].rest
         try:
-            return str((await rest.message(post_id)).get("msg", ""))
+            message = await rest.message(post_id)
+            return None if message.get("t") == "rm" else str(message.get("msg", ""))  # ``rm``: deleted, kept as a stub
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in (400, 404):
                 return None

@@ -479,6 +479,9 @@ async def test_post_text_is_the_messages_text_now_none_for_one_the_server_has_no
     msg = rc.message("r01", rc.ids["glin"], "hello @laomei_bot")
     assert await connector.post_text("laomei_bot", msg["_id"]) == "hello @laomei_bot"
     assert await connector.post_text("laomei_bot", "m-gone") is None  # a 400: deleted, or never there
+    root = rc.message("r01", rc.ids["glin"], "a thread's root, deleted: kept as a stub", kind="rm")
+    root["msg"] = ""
+    assert await connector.post_text("laomei_bot", root["_id"]) is None
     rc.failure = httpx.ConnectError("down")
     with pytest.raises(PlatformError, match="message m001: "):
         await connector.post_text("laomei_bot", msg["_id"])

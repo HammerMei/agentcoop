@@ -199,8 +199,8 @@ class MattermostREST:
         return await self._json("GET", f"/channels/{channel_id}/posts", params=params)
 
     async def post(self, post_id: str) -> dict:
-        """One post by id; a 404 for one the account may not read or that was deleted
-        (``include_deleted`` is the system admin's)."""
+        """One post by id; a 404 for a deleted one (``include_deleted`` is the system
+        admin's), a 403 for one the account may not read."""
         return await self._json("GET", f"/posts/{post_id}")
 
     async def create_post(self, channel_id: str, message: str, root_id: str | None = None,
