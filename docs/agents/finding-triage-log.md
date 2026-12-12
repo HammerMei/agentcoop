@@ -2648,3 +2648,7 @@ Four inline findings; `chain-check.py`: round 2 shows 2 findings on our own last
 - K4 (P2, `debug.py:108`) a reply post whose line came before its `send`, past `<to>`, was appended at the send's position, after any event of another followed wake in between: the timeline reversed the log's order. True, silent. `cheap` → **FIX**: the post goes back into its place by time (`insort_left`: an equal stamp's line was the earlier one); the test adds the intervening wake.
 
 Cost: one round (~15 min), 2 fixes (~15 min); 839 tests green.
+
+### Codex round 2 (`3beebb7`)
+
+Clean: "Didn't find any major issues"; the security review found nothing. CI five green. Two rounds; six findings (two already fixed by the internal round before they landed), each fixed once; no chain.
