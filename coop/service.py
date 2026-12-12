@@ -806,6 +806,25 @@ class Service:
         """The agents hosted in ``run``, in the core's order."""
         return [a for a in (self.gateway.agent_of(run.handle, u) for u in list(run.core.hosted)) if a is not None]
 
+    async def post_texts(self, handle: str, ids: list[str]) -> dict:
+        """Each post's text as the platform has it now, read by one of the room's
+        hosted bots (``coop debug conversation``): ``texts[id]`` is the text, ``None``
+        for a post the platform no longer has; ``errors[id]`` says why a fetch failed."""
+        run = self.room(handle)
+        hosted = self.hosted_agents(run)
+        if not hosted:
+            raise KeyError(f"no agent hosted in {handle!r}")
+        username = self._username(run.server, hosted[0])
+        connector = self.connectors[run.server]
+        texts: dict[str, str | None] = {}
+        errors: dict[str, str] = {}
+        for post_id in ids:
+            try:
+                texts[post_id] = await connector.post_text(username, post_id)
+            except PlatformError as exc:
+                errors[post_id] = str(exc)
+        return {"texts": texts, "errors": errors}
+
     def _note(self, text: str) -> None:
         self.notes.append(text)
         (logger.error if text.startswith("[ERROR]") else logger.warning)(text)

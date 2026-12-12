@@ -153,6 +153,9 @@ class FakeMattermost:
             return self._upload(request)
         if parts[0] == "files" and len(parts) == 2:
             return httpx.Response(200, content=self.files[parts[1]])
+        if parts[0] == "posts" and len(parts) == 2 and request.method == "GET":
+            found = next((p for posts in self.posts.values() for p in posts if p["id"] == parts[1]), None)
+            return httpx.Response(200, json=found) if found else httpx.Response(404, json={"message": "Unable to get the post."})
         return httpx.Response(404, json={"message": f"no route {path}"})
 
     def _login(self, request: httpx.Request) -> httpx.Response:
@@ -316,6 +319,17 @@ async def connected(mm):
     await connector.members("c01")
     yield connector, mm, seen, rooms
     await connector.stop()
+
+
+async def test_post_text_is_the_posts_message_now_none_for_a_404_and_a_platform_error_when_the_server_is_down(connected):
+    connector, mm, _, _ = connected
+    post = mm.post("c01", mm.ids["glin"], "first line\nsecond")
+    assert await connector.post_text("laomei_bot", post["id"]) == "first line\nsecond"
+    assert await connector.post_text("laomei_bot", "p-gone") is None  # deleted, or not the account's to read
+    mm.failure = httpx.ConnectError("down")
+    with pytest.raises(PlatformError, match="post p001: "):
+        await connector.post_text("laomei_bot", post["id"])
+    mm.failure = None
 
 
 async def test_a_post_with_files_uploads_each_streamed_with_its_length_then_posts_their_ids(connected):

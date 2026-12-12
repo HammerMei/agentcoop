@@ -323,6 +323,9 @@ class FakeRocketChat:
             return self._ok({"user": self.users[uid] if uid == me else self._public(self.users[uid])})
         if endpoint in ("channels.history", "groups.history", "im.history"):
             return self._history(endpoint, query)
+        if endpoint == "chat.getMessage":
+            found = next((m for msgs in self.messages.values() for m in msgs if m["_id"] == query["msgId"][0]), None)
+            return self._ok({"message": found}) if found else httpx.Response(400, json={"success": False, "error": "No message found"})
         if endpoint == "chat.postMessage":
             return self._post(me, body["roomId"], body.get("text", ""), body.get("tmid"))
         if endpoint == "rooms.media":
@@ -469,6 +472,17 @@ async def connected(rc):
 
 
 # ── bots and rooms ──────────────────────────────────────────────────────────
+
+
+async def test_post_text_is_the_messages_text_now_none_for_one_the_server_has_not_and_a_platform_error_when_down(connected):
+    connector, rc, _, _ = connected
+    msg = rc.message("r01", rc.ids["glin"], "hello @laomei_bot")
+    assert await connector.post_text("laomei_bot", msg["_id"]) == "hello @laomei_bot"
+    assert await connector.post_text("laomei_bot", "m-gone") is None  # a 400: deleted, or never there
+    rc.failure = httpx.ConnectError("down")
+    with pytest.raises(PlatformError, match="message m001: "):
+        await connector.post_text("laomei_bot", msg["_id"])
+    rc.failure = None
 
 
 async def test_add_bot_lists_every_kind_of_room_with_the_dm_named_for_the_counterpart(connected):
