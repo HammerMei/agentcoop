@@ -2602,3 +2602,11 @@ One inline finding; `chain-check.py`: 1 finding on our own last fix, streak 1 (`
 - K1 (P2, `run.py:565`) round 1's fix made the persisted rules version a permanent lower bound: a gateway restored with an older rules version was refused by every bio command, standalone `coop agent bio` included, while the runner's own `_refresh_rules` fetches any differing version. True; a regression of round 1's fix. The re-read: round 1 chose the cheaper-looking comparison over the layer that owns the concern — the bio command has no business in the runner's `rules.md`/`rules.version` cache at all. `cheap` → **FIX** by removing the comparison: the bio command writes its own `rules.bio.md` and never touches the cache; the test asserts both halves (cache untouched; the bio runs on whatever the gateway serves now).
 
 Cost: one round (~10 min), 1 fix (~10 min); 807 tests green.
+
+### Codex round 3 (`be32212`; `ce15ec8` was reviewed clean meanwhile, the round-2 reply having named it by mistake)
+
+One inline finding; `chain-check.py`: no chain.
+
+- K1 (P2, `run.py:110`) `serve()`'s finally stopped the Bio command but not the start push's check: a token refused by the poll while that `/me` was still in flight left `await self._start` waiting on the request, up to the client's 30 s. True by reading (`stop()` cancels `_check`; this exit did not). Loud, bounded. `cheap` → **FIX**: the finally cancels `_check` as `stop()` does; a stub whose `me()` hangs until cancelled pins the exit within 2 s.
+
+Cost: one round (~10 min), 1 fix (~5 min); 807 tests green.

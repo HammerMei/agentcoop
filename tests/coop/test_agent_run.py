@@ -351,6 +351,17 @@ async def test_a_refused_token_at_start_is_said_by_the_poll_alone(tmp_path, caps
     err = capsys.readouterr().err
     assert calls["me"] == 1 and "[WARNING]" not in err and err.count("[ERROR]") == 1
     assert "[ERROR] the gateway refuses the token: bad token" in err and runner._start_done
+    # the check still in flight when the poll is refused: cancelled, not waited out (Codex #256 r3)
+    runner = Runner(stub, ADAPTERS["claude"]("claude"), tmp_path / "state", tmp_path)
+    hanging = asyncio.Event()
+
+    async def hangs():
+        await hanging.wait()  # a stalled response: up to the client's timeout, were it waited for
+        raise AssertionError("not reached")
+
+    stub.me, stub.polls = hangs, [DoorbellError(401, "bad token")]
+    assert await asyncio.wait_for(runner.serve(wait=0.01), 2) == 1
+    assert "[ERROR] the gateway refuses the token: bad token" in capsys.readouterr().err
 
 
 async def test_a_gateway_answering_the_check_with_an_error_is_asked_again_at_the_next_check_not_at_every_poll(tmp_path, capsys):

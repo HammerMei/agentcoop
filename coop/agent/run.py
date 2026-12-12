@@ -105,6 +105,8 @@ class Runner:
         finally:
             self.stopping = True  # whatever ended the loop (a stop, a refused token): the runner is ending
             if self._start is not None and not self._start.done():
+                if self._check is not None:  # the start push's check still in flight: not waited out
+                    self._check.cancel()
                 if self._bio is not None:
                     self._bio.stop()
                 await self._start
