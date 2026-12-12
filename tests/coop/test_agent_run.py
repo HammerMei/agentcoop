@@ -488,6 +488,23 @@ async def test_a_fresh_bio_is_asked_about_once_per_interval_not_once_per_poll(tm
 # ── coop agent bio ──────────────────────────────────────────────────────────
 
 
+async def test_the_bio_command_never_writes_rules_older_than_the_ones_on_disk(tmp_path):
+    """Under `coop agent run` the command at start fetches the rules beside a wake: an
+    older answer arriving after the wake wrote newer rules must not overwrite them, or
+    every later wake at that version would run on the old text (Codex #256 r1)."""
+    stub = StubDoorbell()
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "rules.md").write_text("rules v9")
+    (state / "rules.version").write_text("9\n")
+    bio = Bio(stub, ADAPTERS["claude"]("claude"), state, tmp_path, {})  # type: ignore[arg-type]
+    assert await bio._bio_context(state / "rules.md") == ([], 1)  # the stub answers version 7
+    assert (state / "rules.md").read_text() == "rules v9" and (state / "rules.version").read_text() == "9\n"
+    (state / "rules.version").write_text("3\n")
+    await bio._bio_context(state / "rules.md")  # newer than the disk: written
+    assert (state / "rules.md").read_text() == "rules v2" and (state / "rules.version").read_text() == "7\n"
+
+
 async def test_agent_bio_runs_one_command_with_the_rooms_and_reports_the_version_the_agent_pushed(served, tmp_path, capsys):
     sb, doorbell, url = served
     assert await bio_for(doorbell, url, tmp_path, "bio").run() == 0

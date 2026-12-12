@@ -557,8 +557,12 @@ class Bio(Once):
 
     async def _bio_context(self, rules: Path) -> tuple[list[str], int]:
         version, text = await self.doorbell.rules()
-        _atomic_write(rules, text)
-        _atomic_write(self.state_dir / "rules.version", f"{version}\n")
+        held = self.state_dir / "rules.version"
+        # never behind what is on disk: under ``coop agent run`` the command at start fetches
+        # beside a wake, and a slower, older answer must not overwrite the wake's newer rules
+        if not rules.exists() or not held.exists() or version >= int(held.read_text().strip() or -1):
+            _atomic_write(rules, text)
+            _atomic_write(held, f"{version}\n")
         rooms, bio_version, _ = await self.doorbell.me()
         return rooms, bio_version
 

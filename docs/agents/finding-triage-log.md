@@ -2586,3 +2586,11 @@ Two blind lenses on `0ff9628` (concurrency/lifecycle seam; spec and test coverag
 - `_me()` parked its future in `self._poll`, the live poll's slot (advisor, pre-lens): a stop during the start check could cancel the check instead of the poll and delay the exit by up to `wait`. **FIX**: its own `_check` slot, cancelled by `stop()`.
 
 No second rater beyond the two lenses (every finding gated, none scored). Cost: two lenses (~13 min each, parallel), fixes + tests ~50 min; 806 tests green, the seven timing tests 3/3.
+
+### Codex round 1 (`927f86d`)
+
+One inline finding; `chain-check.py`: no chain. CI: macOS 3.13 red on the pre-existing `[2]`-lease flake (`backend_failure` in `test_a_wake_answered_by_the_first_poll…`, a test this change only re-ordered), rerun.
+
+- K1 (P2, `run.py:173`) the start push's `Bio._bio_context` and a wake's `_refresh_rules` fetch the rules beside each other; a slower, older answer to the bio's fetch overwrites the wake's newer `rules.md` while `Runner.rules_version` holds the newer number, so every later wake at that version skips the refresh and runs on the old text. True by reading (`run.py:230` skips on a matching version). Silent. Reachable only when the rules version changes inside the bio's fetch window at start (a gateway restart with new rules in that sub-second) — rare, and silent, so priced: the fix is three lines in `_bio_context` (never write rules older than the version on disk) → `cheap` → **FIX**, pinned by a direct test on `_bio_context` in both directions.
+
+Cost: one round (~12 min), 1 fix (~10 min); 807 tests green.
