@@ -2614,3 +2614,7 @@ Cost: one round (~10 min), 1 fix (~5 min); 807 tests green.
 ### Codex round 4 (`a10143f`)
 
 Clean: "Didn't find any major issues", reviewed commit `a10143f`. CI: ubuntu 3.13 red on two tests — the new served-meanwhile test (its start mark was the child's first line, 2.5 s after the wake's done on a runner starting four interpreters at once; now the runner's spawn, `7e7a69d`) and `test_once_stopped_during_the_fetch…` (the `sleeps` fake's heartbeat not yet written; a pre-existing `coop agent once` test this change does not touch). Round 5 asked on `7e7a69d`.
+
+### Codex round 5 (`7e7a69d`, and `a2ca187` the log commit)
+
+Clean on both: "Didn't find any major issues". CI five green. Five rounds; three findings (the rules race, its first fix's lower bound, the check left in flight on a refused token), each fixed once, no chain by the detector.
