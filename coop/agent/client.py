@@ -79,8 +79,9 @@ class HttpDoorbell:
             verify: ssl.SSLContext | bool = True
             if self._pin is not None:
                 verify = await asyncio.to_thread(pinned_context, self.address, self._pin, self.timeout)
-            self._client = httpx.AsyncClient(base_url=self.address, headers=self._headers, verify=verify,
-                                             timeout=self.timeout)
+            if self._client is None:  # two first uses at once (the bio command at start, beside the first poll): one client
+                self._client = httpx.AsyncClient(base_url=self.address, headers=self._headers, verify=verify,
+                                                 timeout=self.timeout)
         return self._client
 
     async def close(self) -> None:

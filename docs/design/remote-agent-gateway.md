@@ -486,7 +486,7 @@ answer twice, visibly. A fabricated `done` would skip the posts silently, which 
 the worse side of that trade.
 
 The utility stops the command at `lease_expires_at` (terminate, then kill) and
-sends `done --failed "lease expired"`. It takes no new wake while a command runs.
+sends `done --failed "lease expired"`. It takes no new wake while a wake's command runs.
 
 Scheduled tasks are the agent's own scheduler's (§5.3: cron, launchd), and `coop
 agent once --kind K --room R "<task>"` is what it calls: one command, outside any
@@ -509,17 +509,24 @@ to write the bio and push it with `coop bio --file`. The utility reads the bio v
 after the command: a command that exited without the version moving is one
 `[ERROR]` line and exit 1, whatever its exit code, so a push that did not happen is
 never a silent success. `coop agent run` is the scheduler for the agent it runs:
-it asks the gateway whether the bio is missing or stale (`GET /v1/agents/me`) at
-start and then once an hour, between polls, and runs the same command when it is,
-so the agent schedules nothing — a new agent, or one restarted after the limit, is
-never `no profile` for want of a push, and a bio past `gateway.bio_max_age_days`
-is pushed again within about an hour: at the next check after the limit, which
-follows the poll in flight and any turn it brought, plus the command's time. A
-failure there is a warning and the polling goes on; the next check tries again, so
-a command that keeps failing is tried once an hour. A gateway unreachable at a
+it runs the same command at every start, beside the polls — a wake the first poll
+brings is served meanwhile — so what changed between two starts is in the bio
+without waiting for it to go stale; and then it asks the gateway whether the bio is
+missing or stale (`GET /v1/agents/me`) once an hour, between polls, and runs the
+command when it is. So the agent schedules nothing — a new agent is never `no
+profile` for want of a push, and a bio past `gateway.bio_max_age_days` is pushed
+again within about an hour: at the next check after the limit, which follows the
+poll in flight and any turn it brought, plus the command's time. A failure there is
+a warning and the polling goes on; the next check tries again, so a command that
+keeps failing is tried once an hour. The command at start begins with the same
+check: a gateway that does not answer it is asked again after the next answered
+poll, so an agent up before its gateway pushes once the gateway answers; a command
+that fails at start is a warning, and the missing-or-stale check follows the next
+answered poll. A gateway unreachable at a
 check is asked again once it answers a poll (not on every poll: the polls fail
 too); one answering the check with an error is asked again at the next check. The
-next poll waits for the command, at most its timeout (600 s): a wake issued
+next poll waits for the check's command (the command at start runs beside the
+polls), at most its timeout (600 s): a wake issued
 meanwhile is picked up when it ends, and `coop status` shows the agent offline for
 that long. An agent with its own harness and scheduler runs the push itself, from
 the rules document alone, at least as often as the limit.
@@ -637,8 +644,8 @@ above; this is the sequence.
    the skill document (§3.3), which tells it how to call the doorbell API.
 3. The agent pushes its bio (`coop bio`, or `POST /v1/agents/me/bio`). Until it
    does, the classifier has nothing to match on, so only addressed posts and the
-   periodic catch-up wake it. The utility pushes whenever a check — at start, then
-   hourly — finds the bio missing or stale (§3.4); an agent running its own process
+   periodic catch-up wake it. The utility pushes at every start, and whenever the
+   hourly check finds the bio missing or stale (§3.4); an agent running its own process
    pushes at least every `gateway.bio_max_age_days` itself. In either case the
    agent itself pushes again, in a turn, whenever the bio stops being true (§3.3);
    `coop status` warns on a bio that is missing or older than the limit.

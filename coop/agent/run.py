@@ -10,12 +10,16 @@ room's newest posts go in the prompt as context; the command sends with
 ``coop agent bio``: the same for the agent's bio — one command in a fresh session
 that writes the bio as the rules say and pushes it with ``coop bio``; the bio version
 is read before and after, and a command that left it unchanged is a failure said aloud.
-``coop agent run`` runs that command itself whenever the gateway reports the bio
-missing or stale — asked at start and then once per ``BIO_CHECK_SECONDS`` — so an agent
-it runs schedules no push of its own; the push is between polls, never under a lease.
+``coop agent run`` runs that command itself at every start, beside the polls (what
+changed between two starts is in the bio without waiting for it to go stale), and
+then whenever the gateway reports the bio missing or stale, asked once per
+``BIO_CHECK_SECONDS`` between polls and never under a lease — so an agent it runs
+schedules no push of its own.
 
 State lives under one directory: ``sessions.json`` (the session or thread id per
-room) and ``rules.md`` (the room rules at the version the last wake carried).
+room), ``rules.md`` (the room rules at the version the last wake carried) and
+``rules.bio.md`` (the rules the bio command last ran with: its own file, so it never
+overwrites the wake's).
 """
 
 from __future__ import annotations
@@ -66,7 +70,11 @@ class Runner:
     _process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _ended_by_stop: bool = field(default=False, repr=False)
     bio_check_seconds: float = BIO_CHECK_SECONDS
+    bio_at_start: bool = True  # the bio command at start, beside the polls; off in a test of the polls alone
     _bio: Bio | None = field(default=None, repr=False)  # the bio command, while it runs
+    _start: asyncio.Task | None = field(default=None, repr=False)  # the bio command at start, while it runs
+    _start_done: bool = field(default=False, repr=False)  # the start push reached the gateway (ran, or was left to the check)
+    _check: asyncio.Task | None = field(default=None, repr=False)  # the bio check in flight; cancelled by stop(), as a poll is
     _bio_checked_at: float | None = field(default=None, repr=False)  # monotonic; the gateway's last answer to the check
 
     def __post_init__(self) -> None:
@@ -85,11 +93,25 @@ class Runner:
 
     async def serve(self, wait: float = 30.0) -> int:
         """Long-poll until stopped; one wake at a time. Returns the exit code: 0 when
-        stopped, 1 when the token is refused. First, the bio: a bot without one is `no
-        profile` to the classifier, so a missing or stale bio is pushed before the first
-        poll, and the gateway is asked again once per ``bio_check_seconds`` between polls
-        (design §3.4); a failure there is a warning, the next check tries again."""
-        await self._bio_check()
+        stopped, 1 when the token is refused. The bio command runs at start, beside the
+        polls — a wake the first poll brings is served meanwhile — and the gateway is
+        asked once per ``bio_check_seconds`` between polls whether the bio is missing or
+        stale, pushing when it is (design §3.4); a failure there is a warning, the next
+        check tries again."""
+        if self.bio_at_start:
+            self._start = asyncio.ensure_future(self._push_at_start())
+        try:
+            return await self._serve(wait)
+        finally:
+            self.stopping = True  # whatever ended the loop (a stop, a refused token): the runner is ending
+            if self._start is not None and not self._start.done():
+                if self._check is not None:  # the start push's check still in flight: not waited out
+                    self._check.cancel()
+                if self._bio is not None:
+                    self._bio.stop()
+                await self._start
+
+    async def _serve(self, wait: float) -> int:
         retry = 0
         while not self.stopping:
             self._poll = asyncio.ensure_future(self.doorbell.poll(wait))
@@ -113,12 +135,58 @@ class Runner:
             retry = 0
             if wake is not None and not self.stopping:
                 await self.take(wake)  # its lease started at the poll: served before anything else
-            if self._bio_due() and not self.stopping:  # the last check unanswered, or the interval passed
-                await self._bio_check()
+            if not self.stopping:
+                await self._between_polls()
         return 0
 
+    async def _between_polls(self) -> None:
+        """After an answered poll and the wake it brought: the start push again when the
+        gateway did not answer it (it answers polls now), else the check when due."""
+        if self.bio_at_start and not self._start_done and self._start.done():  # type: ignore[union-attr]
+            self._start = asyncio.ensure_future(self._push_at_start())
+        elif self._bio_due():  # the last check unanswered, or the interval passed
+            await self._bio_check()
+
     def _bio_due(self) -> bool:
+        if self._start is not None and not self._start.done():
+            return False  # the command at start is the push; a check now would run a second one beside it
         return self._bio_checked_at is None or time.monotonic() - self._bio_checked_at >= self.bio_check_seconds
+
+    async def _push_at_start(self) -> None:
+        """The bio command at every start, fresh bio or not: what changed between two
+        starts is in the bio without waiting for it to go stale. Beside the polls, so a
+        wake the first poll brings is served meanwhile (the one time the command runs
+        under a lease). It begins with the check: a gateway that does not answer it gets
+        the start push again after the next answered poll, so an agent up before its
+        gateway pushes once the gateway answers; one answering with an error, or refusing
+        the token, is left to the hourly check and to the poll. A push that landed is the
+        check for this interval; a command that failed is a warning, and the
+        missing-or-stale check follows the next answered poll."""
+        checked = await self._me()
+        if checked is None:
+            self._start_done = self._bio_checked_at is not None or self.stopping  # answered with an error: not again
+            return
+        self._start_done = True
+        if self.stopping:
+            return
+        version, stale = checked
+        state = "missing" if version == 0 else "stale" if stale else f"at v{version}"
+        print(f"coop agent run: the bio is {state}; running the bio command at start, beside the polls", file=sys.stderr)
+        self._bio = Bio(self.doorbell, self.adapter, self.state_dir, self.workdir, self.env)
+        try:
+            code = await self._bio.run()
+        except Exception as exc:  # a gateway answering 200 with the wrong body: said, not left in the task
+            print(f"[ERROR] the bio command at start: {exc!r}", file=sys.stderr)
+            code = 1
+        finally:
+            self._bio = None
+        if code == 0:
+            self._bio_checked_at = time.monotonic()
+            return
+        self._bio_checked_at = None  # the check follows the next answered poll
+        if not self.stopping:
+            print("[WARNING] the bio command failed at start; the missing-or-stale check follows the next answered poll",
+                  file=sys.stderr)
 
     async def _bio_check(self) -> None:
         """The gateway asked whether the bio is missing or stale; when it is, the bio
@@ -154,9 +222,9 @@ class Runner:
         and exits."""
         if self.stopping:
             return None
-        self._poll = asyncio.ensure_future(self.doorbell.me())  # cancelled by stop(), as a poll is
+        self._check = asyncio.ensure_future(self.doorbell.me())  # cancelled by stop(), as a poll is
         try:
-            _, version, stale = await self._poll
+            _, version, stale = await self._check
         except asyncio.CancelledError:
             if not self.stopping:
                 raise
@@ -172,7 +240,7 @@ class Runner:
                       "poll", file=sys.stderr)
             return None
         finally:
-            self._poll = None
+            self._check = None
         self._bio_checked_at = time.monotonic()
         return version, stale
 
@@ -192,6 +260,8 @@ class Runner:
         self._stopped.set()
         if self._bio is not None:
             self._bio.stop()
+        if self._check is not None:
+            self._check.cancel()
         if self._poll is not None:
             self._poll.cancel()
         if self._process is not None:
@@ -451,15 +521,15 @@ def task_text(room: str, task: str, posts: list[Post]) -> str:
 
 class Bio(Once):
     """``coop agent bio``: one command that writes the agent's bio and pushes it — what
-    ``coop agent run`` runs when the gateway reports the bio missing or stale, and what
-    a scheduler or an operator runs by hand (design §3.4). The bio version is read
+    ``coop agent run`` runs at every start and when the gateway reports the bio missing
+    or stale, and what a scheduler or an operator runs by hand (design §3.4). The bio version is read
     before and after: a command that exited 0 without moving it pushed nothing, and
     says so; every other failure line says whether the version moved, so the runner's
     log and a scheduler's retry are informed."""
 
     async def run(self, timeout: float = 600.0) -> int:  # type: ignore[override]
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        rules = self.state_dir / "rules.md"
+        rules = self.state_dir / "rules.bio.md"
         before: int | None = None
         try:
             rooms, before = await self._fetched(self._bio_context(rules))
@@ -490,9 +560,12 @@ class Bio(Once):
         return f"; the bio moved to v{after} anyway" if after != before else f"; the version is still {before}"
 
     async def _bio_context(self, rules: Path) -> tuple[list[str], int]:
-        version, text = await self.doorbell.rules()
+        """The rules go to the bio command's own file (``rules.bio.md``), never to the
+        runner's ``rules.md``/``rules.version`` cache: under ``coop agent run`` the command
+        at start fetches beside a wake, and a slower answer would otherwise overwrite the
+        wake's rules while the cache said they were current."""
+        _, text = await self.doorbell.rules()
         _atomic_write(rules, text)
-        _atomic_write(self.state_dir / "rules.version", f"{version}\n")
         rooms, bio_version, _ = await self.doorbell.me()
         return rooms, bio_version
 

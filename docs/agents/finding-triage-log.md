@@ -2571,3 +2571,50 @@ Cost: one round (~10 min), 1 fix + enumerating test (~25 min); 790 tests green.
 ### Round 4 (`36535e5`)
 
 Clean: "Didn't find any major issues", reviewed commit `36535e5`. Four rounds; the three findings were one class (a key form the scan constructed before the mapping's own construction normalised it), closed by a scan that constructs nothing plus the enumerating test, not by a third patch.
+
+## 2026-12-12 — `coop agent run` runs the bio command at every start, beside the polls (PR, internal round)
+
+Two blind lenses on `0ff9628` (concurrency/lifecycle seam; spec and test coverage), no shared conclusions. Findings merged and gated:
+
+- M1 (seam F1 + spec (f)) the documented rationale — "an agent up before its gateway pushes once the gateway answers" — was false when the bio was fresh at that moment: the start push lost to a down gateway fell to the missing-or-stale check, which runs nothing on a fresh bio, so a host co-restart (the ordinary case the increment exists for) kept the old bio for up to seven days. Silent. Not `cheap` as worded, but the cheapest correct fix is in the increment's own concern → **FIX**: the start push begins with the check (`_me()`); a gateway that does not answer it is asked again after the next answered poll (`_start_done`, `_between_polls`), so the start push itself is retried; one answering with an error or a 401 is left to the hourly check and the poll. Pinned by a `served` test with a first `me()` that refuses the connection (the bio lands) and a stub test counting the start push twice.
+- M2 (seam F2 + spec A6) a refused token ended the loop with `return 1` and no `stop()`, so the start task's warning promised "the next answered poll" from a process that had exited; the old pin ("the check says nothing on a 401") had been moved to the off-seam. Loud, cosmetic. `cheap` → **FIX**: `serve()`'s finally sets `stopping`; the start push now meets the 401 in `_me()` first, which is silent on it; a stub test with `bio_at_start` on pins "one `[ERROR]`, no `[WARNING]`".
+- M3 (seam F3) an exception other than `_Failed` out of `Bio.run` in the start task was lost until the task was collected. Silent, low reach (a 200 with the wrong body). `cheap` → **FIX**: caught and said as `[ERROR] the bio command at start: …`.
+- M4 (seam F4) `HttpDoorbell._http()` built two clients when two first uses raced through the pinned-certificate `to_thread`, one never closed; latent before, fired on every start of the recommended configuration (https + pin) now that the start push runs beside the first poll. Silent. `cheap` (one re-check after the await) → **FIX**, in scope because this change made it reachable.
+- M5 (spec A1–A5, A7, seam F5) six sentences that no longer described the code: the CHANGELOG's Added entry ("before its first poll"), `coop agent bio --help`, `Gateway.bio_stale`'s docstring, design §3.3 "no new wake while a command runs", §3.4 "the next poll waits for the command", three test comments. `cheap` → **FIX**.
+- M6 (spec B1, B2, (c)) the "served meanwhile" test could pass for a sequential implementation (no start marker), ran four interpreters under the 2 s lease (the shape of the known macOS flake), and the `bio-then-fails` and `fails` cases stopped on a clock that raced the 0.1 s poll, so "the check after it runs nothing" was not pinned. `cheap` → **FIX**: a `started.txt` marker and `started < done < pushed`; the 10 s lease for that test; stops keyed on `_bio_check` having run; `bio_version == 1` and the absence of the check's command line asserted.
+- Seam "stop before the start task's first step" and the duplicate `_bio.stop()` after a stop: **DROP** — unreachable in the CLI (handlers are installed before `serve()`), and the duplicate is an ESRCH swallowed. Revisit 2027-06-12; reversal: a Bio command outliving the runner on a stop.
+- `_me()` parked its future in `self._poll`, the live poll's slot (advisor, pre-lens): a stop during the start check could cancel the check instead of the poll and delay the exit by up to `wait`. **FIX**: its own `_check` slot, cancelled by `stop()`.
+
+No second rater beyond the two lenses (every finding gated, none scored). Cost: two lenses (~13 min each, parallel), fixes + tests ~50 min; 806 tests green, the seven timing tests 3/3.
+
+### Codex round 1 (`927f86d`)
+
+One inline finding; `chain-check.py`: no chain. CI: macOS 3.13 red on the pre-existing `[2]`-lease flake (`backend_failure` in `test_a_wake_answered_by_the_first_poll…`, a test this change only re-ordered), rerun.
+
+- K1 (P2, `run.py:173`) the start push's `Bio._bio_context` and a wake's `_refresh_rules` fetch the rules beside each other; a slower, older answer to the bio's fetch overwrites the wake's newer `rules.md` while `Runner.rules_version` holds the newer number, so every later wake at that version skips the refresh and runs on the old text. True by reading (`run.py:230` skips on a matching version). Silent. Reachable only when the rules version changes inside the bio's fetch window at start (a gateway restart with new rules in that sub-second) — rare, and silent, so priced: the fix is three lines in `_bio_context` (never write rules older than the version on disk) → `cheap` → **FIX**, pinned by a direct test on `_bio_context` in both directions.
+
+Cost: one round (~12 min), 1 fix (~10 min); 807 tests green.
+
+### Codex round 2 (`ce15ec8`)
+
+One inline finding; `chain-check.py`: 1 finding on our own last fix, streak 1 (`run.py`).
+
+- K1 (P2, `run.py:565`) round 1's fix made the persisted rules version a permanent lower bound: a gateway restored with an older rules version was refused by every bio command, standalone `coop agent bio` included, while the runner's own `_refresh_rules` fetches any differing version. True; a regression of round 1's fix. The re-read: round 1 chose the cheaper-looking comparison over the layer that owns the concern — the bio command has no business in the runner's `rules.md`/`rules.version` cache at all. `cheap` → **FIX** by removing the comparison: the bio command writes its own `rules.bio.md` and never touches the cache; the test asserts both halves (cache untouched; the bio runs on whatever the gateway serves now).
+
+Cost: one round (~10 min), 1 fix (~10 min); 807 tests green.
+
+### Codex round 3 (`be32212`; `ce15ec8` was reviewed clean meanwhile, the round-2 reply having named it by mistake)
+
+One inline finding; `chain-check.py`: no chain.
+
+- K1 (P2, `run.py:110`) `serve()`'s finally stopped the Bio command but not the start push's check: a token refused by the poll while that `/me` was still in flight left `await self._start` waiting on the request, up to the client's 30 s. True by reading (`stop()` cancels `_check`; this exit did not). Loud, bounded. `cheap` → **FIX**: the finally cancels `_check` as `stop()` does; a stub whose `me()` hangs until cancelled pins the exit within 2 s.
+
+Cost: one round (~10 min), 1 fix (~5 min); 807 tests green.
+
+### Codex round 4 (`a10143f`)
+
+Clean: "Didn't find any major issues", reviewed commit `a10143f`. CI: ubuntu 3.13 red on two tests — the new served-meanwhile test (its start mark was the child's first line, 2.5 s after the wake's done on a runner starting four interpreters at once; now the runner's spawn, `7e7a69d`) and `test_once_stopped_during_the_fetch…` (the `sleeps` fake's heartbeat not yet written; a pre-existing `coop agent once` test this change does not touch). Round 5 asked on `7e7a69d`.
+
+### Codex round 5 (`7e7a69d`, and `a2ca187` the log commit)
+
+Clean on both: "Didn't find any major issues". CI five green. Five rounds; three findings (the rules race, its first fix's lower bound, the check left in flight on a refused token), each fixed once, no chain by the detector.
