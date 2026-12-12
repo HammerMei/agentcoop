@@ -483,7 +483,10 @@ async def test_post_text_is_the_messages_text_now_none_for_one_the_server_has_no
     root["msg"] = ""
     assert await connector.post_text("laomei_bot", root["_id"]) is None
     rc.failure = httpx.ConnectError("down")
-    with pytest.raises(PlatformError, match="message m001: "):
+    with pytest.raises(PlatformError, match="message m001: down"):
+        await connector.post_text("laomei_bot", msg["_id"])
+    rc.failure = httpx.ReadError("")  # the kind httpx raises with no text of its own: the type says what happened
+    with pytest.raises(PlatformError, match="message m001: ReadError"):
         await connector.post_text("laomei_bot", msg["_id"])
     rc.failure = None
 
