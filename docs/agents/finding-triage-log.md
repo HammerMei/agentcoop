@@ -2621,7 +2621,7 @@ Clean on both: "Didn't find any major issues". CI five green. Five rounds; three
 
 ## PR #258 — `coop debug conversation`
 
-### Internal round (three lenses, before Codex; `0a6…` the first push)
+### Internal round (three lenses, before Codex; `8080684`)
 
 Lenses: the log parser and window; the daemon side (connectors, service, control); the operator surface (CLI, renderers, tests, docs). 23 findings, 18 after de-duplication. Gate `cheap` took 15, two were dropped, one is a note. No blind rater: nothing was scored — every FIX passed the cheap gate on its own and both drops rest on checkable facts, not on a rate; the round is recorded as uncorroborated.
 
