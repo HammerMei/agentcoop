@@ -129,7 +129,7 @@ async def test_the_hint_asks_for_additions_or_revisions_on_a_catch_up_turn_only(
     await sb.run(30)
     assert seen and all(h.source == "catch-up" for h in seen)
     text = render_hint(seen[0])
-    assert "Catch-up in main: you were not addressed" in text and "otherwise reply done" in text
+    assert "Catch-up in main: nothing here @mentioned you" in text and "The decision is yours" in text and "otherwise reply done" in text
     assert "Catch-up" not in render_hint(Hint("addressed", "main", (ThreadGroup("main", "must-reply"),)))
 
 

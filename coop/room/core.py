@@ -961,9 +961,9 @@ class RoomCore:
             return ThreadGroup(thread, "closed", closed_by)
         addressed_here = any(p.thread == thread and self._addresses(p, bot) for p in delivered)
         unfinished = thread in self.persisted[bot].unfinished
-        # A catch-up wake's starting thread asked the bot nothing (design §3.3: "you were not
-        # addressed … otherwise done"), so it is optional unless a delivered post addresses
-        # the bot there or the thread is unfinished; the simulator keeps it must-reply.
+        # A catch-up wake's starting thread asked the bot nothing (design §3.3: "nothing here
+        # @mentioned you … otherwise reply done"), so it is optional unless a delivered post
+        # addresses the bot there or the thread is unfinished; the simulator keeps it must-reply.
         owed = addressed_here or unfinished or (thread == starting and source != "catch-up")
         group = "must-reply" if owed else "optional"
         posts_left, words_left = self._allowance(bot, thread)

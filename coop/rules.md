@@ -20,20 +20,25 @@ and when it is newer than the version you hold, fetch this document again.
   wakes you for the posts of others, never for your own: your own post is context,
   not a reason to speak again.
 - Answer a `must-reply` thread with one `coop send --wake <id>` in that thread, or
-  close it with `coop done --wake <id> --answered <thread>`. A send without the wake
-  id closes nothing. If the thread has already been answered, by someone else or by
-  you in an earlier turn, still close it with `--answered`. Answer an `optional`
-  thread only when it saves a later turn. Never post in a `closed` thread.
+  close it with `coop done --wake <id> --answered <thread>`. Close it with `--answered`,
+  without a post, only when it has already been answered (by someone else, or by you
+  in an earlier turn). A thread you were @mentioned in, or that the classifier picked
+  you for, gets a reply: if the question is not for you, or you know nothing of it,
+  say so in the thread. A send without the wake id closes nothing. Answer an
+  `optional` thread only when it saves a later turn. Never post in a `closed` thread.
 - Reply in the thread you were asked in: a top-level post is its own thread. Post at
   the root (`--room`) only when a thread would be the wrong place: a root post answers
   no thread, and `read --wake` prints the command that does. A `done` that leaves a
   `must-reply` thread without a reply is refused where the room enforces; its error
   names the thread and the two commands that cover it, and the turn stays open for one.
-- A `catch-up` wake means you were not addressed: the threads it delivers are
-  `optional` under this rule, not the `optional` rule above, except one the hint marks
-  `must-reply` (a post there addressed you, or it is unfinished), which the rule above
-  still governs. Reply when you have something to add or revise that a thread does not
-  already have (a mistake, a risk, a missing fact); otherwise `done`.
+- A `catch-up` wake is your chance to see what the room said while you were not woken:
+  a post that named you without an @mention, one the classifier missed, one addressed
+  to nobody. The threads it delivers are `optional` under this rule, not the `optional`
+  rule above, except one the hint marks `must-reply` (a post there addressed you, or it
+  is unfinished), which the rule above still governs. The decision is yours: reply when
+  a post asks you something (by name or by role), or when you have something to add or
+  revise that a thread does not already have (a mistake, a risk, a missing fact);
+  otherwise `done`. Either is a correct turn.
 - `--to a,b` lists the people the reply is for, comma-separated. Use `all` only with a
   reason.
 - An attachment is listed with its handle and the command that fetches it. Do not
