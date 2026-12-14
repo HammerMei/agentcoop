@@ -499,12 +499,13 @@ repository, `[unverified]` to settle before the adapter is called done.
 | Agent | First turn | Later turns | Instructions | Bypass |
 |---|---|---|---|---|
 | Claude Code 2.1.330 | `claude -p --output-format json --append-system-prompt-file rules.md --system-prompt-snapshot off --dangerously-skip-permissions --session-id <uuid> "<wake text>"` — the utility names the session `[probe]`, so a first turn the lease ended still has one; the JSON output's `session_id` is that id `[probe]` | `claude -p -r <uuid> …` `[probe]` | `--append-system-prompt-file` `[docs]`, with `--system-prompt-snapshot off` so the file is re-read on every turn `[src]` (Claude Code replays the first request's system prompt on every resume otherwise) | `--dangerously-skip-permissions` `[help]`; hard ceiling via `--disallowedTools` `[help]` or settings |
-| OpenCode 2.2.6 | `opencode run --standalone --session ses_coop<hex> --format json --auto "<rules>\n---\n<wake text>"` — `--session` "continues, or creates if it does not exist" `[help]`, the id must start with `ses` `[probe]` (a bare name is refused), so the utility names one; `--standalone` runs a private server instead of the background service `[help]`, so ending the command ends the turn | the same call `[help]` | the rules travel in the message. An agent entry whose `system` is the rules, through `OPENCODE_CONFIG`, is verified for `opencode acp` only (`acp-agent-backend.md` §8 item 6) and not for `run`; not used | `--auto`: "Auto-approve permissions that are not explicitly denied" `[help]` |
+| OpenCode 2.5.1 | `opencode run --standalone --format json --auto "<rules>\n---\n<wake text>"` — OpenCode names the session; every output line carries its id as `sessionID` `[probe]`. The utility does not name one: a session it named (`--session ses_coop<hex>`, which "continues, or creates if it does not exist" `[help]`) was refused on the free `opencode/big-pickle` model with a 429 `provider.free-limit` while the same call without `--session`, the same call on a paid model, and `--session` with an id OpenCode issued all answered `[probe]`; why is not known. `--standalone` runs a private server instead of the background service `[help]`, so ending the command ends the turn | `opencode run --standalone --session <id> …` `[probe]` | the rules travel in the message. An agent entry whose `system` is the rules, through `OPENCODE_CONFIG`, is verified for `opencode acp` only (`acp-agent-backend.md` §8 item 6) and not for `run`; not used | `--auto`: "Auto-approve permissions that are not explicitly denied" `[help]` |
 | Codex 0.167.0 | `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox "<rules>\n---\n<wake text>"`; the thread id is the `thread_id` of the output's `thread.started` line `[probe]` | `codex exec resume --json … <thread id> "<…>"` `[probe]` | the prompt argument is "initial instructions for the agent" `[help]`, so the rules travel in it; the utility writes nothing into the working directory (a repository's `AGENTS.md` is the owner's) | `--dangerously-bypass-approvals-and-sandbox` `[help]` |
 
-Probed on the owner's machine on 2026-11-25 with the installed versions above; the
-OpenCode model call itself failed on provider credit, so what OpenCode does with
-the message is the lab's to see.
+Probed on the owner's machine on 2026-11-25 with the installed versions above
+(Claude Code 2.1.330, Codex 0.167.0) and on 2026-12-13 for OpenCode 2.5.1, where the
+first-turn shape above and the resume with an OpenCode-issued id both answered with
+the rules document in the message.
 
 The wake text is short: the room, the wake id, and "run `coop read --wake <id>`,
 reply with `coop send --wake <id>`, then `coop done --wake <id>`". The agent does the reading and sending itself
@@ -616,7 +617,9 @@ How the utility runs, `coop agent run`:
   <id> for <room> did not resume; dropped — the next wake starts a new session,
   or run coop reset <agent> <room> to reset the room too`), drops the id, and the
   next wake starts fresh; not for OpenCode, whose `--session` creates what it does
-  not find, so a failure there is never a missing session. The command's stderr
+  not find, so a failure there is never a missing session. A first turn that ended
+  before its `done` (the lease, a kill) keeps the session its output named, as a
+  Codex thread is kept, so the next wake resumes it. The command's stderr
   goes to the utility's own stderr, never into the room.
 - The loop: one wake at a time; the gateway unreachable → wait and poll again
   (doubling to a minute); a 401 → stop, the token is wrong; `rules` or `done`

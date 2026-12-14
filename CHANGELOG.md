@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **coop** — `coop agent run|once|bio --kind opencode` no longer names the session: the first turn runs `opencode run` without `--session`, keeps the `sessionID` the output carries, and later turns resume it with `--session <id>`. A session the utility named (`--session ses_coop<hex>`) was refused by OpenCode 2.5.1 on the free `opencode/big-pickle` model with a 429 `provider.free-limit` ("Free usage limit reached") on every turn, so an agent on that model never answered and never pushed a bio; an OpenCode-issued id, or a paid model, was not refused. Observed 2026-12-13 on the production host; why is not known.
 - **coop** — a post `coop debug conversation` could not fetch names the error: an httpx error that carries no text of its own (`ReadError`, as a connection dropped mid-read) rendered as `<not fetched: mm-lab: post …: >`; the type now stands in for the missing text.
 
 ### Added
