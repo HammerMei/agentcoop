@@ -95,6 +95,13 @@ elif mode == "answers":
     print(json.dumps({"type": "result", "session_id": sid, "result": "done"}))
 elif mode == "silent":
     print(json.dumps({"type": "result", "session_id": "x", "result": "forgot"}))
+elif mode in ("forgets-answered", "forgets-then-answers"):
+    subprocess.run([sys.executable, "-m", "coop", "read", "--wake", wake], capture_output=True, text=True, check=True)
+    r = subprocess.run([sys.executable, "-m", "coop", "done", "--wake", wake], capture_output=True, text=True)
+    (here / "done.txt").write_text(r.stdout + r.stderr + f"exit {r.returncode}")
+    if mode == "forgets-then-answers":  # the agent read the error and did what it said
+        subprocess.run([sys.executable, "-m", "coop", "done", "--wake", wake, "--answered", "t1"], capture_output=True, text=True, check=True)
+    print(json.dumps({"type": "result", "session_id": "x", "result": "done"}))
 elif mode == "sleeps":
     print(json.dumps({"type": "result", "session_id": "named-before-the-sleep"}), flush=True)
     child = subprocess.Popen([sys.executable, "-c", "import time\\nwhile True:\\n open(%r, 'a').write('.')\\n time.sleep(0.1)" % str(here / "heartbeat")])
@@ -695,6 +702,34 @@ async def test_a_command_that_exits_without_done_fails_the_turn_loudly(served, t
     assert sb.trace.last("turn_end", bot="a").outcome == "backend_failure"
     assert "no done from agent (exit 0)" in capsys.readouterr().err
     assert runner.sessions["team"] == "x"  # a first turn keeps the id the output names: the CLI may rename ours
+
+
+async def test_a_done_that_forgot_the_thread_is_refused_in_the_command_and_the_turn_fails_as_invalid_when_it_exits(served, tmp_path, capsys):
+    """The agent's ``coop done`` exits 1 with the thread and the commands that cover it,
+    so the mistake is visible inside the session; a command that exits anyway ends the
+    turn as invalid (the count the degraded state reads), not as a backend failure."""
+    sb, doorbell, url = served
+    runner = runner_for(doorbell, url, tmp_path, "forgets-answered")
+    await sb.human("@a hello", "t1")
+    wake = await doorbell.poll()
+    await runner.take(wake)
+    said = (tmp_path / "forgets-answered" / "done.txt").read_text()
+    assert said.startswith("[ERROR] done refused: no reply in must-reply thread t1") and said.endswith("exit 1")
+    assert f"coop done --wake {wake.wake_id} --answered t1" in said
+    end = sb.trace.last("turn_end", bot="a")
+    assert (end.outcome, end.refused_dones) == ("invalid", 1)
+    assert sb.trace.count("turn_end", bot="a", outcome="backend_failure") == 0
+    assert f"[WARNING] wake {wake.wake_id}: no done from agent (exit 0)" in capsys.readouterr().err
+
+
+async def test_a_done_corrected_after_the_refusal_closes_a_normal_turn(served, tmp_path):
+    sb, doorbell, url = served
+    runner = runner_for(doorbell, url, tmp_path, "forgets-then-answers")
+    await sb.human("@a hello", "t1")
+    wake = await doorbell.poll()
+    await runner.take(wake)
+    end = sb.trace.last("turn_end", bot="a")
+    assert (end.outcome, end.refused_dones) == ("normal", 1)
 
 
 async def test_the_lease_ends_the_command_and_its_process_group(served, tmp_path, capsys):

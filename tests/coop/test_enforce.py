@@ -121,6 +121,29 @@ async def test_a_turn_that_fails_on_a_rule_is_counted_as_rejected():
     assert rules(on)["must_reply"][3] == 0  # t2 was answered
 
 
+async def test_a_done_that_covers_no_must_reply_thread_is_refused_and_the_turn_is_invalid_only_when_the_agent_gives_up():
+    """Enforced, ``done`` with the starting thread unanswered is refused and the turn stays
+    open (the scripted agent then gives up as the utility does: ``done --failed``), so the
+    turn ends invalid, never as a backend failure, and the must-reply count is unchanged.
+    Not enforced, the same ``done`` closes a normal turn that counts one violation."""
+    on = Sandbox(params=ON, script=Script().on(replies(), bot="a"))
+    await on.human("@a hello", "t1")
+    await on.run(1.5)
+    assert on.trace.last("done_refused", bot="a").threads == ["t1"]
+    end = on.trace.last("turn_end", bot="a")
+    assert (end.outcome, end.refused_dones) == ("invalid", 1)
+    assert on.trace.count("turn_end", bot="a", outcome="backend_failure") == 0
+    assert on.trace.count("invalid", bot="a") == 1 and on.bot.outcomes[0].done_refused == ["t1"]
+    assert rules(on)["must_reply"] == (1, 0, 0, 1, 0, 0, 0)
+
+    off = Sandbox(params=OFF, script=Script().on(replies(), bot="a"))
+    await off.human("@a hello", "t1")
+    await off.run(1.5)
+    assert off.trace.count("done_refused") == 0
+    assert off.trace.last("turn_end", bot="a").outcome == "normal"
+    assert rules(off)["must_reply"] == (1, 0, 1, 0, 0, 0, 0)
+
+
 async def test_a_refused_control_fails_the_turn_and_is_counted_once_the_next_turn_complies():
     script = Script().on(replies(item(control={"mute": ["b"]}), item(done=True)), bot="a", once=True) \
         .on(replies(item(done=True)), bot="a")

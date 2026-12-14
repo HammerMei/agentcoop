@@ -34,7 +34,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 
-from ..errors import InvalidReply, NoLiveLease, RefusedSend
+from ..errors import InvalidReply, NoLiveLease, RefusedDone, RefusedSend
 from .attachments import AttachmentRefused, TransferTimeout
 from .classifier import Classifier, ClassifierRequest, ClassifierResult, Person, fallback_decision
 from .clock import Clock, Handle
@@ -155,6 +155,10 @@ class TurnRun:
     # Reasons of the sends enforce mode refused: one such send makes the turn invalid
     # at ``done`` (design §3.1, the 5.10 row).
     rejected: list[str] = field(default_factory=list)
+    # The must-reply threads a refused ``done`` left uncovered: a ``done --failed`` that
+    # follows ends the turn as invalid for them, not as a backend failure (design §5.10).
+    done_refused: tuple[str, ...] = ()
+    refused_dones: int = 0  # how many times: on ``turn_end``, so a corrected turn still shows the mistake
     # Attachment handles the wake's read printed, and those fetched before ``done``:
     # an agent that answers about a file it did not fetch shows here (design §3.3).
     handles: set[str] = field(default_factory=set)
@@ -173,6 +177,7 @@ class BotVolatile:
     backoff_level: int = 0
     backoff_notice_sent: bool = False
     invalid_streak: int = 0
+    invalid_total: int = 0  # since the gateway started: the log line's count
     degraded: bool = False
     invalid_notice_sent: bool = False
     previous_failure: str | None = None
@@ -1287,7 +1292,9 @@ class RoomCore:
 
     async def done(self, bot: str, wake_id: str, answered: tuple[str, ...] = (), failed: str | None = None) -> bool:
         """Close the turn. Returns ``False`` for a wake with no live lease: logged, and
-        nothing moves (the gateway has already applied the failure backoff)."""
+        nothing moves (the gateway has already applied the failure backoff). Raises
+        :class:`RefusedDone` where the room enforces and a must-reply thread has no reply
+        and is not in ``answered``: the turn stays open for a ``done`` that covers it."""
         async with self._lock:
             return await self._done(bot, wake_id, answered, failed)
 
@@ -1298,17 +1305,25 @@ class RoomCore:
             self.trace.add(self.now(), "done_stale", gateway=self.name, bot=bot, wake=wake_id)
             logger.info("%s: done for wake %s with no live lease in %s", bot, wake_id, self.room)
             return False
+        covered = run.ledger | set(answered)
+        missing = [t for t in run.wake.hint.must_reply
+                   if t not in covered and not self.platform.is_archived(t)]
+        if failed is None and run.read_complete and missing and self.params.enforce and not run.rejected:
+            # the one failure the agent can still repair (a turn with a refused send is
+            # lost already): the turn, its lease and its bookkeeping stay as they were,
+            # and the refusal says what covers the threads
+            run.done_refused = tuple(missing)
+            run.refused_dones += 1
+            self.trace.add(self.now(), "done_refused", gateway=self.name, bot=bot, wake=wake_id, threads=missing)
+            raise RefusedDone(tuple(missing))
         if run.expiry is not None:
             run.expiry.cancel()
         if failed is not None:
-            await self._backend_failure(run, failed)
+            await self._gave_up(run, failed, [t for t in missing if t in run.done_refused])
             return True
         if not run.read_complete:
             await self._backend_failure(run, "no read")
             return True
-        covered = run.ledger | set(answered)
-        missing = [t for t in run.wake.hint.must_reply
-                   if t not in covered and not self.platform.is_archived(t)]
         if missing:
             run.problems.update((MUST_REPLY, t) for t in missing)
         reasons = run.rejected + [f"must_reply@{t}: no send or --answered" for t in missing]
@@ -1323,7 +1338,21 @@ class RoomCore:
     async def _lease_expired(self, bot: str, run: TurnRun) -> None:
         async with self._lock:
             if self.volatile.get(bot) is not None and self.volatile[bot].turn is run and run.leased:
-                await self._backend_failure(run, "lease expired")
+                left = [t for t in run.done_refused if t not in run.ledger and not self.platform.is_archived(t)]
+                await self._gave_up(run, "lease expired", left)
+
+    async def _gave_up(self, run: TurnRun, failed: str, left: list[str]) -> None:
+        """The turn ends with ``failed`` (``--failed`` from the agent or the utility, lease
+        expiry). ``left`` is what a refused ``done`` named that is still uncovered: for
+        those it is one invalid turn, never a backend failure (design §5.10). Empty (no
+        refusal, or the agent sent after it and never closed, or the room no longer
+        enforces), it is the backend failure it says."""
+        if not left or not self.params.enforce:
+            await self._backend_failure(run, failed)
+            return
+        run.problems.update((MUST_REPLY, t) for t in left)
+        reasons = run.rejected + [f"must_reply@{t}: no send or --answered" for t in left] + [f"ended by: {failed}"]
+        await self._invalid_failure(run, "; ".join(reasons))
 
     def prune_threads(self) -> None:
         """Drop the per-thread entries that hold nothing: on a platform every top-level
@@ -1387,7 +1416,8 @@ class RoomCore:
             state.previous_failure = None
             state.idle_since = self.now()
         self.trace.add(self.now(), "turn_end", gateway=self.name, bot=bot, wake=run.wake.wake_id,
-                       outcome=outcome, posts=run.posts, attachments=len(run.handles), fetched=len(run.fetched), **more)
+                       outcome=outcome, posts=run.posts, attachments=len(run.handles), fetched=len(run.fetched),
+                       refused_dones=run.refused_dones, **more)
         self._request_sweep(bot, "turn end")
 
     # ── FAILURE_NOTICE ──────────────────────────────────────────────────────
@@ -1414,8 +1444,11 @@ class RoomCore:
         bot = run.wake.bot
         state = self.volatile[bot]
         state.invalid_streak += 1
+        state.invalid_total += 1
         state.previous_failure = f"invalid turn ({reasons})"
         self.trace.add(self.now(), "invalid", gateway=self.name, bot=bot, wake=run.wake.wake_id, reason=reasons)
+        logger.warning("%s: invalid turn by %s in %s (%s): %d in a row, %d since the gateway started",
+                       self.room, bot, run.wake.wake_id, reasons, state.invalid_streak, state.invalid_total)
         limit = self.params.consecutive_invalid_limit
         if not state.invalid_notice_sent:
             state.invalid_notice_sent = True

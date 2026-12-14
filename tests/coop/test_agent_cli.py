@@ -37,9 +37,88 @@ async def test_read_prints_the_reminder_the_hint_and_the_posts(sb, coop, capsys)
     w = await wake_id(sb)
     assert await coop("read", "--wake", w) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == f"you are a in team, rules v8, reply with `send --wake {w}` or `done`"
+    assert out[0] == f"you are a in team, rules v9, reply with `send --wake {w}` or `done`"
     assert out[1] == "Turn source: addressed. Starting thread: t1."
     assert out[-2:] == ["[t1] #p1 b (agent): a bot speaks", "[t1] #p2 H (owner, trigger): @a hello"]
+
+
+async def test_read_prints_the_commands_that_cover_each_must_reply_thread_and_they_parse(sb, coop, capsys):
+    """Under the hint, one pair of lines per must-reply thread, with the wake, the thread
+    and the trigger's author filled in: a command the agent copies, not one it composes.
+    Each printed command is fed to the parser, so an example can never be a usage error."""
+    from coop.agent.cli import parser
+
+    await sb.human("@a hello", "t1")
+    w = await wake_id(sb)
+    assert await coop("read", "--wake", w) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[3:6] == [
+        f'  to answer t1:  coop send --wake {w} --thread t1 --to H "..."',
+        f"  then, --answered naming each thread you did not send in:  coop done --wake {w} --answered t1",
+        "  `send --room` posts at the room's root: a new thread, which answers none of these.",
+    ]
+    for line in out[3:5]:
+        argv = line.split(":  coop ", 1)[1].replace('"..."', "...").split()
+        args = parser().parse_args(argv)
+        assert args.wake == w and (args.command, getattr(args, "thread", None) or args.answered) == (argv[0], "t1")
+    await sb.human("news")  # a catch-up asks for no reply: no command lines
+    await coop("done", "--wake", w, "--answered", "t1")
+
+
+def test_two_must_reply_threads_get_one_done_line_and_each_send_names_who_spoke_last_there():
+    """A wake with the starting thread and an unfinished thread both must-reply: one send
+    per thread, addressed to the last speaker in it (the trigger's author where nobody
+    else spoke), and one done naming both, since ``--answered`` is per call. A refusal
+    after ``--answered t1`` keeps t1 on the done line and adds the rest."""
+    from coop.agent.cli import cover_lines, cover_lines_for
+    from coop.room.model import Hint, Post, ThreadGroup, Trigger, Wake
+
+    hint = Hint("addressed", "t1", (ThreadGroup("t1", "must-reply"), ThreadGroup("t2", "must-reply")))
+    wake = Wake(wake_id="w-team-9", room="team", bot="a", source="addressed", starting_thread="t1", hwm=None, hint=hint,
+                trigger=Trigger("p2", "H", "u_H", "owner", "t1"), rules_version=9)
+    posts = [Post("p1", 1, 0.0, "t2", "G", "earlier ask", "human"), Post("p2", 2, 0.0, "t1", "H", "@a hello", "human"),
+             Post("p3", 3, 0.0, "t2", "a", "my own reply", "bot")]  # the bot's own post never names the recipient
+    assert cover_lines(wake, posts) == [
+        '  to answer t1:  coop send --wake w-team-9 --thread t1 --to H "..."',
+        '  to answer t2:  coop send --wake w-team-9 --thread t2 --to G "..."',
+        "  then, --answered naming each thread you did not send in:  coop done --wake w-team-9 --answered t1,t2",
+        "  `send --room` posts at the room's root: a new thread, which answers none of these.",
+    ]
+    assert cover_lines_for("w-team-9", ("t2",), {}, ["t1"])[1].endswith("coop done --wake w-team-9 --answered t1,t2")
+    assert cover_lines(Wake(**{**wake.__dict__, "hint": Hint("catch-up", "t1", (ThreadGroup("t1", "optional"),))}), posts) == []
+
+
+async def test_a_turn_repaired_by_a_send_after_the_refusal_and_never_closed_is_not_an_invalid_turn(sb, coop, capsys):
+    """The thread was answered after all: the exit without a second done is the backend
+    failure it always was, with no must-reply counted against the bot."""
+    await sb.human("@a hello", "t1")
+    w = await wake_id(sb)
+    await coop("read", "--wake", w)
+    assert await coop("done", "--wake", w) == 1
+    assert await coop("send", "--wake", w, "--to", "H", "late but here") == 0
+    capsys.readouterr()
+    assert await coop("done", "--wake", w, "--failed", "no done from agent (exit 0)") == 0
+    end = sb.trace.last("turn_end", bot="a")
+    assert (end.outcome, end.error, end.refused_dones) == ("backend_failure", "no done from agent (exit 0)", 1)
+    assert sb.trace.count("invalid", bot="a") == 0
+
+
+async def test_a_done_that_leaves_the_must_reply_thread_unanswered_is_refused_with_the_commands_that_cover_it(sb, coop, capsys):
+    """The room enforces: ``done`` without a send in t1 and without ``--answered t1`` exits
+    1, the error names the thread and the two commands, and the turn is still open, so
+    the corrected ``done`` closes it as a normal turn that shows the one refusal."""
+    await sb.human("@a hello", "t1")
+    w = await wake_id(sb)
+    await coop("read", "--wake", w)
+    assert await coop("done", "--wake", w) == 1
+    err = capsys.readouterr().err.splitlines()
+    assert err[0] == "[ERROR] done refused: no reply in must-reply thread t1: send in it, or name it with --answered"
+    assert err[1] == f'  to answer t1:  coop send --wake {w} --thread t1 --to NAME "..."'
+    assert err[2] == f"  then, --answered naming each thread you did not send in:  coop done --wake {w} --answered t1"
+    assert sb.trace.last("turn_end", bot="a") is None and sb.trace.last("done_refused", bot="a").threads == ["t1"]
+    assert await coop("done", "--wake", w, "--answered", "t1") == 0
+    end = sb.trace.last("turn_end", bot="a")
+    assert (end.outcome, end.refused_dones) == ("normal", 1)
 
 
 def test_every_command_help_says_where_the_connection_options_go(capsys):

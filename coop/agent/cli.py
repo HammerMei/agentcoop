@@ -18,7 +18,10 @@ environment (``COOP_GATEWAY``, ``COOP_TOKEN``; ``COOP_TRANSFER_TIMEOUT`` matches
 ``transfer_timeout_seconds`` when it is raised above 120) or the connection file,
 ``~/.coop/agent.toml`` or the one ``--config`` names. A failure prints one ``[ERROR]`` line
 on stderr and exits 1; a usage error exits 2. A ``send`` a room that does not enforce
-let through against a rule prints a ``[WARNING]`` line per rule and exits 0.
+let through against a rule prints a ``[WARNING]`` line per rule and exits 0. A ``done``
+that leaves a must-reply thread without a reply, where the room enforces, is refused:
+the ``[ERROR]`` names the thread and the two commands that cover it, and the turn stays
+open for one of them.
 """
 
 from __future__ import annotations
@@ -47,6 +50,7 @@ from ..errors import (
     InvalidReply,
     LostResponse,
     NoLiveLease,
+    RefusedDone,
     RefusedSend,
 )
 from ..room.attachments import AttachmentRefused
@@ -209,7 +213,7 @@ async def run(argv: list[str] | None = None) -> int:
         async with HttpDoorbell(args.gateway, args.token, fingerprint=args.fingerprint or None,
                                 transfer_timeout=args.transfer_timeout) as doorbell:
             return await COMMANDS[args.command](doorbell, args)
-    except (DoorbellError, NoLiveLease, InvalidReply, RefusedSend, RefusedPost, RefusedAttachment, AttachmentRefused,
+    except (DoorbellError, NoLiveLease, InvalidReply, RefusedSend, RefusedDone, RefusedPost, RefusedAttachment, AttachmentRefused,
             LostResponse, CertificateMismatch, httpx.HTTPError, OSError, ValueError) as exc:  # ValueError: a malformed address
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1
@@ -227,6 +231,8 @@ async def cmd_read(doorbell: HttpDoorbell, args) -> int:
         trigger = wake.trigger.post_id if wake.trigger is not None else None
         print(reminder(wake))
         print(render_hint(wake.hint))
+        for line in cover_lines(wake, posts):
+            print(line)
         print()
     else:
         posts = await doorbell.read_room(args.room, args.after, args.last)
@@ -264,7 +270,14 @@ async def cmd_send(doorbell: HttpDoorbell, args) -> int:
 
 
 async def cmd_done(doorbell: HttpDoorbell, args) -> int:
-    ok = await doorbell.done(args.wake, tuple(names(args.answered)) if args.answered else (), args.failed)
+    try:
+        ok = await doorbell.done(args.wake, tuple(names(args.answered)) if args.answered else (), args.failed)
+    except RefusedDone as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        named = names(args.answered) if args.answered else []
+        for line in cover_lines_for(args.wake, exc.threads, {}, named):
+            print(line, file=sys.stderr)
+        return 1
     if not ok:
         print(f"[WARNING] wake {args.wake} holds no live lease: nothing moved", file=sys.stderr)
     return 0
@@ -429,6 +442,28 @@ COMMANDS = {"read": cmd_read, "send": cmd_send, "done": cmd_done, "bio": cmd_bio
 def reminder(wake: Wake) -> str:
     return (f"you are {wake.bot} in {wake.room}, rules v{wake.rules_version}, "
             f"reply with `send --wake {wake.wake_id}` or `done`")
+
+
+def cover_lines(wake: Wake, posts: list[Post]) -> list[str]:
+    """Under the hint: for each must-reply thread the send that answers it, addressed to
+    whoever spoke last in it, then the one done that closes the turn, as they are typed.
+    Empty when the wake asks for no reply."""
+    who = {p.thread: p.author for p in posts if p.author != wake.bot}  # the last speaker wins
+    if wake.trigger is not None:
+        who.setdefault(wake.trigger.thread_root, wake.trigger.author)
+    return cover_lines_for(wake.wake_id, wake.hint.must_reply, who, [])
+
+
+def cover_lines_for(wake_id: str, threads: tuple[str, ...], who: dict[str, str], named: list[str]) -> list[str]:
+    """``named``: threads an ``--answered`` already carries, kept on the done line."""
+    lines: list[str] = []
+    for thread in threads:
+        lines.append(f"  to answer {thread}:  coop send --wake {wake_id} --thread {thread} --to {who.get(thread, 'NAME')} \"...\"")
+    if lines:
+        answered = ",".join([*named, *(t for t in threads if t not in named)])
+        lines.append(f"  then, --answered naming each thread you did not send in:  coop done --wake {wake_id} --answered {answered}")
+        lines.append("  `send --room` posts at the room's root: a new thread, which answers none of these.")
+    return lines
 
 
 def post_line(post: Post, trigger: str | None = None) -> str:

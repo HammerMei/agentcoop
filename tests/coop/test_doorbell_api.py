@@ -463,6 +463,34 @@ async def test_done_closes_the_wake_once(api, sb):
     assert sb.trace.last("turn_end", bot="a").outcome == "normal"
 
 
+async def test_a_done_that_leaves_a_must_reply_thread_uncovered_is_422_and_the_lease_stays_live(api, sb):
+    """The room enforces: the refusal carries the threads; the lease is untouched, so a
+    second done that covers them is the one that closes the turn, and a ``failed`` after
+    a refusal ends the turn as invalid, not as a backend failure."""
+    await sb.human("@a hello", "t1")
+    wake = await wake_for(api, "a")
+    await api.get("/v1/agents/me/posts", params={"wake": wake["wake_id"]}, headers=as_("a"))
+    refused = await api.post("/v1/agents/me/done", headers=as_("a"), json={"wake_id": wake["wake_id"]})
+    assert refused.status_code == 422 and refused.json()["threads"] == ["t1"]
+    assert refused.json()["error"].startswith("done refused: no reply in must-reply thread t1")
+    assert sb.trace.last("turn_end", bot="a") is None
+    covered = await api.post("/v1/agents/me/done", headers=as_("a"), json={"wake_id": wake["wake_id"], "answered": ["t1"]})
+    assert (covered.status_code, covered.json()) == (200, {"done": True})
+    assert sb.trace.last("turn_end", bot="a").outcome == "normal"
+
+    await sb.human("@a again", "t1")
+    wake = await wake_for(api, "a")
+    await api.get("/v1/agents/me/posts", params={"wake": wake["wake_id"]}, headers=as_("a"))
+    assert (await api.post("/v1/agents/me/done", headers=as_("a"), json={"wake_id": wake["wake_id"]})).status_code == 422
+    gave_up = await api.post("/v1/agents/me/done", headers=as_("a"),
+                             json={"wake_id": wake["wake_id"], "failed": "no done from agent (exit 0)"})
+    assert (gave_up.status_code, gave_up.json()) == (200, {"done": True})
+    end = sb.trace.last("turn_end", bot="a")
+    assert (end.outcome, end.refused_dones) == ("invalid", 1)
+    assert sb.trace.count("turn_end", bot="a", outcome="backend_failure") == 0
+    assert sb.trace.last("invalid", bot="a").reason == "must_reply@t1: no send or --answered; ended by: no done from agent (exit 0)"
+
+
 async def test_done_without_a_wake_id_is_400(api):
     r = await api.post("/v1/agents/me/done", headers=as_("a"), json={"answered": []})
     assert r.status_code == 400

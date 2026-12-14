@@ -141,7 +141,7 @@ async def test_a_reset_wake_serves_the_unfinished_threads_posts_again():
     _, posts = sb.gateway.read("a", wake.wake_id)
     assert wake.reset and news.id in [p.id for p in posts]  # before the cursor, served again
     assert [p.position for p in posts] == sorted(p.position for p in posts)
-    await sb.gateway.done("a", wake.wake_id, answered=("t2",))
+    await sb.gateway.done("a", wake.wake_id, answered=("t2", "t3"))
     await sb.human("@a once more", "t3")
     _, posts = sb.gateway.read("a", sb.gateway.poll("a").wake_id)
     assert news.id not in [p.id for p in posts]  # a plain wake: from the cursor only

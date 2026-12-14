@@ -27,6 +27,17 @@ class RefusedSend(Exception):
         self.reasons = reasons
 
 
+class RefusedDone(Exception):
+    """The gateway refused to close the turn: a must-reply thread in ``threads`` has no
+    reply from the bot, and the room enforces (design §5.10). The turn and its lease
+    stay as they were; a ``done`` that covers the threads closes it."""
+
+    def __init__(self, threads: tuple[str, ...]) -> None:
+        super().__init__("done refused: no reply in must-reply thread " + ", ".join(threads)
+                         + ": send in it, or name it with --answered")
+        self.threads = threads
+
+
 class DoorbellError(Exception):
     """The doorbell API answered an error the agent cannot act on by changing the
     reply: an unknown token (401), a room whose roster does not list the agent (403),

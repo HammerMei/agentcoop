@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 
 from coop.client import InProcessDoorbell
-from coop.errors import InvalidReply, NoLiveLease, RefusedSend
+from coop.errors import InvalidReply, NoLiveLease, RefusedDone, RefusedSend
 from coop.room.model import Decision, Member, Reply
 from tests.coop.helpers import FAST, Sandbox, Script, ScriptedClassifier, item, replies, reply
 from tools.fakeagent.agent import Behaviour
@@ -25,7 +25,7 @@ async def test_a_wake_carries_metadata_and_no_text_and_the_lease_starts_at_the_p
     wake = sb.bot.turns[-1].wake
     assert wake.source == "addressed" and wake.room == "team" and wake.bot == "a"
     assert wake.trigger.post_id == post.id and wake.trigger.author_role == "owner" and wake.trigger.relayed is False
-    assert wake.hwm == post.position and wake.rules_version == sb.gateway.rules_version == 8
+    assert wake.hwm == post.position and wake.rules_version == sb.gateway.rules_version == 9
     assert wake.lease_expires_at == 0.0 + FAST.lease_seconds  # polled at once, in process
     assert not hasattr(wake, "text") and [p.id for p in sb.bot.turns[-1].delivered] == ["p1", "p2"]
     assert sb.trace.last("lease_started", bot="a").wake == wake.wake_id
@@ -118,6 +118,22 @@ async def test_a_lease_that_expires_is_a_backend_failure_and_two_in_a_row_double
     await sb.run(25)  # the retry at 25 expires at 30: the backoff doubles
     assert sb.trace.last("backoff", bot="a").until == 70.0
     assert sb.trace.count("notice", bot="a", cause="backend failure") == 1
+
+
+async def test_a_lease_that_runs_out_after_a_refused_done_is_the_same_invalid_turn():
+    """A session that hangs after the refusal ends the turn the way giving up does: one
+    invalid turn for the threads it left, not a backend failure with its backoff."""
+    sb = Sandbox(params=replace(FAST, lease_seconds=5), attach_agent=False)
+    await sb.human("@a hello", "t1")
+    wake = sb.gateway.poll("a")
+    sb.gateway.read("a", wake.wake_id)
+    with pytest.raises(RefusedDone) as refused:
+        await sb.gateway.done("a", wake.wake_id)
+    assert refused.value.threads == ("t1",)
+    await sb.run(6)
+    end = sb.trace.last("turn_end", bot="a")
+    assert (end.outcome, end.refused_dones) == ("invalid", 1)
+    assert sb.trace.count("backoff", bot="a") == 0 and sb.trace.count("notice", bot="a", cause="invalid reply") == 1
 
 
 async def test_a_done_for_a_wake_with_no_live_lease_moves_nothing():

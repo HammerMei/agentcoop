@@ -632,8 +632,10 @@ def _key(wake: Wake) -> str:
 def wake_text(wake: Wake) -> str:
     """The short prompt a wake becomes (design §3.4)."""
     return (f"You are {wake.bot} in room {wake.room}; wake {wake.wake_id} ({wake.source}, thread {wake.starting_thread}). "
-            f"Run `coop read --wake {wake.wake_id}`, reply with `coop send --wake {wake.wake_id} …`, "
-            f"then `coop done --wake {wake.wake_id}`.")
+            f"Run `coop read --wake {wake.wake_id}`: it prints, for each thread that needs your reply, the exact "
+            f"`coop send` and `coop done` command. Reply in the thread with `coop send --wake {wake.wake_id} "
+            f"--thread {wake.starting_thread} --to <name> …`; `--room` would post a new top-level thread, which "
+            f"answers nothing. Then `coop done --wake {wake.wake_id}`.")
 
 
 async def _end_group(process: asyncio.subprocess.Process) -> None:
