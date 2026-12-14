@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from coop.errors import RefusedSend
+from coop.errors import RefusedDone, RefusedSend
 from coop.room.attachments import AttachmentRefused, Limits, TransferTimeout, bounded
 from coop.room.model import Reply, Upload
 from coop.room.platform import PlatformError, RefusedAttachment
@@ -124,7 +124,7 @@ async def test_the_turn_counts_the_handles_its_read_printed_and_those_fetched_be
     _, posts = sb.gateway.read("a", wake.wake_id)
     [delivered] = [sb.gateway.deliverable("a", "team", p, wake.wake_id) for p in posts]
     await collect(sb.gateway.fetch_attachment("a", delivered.attachments[0].id)[1])
-    await sb.gateway.done("a", wake.wake_id)
+    await sb.gateway.done("a", wake.wake_id, answered=("t1",))
     end = sb.trace.last("turn_end", bot="a")
     assert (end.attachments, end.fetched) == (2, 1)
 
@@ -233,7 +233,10 @@ async def test_a_file_refused_mid_send_leaves_the_thread_unanswered(monkeypatch)
         await sb.gateway.send("a", Reply("t1", ["H"], "hi", wake_id=wake.wake_id, files=(Upload.of("huge.iso", b"x"),)))
     assert sb.gw.volatile["a"].turn.ledger == set()  # nothing was given: the must-reply thread is still open
     monkeypatch.undo()
-    await sb.gateway.done("a", wake.wake_id)
+    with pytest.raises(RefusedDone) as refused:  # a done that covers nothing is refused, the thread named
+        await sb.gateway.done("a", wake.wake_id)
+    assert refused.value.threads == ("t1",)
+    await sb.gateway.done("a", wake.wake_id, failed="no done from agent (exit 0)")  # the agent gave up
     assert sb.trace.last("turn_end", bot="a").outcome == "invalid"
 
 

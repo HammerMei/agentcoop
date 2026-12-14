@@ -10,7 +10,7 @@ GET  /v1/agents/me/posts?room=R         {"posts": [<post>]}; &after=ID from that
 POST /v1/agents/me/posts                {"post": <post> | null, "warnings": [..]}; body is a reply, plus "room";
                                         or multipart: the reply as the part "reply", then one "file" part per
                                         entry of its "files" list ({name, content_type, size}), in order
-POST /v1/agents/me/done                 {"done": true | false}; body {wake_id, answered, failed}
+POST /v1/agents/me/done                 {"done": true | false}; body {wake_id, answered, failed}; 422 {error, threads} refuses it
 POST /v1/agents/me/bio                  {"version": N}; body {text}
 GET  /v1/agents/me                      {"rooms": [handle, ...], "bio_version": N, "bio_stale": bool}
 GET  /v1/rules                          {"version": N, "text": "..."}
@@ -43,7 +43,7 @@ from pathlib import Path
 
 from aiohttp import BodyPartReader, MultipartReader, web
 
-from ..errors import InvalidReply, NoLiveLease, RefusedSend, RoomUnresolved
+from ..errors import InvalidReply, NoLiveLease, RefusedDone, RefusedSend, RoomUnresolved
 from ..room.attachments import AttachmentRefused, TransferTimeout
 from ..room.gateway import Gateway
 from ..room.model import Post, Upload, Wake
@@ -323,6 +323,8 @@ async def done(request: web.Request) -> web.Response:
     failed = body.get("failed")
     try:
         ok = await doorbell.gateway.done(request[AGENT], body["wake_id"], answered, failed)
+    except RefusedDone as exc:
+        return _error(422, str(exc), threads=list(exc.threads))
     except PlatformError as exc:
         return _error(504, f"the platform did not answer: {exc}")
     return web.json_response({"done": ok})

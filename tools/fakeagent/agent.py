@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from coop.client import Doorbell
-from coop.errors import InvalidReply, RefusedSend
+from coop.errors import InvalidReply, RefusedDone, RefusedSend
 from coop.room.clock import Clock
 from coop.room.model import Hint, Post, Reply, TurnSource, Wake
 from coop.room.platform import RefusedPost
@@ -110,6 +110,7 @@ class Outcome:
     posted: list[Post] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)  # rules a non-enforcing room let the sends break
     refused: list[str] = field(default_factory=list)
+    done_refused: list[str] = field(default_factory=list)  # the threads each refused ``done`` named
     invalid: list[str] = field(default_factory=list)
     platform_refused: list[str] = field(default_factory=list)
     answered: list[str] = field(default_factory=list)
@@ -192,4 +193,13 @@ class FakeAgent:
                     outcome.posted.append(sent.post)
         if behaviour.skip_done:
             return
-        outcome.done = await doorbell.done(wake.wake_id, answered=tuple(outcome.answered))
+        await self._close(doorbell, wake, outcome)
+
+    async def _close(self, doorbell: Doorbell, wake: Wake, outcome: Outcome) -> None:
+        try:
+            outcome.done = await doorbell.done(wake.wake_id, answered=tuple(outcome.answered))
+        except RefusedDone as exc:
+            # a scripted agent does not repair its turn: it ends as the utility ends a
+            # command that exited without a second done (coop.agent.run)
+            outcome.done_refused.extend(exc.threads)
+            outcome.done = await doorbell.done(wake.wake_id, failed="no done from agent (exit 0)")

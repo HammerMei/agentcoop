@@ -25,7 +25,10 @@ and when it is newer than the version you hold, fetch this document again.
   you in an earlier turn, still close it with `--answered`. Answer an `optional`
   thread only when it saves a later turn. Never post in a `closed` thread.
 - Reply in the thread you were asked in: a top-level post is its own thread. Post at
-  the root (`--room`) only when a thread would be the wrong place.
+  the root (`--room`) only when a thread would be the wrong place: a root post answers
+  no thread, and `read --wake` prints the command that does. A `done` that leaves a
+  `must-reply` thread without a reply is refused where the room enforces; its error
+  names the thread and the two commands that cover it, and the turn stays open for one.
 - A `catch-up` wake means you were not addressed: the threads it delivers are
   `optional` under this rule, not the `optional` rule above, except one the hint marks
   `must-reply` (a post there addressed you, or it is unfinished), which the rule above

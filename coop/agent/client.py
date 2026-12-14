@@ -25,6 +25,7 @@ from ..errors import (
     InvalidReply,
     LostResponse,
     NoLiveLease,
+    RefusedDone,
     RefusedSend,
 )
 from ..fingerprint import fingerprint, same_fingerprint
@@ -156,6 +157,8 @@ class HttpDoorbell:
     async def done(self, wake_id: str, answered: tuple[str, ...] = (), failed: str | None = None) -> bool:
         r = await (await self._http()).post("/v1/agents/me/done",
                                     json={"wake_id": wake_id, "answered": list(answered), "failed": failed})
+        if r.status_code == 422:
+            raise RefusedDone(tuple(str(t) for t in _document(r).get("threads", ())))
         return bool(self._answer(r)["done"])
 
     async def me(self) -> tuple[list[str], int, bool]:
