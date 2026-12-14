@@ -198,13 +198,19 @@ class Gateway:
 
     def _room_of_wake(self, agent: str, wake_id: str) -> tuple[RoomCore, str]:
         """The room whose live lease for ``agent`` is ``wake_id``, and the agent's
-        username there."""
+        username there. The error for any other id names the wake the agent does hold,
+        so a stale id from an earlier turn is corrected, not worked around (design §3.4)."""
+        live = []
         for core, bot in self._cores_of(agent):
             state = core.volatile.get(bot)
             run = state.turn if state is not None else None
-            if run is not None and run.leased and run.wake.wake_id == wake_id:
-                return core, bot
-        raise NoLiveLease(f"{agent} holds no live lease on wake {wake_id!r}")
+            if run is not None and run.leased:
+                if run.wake.wake_id == wake_id:
+                    return core, bot
+                live.append(f"your live wake in {core.room} is {run.wake.wake_id!r}")
+        held = ("; ".join(live) + (": use it" if len(live) == 1 else ": use the one for the room you answer")
+                if live else "you hold no wake: the turn has ended")
+        raise NoLiveLease(f"wake {wake_id!r} is not live; {held}")
 
     # ── attachments ─────────────────────────────────────────────────────────
 
@@ -327,23 +333,13 @@ class Gateway:
     def room_for(self, agent: str, reply: Reply, room: str | None = None) -> tuple[RoomCore, str]:
         """The room a send lands in, and the agent's username there. A wake's send goes
         to the wake's room; an unsolicited send names its room. A wake id with no live
-        lease falls back to ``room`` (the send is then unsolicited, design §3.5)."""
+        lease is :class:`NoLiveLease`: nothing is posted (design §3.4)."""
         if reply.wake_id is not None:
-            try:
-                core, bot = self._room_of_wake(agent, reply.wake_id)
-                if room is not None and room != core.room:
-                    # ``--room`` on a wake's send is the root of the wake's room (design §3.3)
-                    raise RoomUnresolved(f"wake {reply.wake_id!r} is in room {core.room!r}, not {room!r}")
-                return core, bot
-            except NoLiveLease:
-                # the lease is gone (expired, or the gateway restarted); the wake id still
-                # names its room, so the late reply lands there unsolicited (design §3.4)
-                if room is not None:
-                    return self._bound(agent, room)
-                found = next(((c, b) for c, b in self._cores_of(agent) if c.minted(reply.wake_id)), None)
-                if found is None:
-                    raise
-                return found
+            core, bot = self._room_of_wake(agent, reply.wake_id)
+            if room is not None and room != core.room:
+                # ``--room`` on a wake's send is the root of the wake's room (design §3.3)
+                raise RoomUnresolved(f"wake {reply.wake_id!r} is in room {core.room!r}, not {room!r}")
+            return core, bot
         if room is not None:
             return self._bound(agent, room)
         # ``--thread T`` alone: the thread names its room, among the rooms this gateway

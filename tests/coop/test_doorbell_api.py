@@ -261,7 +261,7 @@ async def test_a_wakes_send_naming_another_room_is_refused_not_misrouted(api, sb
     assert r.status_code == 200 and [p.thread for p in sb.posts_by("a")] == ["main"]
 
 
-async def test_a_late_send_on_another_rooms_wake_is_refused_not_500(api, sb):
+async def test_a_send_on_another_agents_wake_is_refused_not_500(api, sb):
     await sb.human("@a hello", "t1")
     wake = await wake_for(api, "a")
     await api.post("/v1/agents/me/done", headers=as_("a"), json={"wake_id": wake["wake_id"], "failed": "gave up"})
@@ -286,9 +286,10 @@ async def test_a_platform_refusal_names_the_thread_the_gateway_filled_in(api, sb
     assert r.status_code == 502 and r.json()["thread"] == "t1"
 
 
-async def test_a_late_send_on_a_wake_the_gateway_never_minted_is_409(api):
+async def test_a_send_on_a_wake_with_no_live_lease_is_409_and_posts_nothing(api, sb):
     r = await api.post("/v1/agents/me/posts", headers=as_("a"), json={"thread": "main", "text": "x", "wake_id": "w-nope"})
-    assert r.status_code == 409 and "names its room" in r.json()["error"]
+    assert r.status_code == 409 and r.json()["error"] == "wake 'w-nope' is not live; you hold no wake: the turn has ended; nothing was posted"
+    assert sb.posts_by("a") == []
 
 
 # ── attachments ─────────────────────────────────────────────────────────────

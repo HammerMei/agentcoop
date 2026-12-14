@@ -1033,12 +1033,6 @@ class RoomCore:
 
     # ── the agent's side of a turn: poll, read, send, done ──────────────────
 
-    def minted(self, wake_id: str) -> bool:
-        """Whether this room issued ``wake_id`` (``w-<room>-<n>``), live or not: a late send
-        on an expired wake still names its room (design §3.4)."""
-        prefix = f"w-{self.room}-"
-        return wake_id.startswith(prefix) and wake_id[len(prefix):].isdigit()
-
     def poll(self, bot: str) -> Wake | None:
         """Hand the bot its pending wake, if any, and start its lease. One outstanding
         wake per bot per room: a leased wake is handed out once."""
@@ -1087,7 +1081,7 @@ class RoomCore:
         state = self.volatile.get(bot)
         run = state.turn if state is not None else None
         if run is None or not run.leased or run.wake.wake_id != wake_id:
-            raise NoLiveLease(f"{bot} holds no live lease on wake {wake_id!r} in {self.room}")
+            raise NoLiveLease(f"wake {wake_id!r} is not live in {self.room}")
         return run
 
     def read(self, bot: str, wake_id: str) -> tuple[Wake, list[Post]]:
@@ -1166,17 +1160,10 @@ class RoomCore:
         return Sent(post, broken)
 
     def _attributed(self, bot: str, reply: Reply) -> TurnRun | None:
-        """The live turn a send belongs to. A wake id with no live lease (a late send
-        after expiry) makes the send unsolicited: attribution is lost, nothing is
-        refused for it (design §3.4, §3.5)."""
-        if reply.wake_id is None:
-            return None
-        try:
-            return self._live(bot, reply.wake_id)
-        except NoLiveLease:
-            logger.info("%s: send names wake %s with no live lease; treated as unsolicited", bot, reply.wake_id)
-            reply.wake_id = None
-            return None
+        """The live turn a send belongs to, or None for an unsolicited send. A wake id
+        with no live lease is :class:`NoLiveLease`: the send is refused, not converted
+        (design §3.4)."""
+        return None if reply.wake_id is None else self._live(bot, reply.wake_id)
 
     def _validation_context(self, bot: str, thread: str | None, run: TurnRun | None) -> ValidationContext:
         if thread is None:

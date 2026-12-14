@@ -277,9 +277,8 @@ def _files_typed(body: dict) -> str | None:
 
 
 def _default_thread(gateway: Gateway, agent: str, body: dict) -> web.Response | None:
-    """A wake's send with neither thread nor room goes to the wake's starting thread;
-    once the lease is gone the gateway no longer knows it, so a late send names its
-    thread. With a room and no thread the send is a new top-level post there."""
+    """A wake's send with neither thread nor room goes to the wake's starting thread.
+    With a room and no thread the send is a new top-level post there."""
     if body.get("thread") is not None or body.get("room") is not None:
         return None
     if not isinstance(body.get("wake_id"), str):
@@ -287,13 +286,13 @@ def _default_thread(gateway: Gateway, agent: str, body: dict) -> web.Response | 
     try:
         body["thread"] = gateway.starting_thread(agent, body["wake_id"])
     except NoLiveLease as exc:
-        return _error(409, f"{exc}; pass the thread with a late send")
+        return _error(409, f"{exc}; nothing was posted")
     return None
 
 
 def _send_refusal(exc: Exception, thread: str | None = None) -> web.Response:
     if isinstance(exc, NoLiveLease):
-        return _error(409, f"{exc}; a late send names its room and thread")
+        return _error(409, f"{exc}; nothing was posted")
     if isinstance(exc, RoomUnresolved):
         return _error(404, str(exc))
     if isinstance(exc, InvalidReply):

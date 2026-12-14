@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from coop.client import Doorbell
-from coop.errors import InvalidReply, RefusedDone, RefusedSend
+from coop.errors import InvalidReply, NoLiveLease, RefusedDone, RefusedSend
 from coop.room.clock import Clock
 from coop.room.model import Hint, Post, Reply, TurnSource, Wake
 from coop.room.platform import RefusedPost
@@ -110,6 +110,7 @@ class Outcome:
     posted: list[Post] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)  # rules a non-enforcing room let the sends break
     refused: list[str] = field(default_factory=list)
+    not_live: list[str] = field(default_factory=list)  # sends naming a wake with no live lease: refused
     done_refused: list[str] = field(default_factory=list)  # the threads each refused ``done`` named
     invalid: list[str] = field(default_factory=list)
     platform_refused: list[str] = field(default_factory=list)
@@ -179,21 +180,27 @@ class FakeAgent:
             reply = Reply(thread=thread, to=list(item["to"]) if item.get("to") is not None else None,
                           text=item.get("text"), control=item.get("control"),
                           wake_id=None if item.get("unsolicited") else wake.wake_id)
-            try:
-                sent = await doorbell.send(reply, room=wake.room)
-            except RefusedSend as exc:
-                outcome.refused.append(f"{thread}: {exc.reasons}")
-            except InvalidReply as exc:
-                outcome.invalid.append(f"{thread}: {exc}")
-            except RefusedPost:
-                outcome.platform_refused.append(thread)
-            else:
-                outcome.warnings.extend(sent.warnings)
-                if sent.post is not None:
-                    outcome.posted.append(sent.post)
+            await self._send_one(doorbell, wake, reply, outcome)
         if behaviour.skip_done:
             return
         await self._close(doorbell, wake, outcome)
+
+    async def _send_one(self, doorbell: Doorbell, wake: Wake, reply: Reply, outcome: Outcome) -> None:
+        thread = reply.thread
+        try:
+            sent = await doorbell.send(reply, room=wake.room)
+        except RefusedSend as exc:
+            outcome.refused.append(f"{thread}: {exc.reasons}")
+        except NoLiveLease as exc:
+            outcome.not_live.append(f"{thread}: {exc}")
+        except InvalidReply as exc:
+            outcome.invalid.append(f"{thread}: {exc}")
+        except RefusedPost:
+            outcome.platform_refused.append(thread)
+        else:
+            outcome.warnings.extend(sent.warnings)
+            if sent.post is not None:
+                outcome.posted.append(sent.post)
 
     async def _close(self, doorbell: Doorbell, wake: Wake, outcome: Outcome) -> None:
         try:

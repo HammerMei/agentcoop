@@ -231,7 +231,8 @@ async def cmd_read(doorbell: HttpDoorbell, args) -> int:
         trigger = wake.trigger.post_id if wake.trigger is not None else None
         print(reminder(wake))
         print(render_hint(wake.hint))
-        for line in cover_lines(wake, posts):
+        who = await speakers(doorbell, wake, posts, wake.hint.must_reply)
+        for line in cover_lines(wake.wake_id, wake.hint.must_reply, who):
             print(line)
         print()
     else:
@@ -275,7 +276,13 @@ async def cmd_done(doorbell: HttpDoorbell, args) -> int:
     except RefusedDone as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         named = names(args.answered) if args.answered else []
-        for line in cover_lines_for(args.wake, exc.threads, {}, named):
+        who: dict[str, str] = {}
+        try:  # the wake is live (it was just refused): its posts name who to answer
+            wake, posts = await doorbell.read(args.wake)
+            who = await speakers(doorbell, wake, posts, exc.threads)
+        except (DoorbellError, NoLiveLease, httpx.HTTPError, OSError):
+            pass  # the read is a courtesy; the refusal above is the answer
+        for line in cover_lines(args.wake, exc.threads, who, named, answered_first=True):
             print(line, file=sys.stderr)
         return 1
     if not ok:
@@ -444,26 +451,42 @@ def reminder(wake: Wake) -> str:
             f"reply with `send --wake {wake.wake_id}` or `done`")
 
 
-def cover_lines(wake: Wake, posts: list[Post]) -> list[str]:
-    """Under the hint: for each must-reply thread the send that answers it, addressed to
-    whoever spoke last in it, then the one done that closes the turn, as they are typed.
-    Empty when the wake asks for no reply."""
-    who = {p.thread: p.author for p in posts if p.author != wake.bot}  # the last speaker wins
+async def speakers(doorbell: HttpDoorbell, wake: Wake, posts: list[Post], threads: tuple[str, ...]) -> dict[str, str]:
+    """Who to answer in each of ``threads``: the last speaker there who is not the bot,
+    from the wake's posts, else the trigger's author; for a thread the wake delivered
+    nothing in (one unfinished from an earlier turn) the room's newest posts are read.
+    A thread nobody else spoke in is left out."""
+    who = {p.thread: p.author for p in posts if p.author != wake.bot}  # position order: the last wins
     if wake.trigger is not None:
         who.setdefault(wake.trigger.thread_root, wake.trigger.author)
-    return cover_lines_for(wake.wake_id, wake.hint.must_reply, who, [])
+    if any(t not in who for t in threads):
+        try:
+            for p in await doorbell.read_room(wake.room, last=50):
+                if p.thread in threads and p.author != wake.bot:
+                    who[p.thread] = p.author
+        except (DoorbellError, NoLiveLease, httpx.HTTPError, OSError):
+            pass  # the lookup is a courtesy: the line then carries a visible placeholder
+    return who
 
 
-def cover_lines_for(wake_id: str, threads: tuple[str, ...], who: dict[str, str], named: list[str]) -> list[str]:
-    """``named``: threads an ``--answered`` already carries, kept on the done line."""
-    lines: list[str] = []
-    for thread in threads:
-        lines.append(f"  to answer {thread}:  coop send --wake {wake_id} --thread {thread} --to {who.get(thread, 'NAME')} \"...\"")
-    if lines:
-        answered = ",".join([*named, *(t for t in threads if t not in named)])
-        lines.append(f"  then, --answered naming each thread you did not send in:  coop done --wake {wake_id} --answered {answered}")
-        lines.append("  `send --room` posts at the room's root: a new thread, which answers none of these.")
-    return lines
+def cover_lines(wake_id: str, threads: tuple[str, ...], who: dict[str, str], named: list[str] | None = None,
+                answered_first: bool = False) -> list[str]:
+    """For each thread the send that answers it, to ``who`` spoke there (a placeholder
+    that cannot run as written when unknown), and the one done that closes the turn, as
+    they are typed. ``named``: threads an ``--answered`` already carries, kept on the done
+    line. ``answered_first``: after a refused done, when the reply may already be in the
+    thread. Empty when the wake asks for no reply."""
+    named = named or []
+    sends = [f"  to answer {t}:  coop send --wake {wake_id} --thread {t} --to {who.get(t) or f'<who asked in {t}>'} \"...\""
+             for t in threads]
+    if not sends:
+        return []
+    close = f"coop done --wake {wake_id} --answered {','.join([*named, *(t for t in threads if t not in named)])}"
+    if answered_first:
+        lines = [f"  if your reply is already in the thread, close the turn:  {close}", *sends]
+    else:
+        lines = [*sends, f"  then, --answered naming each thread you did not send in:  {close}"]
+    return [*lines, "  `send --room` posts at the room's root: a new thread, which answers none of these."]
 
 
 def post_line(post: Post, trigger: str | None = None) -> str:

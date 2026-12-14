@@ -27,11 +27,11 @@ async def test_own_post_counted_before_any_gateway_receives_it_so_hosting_does_n
     assert gates["one gateway"] == gates["two gateways"] == ["rate_posts"]
 
 
-async def test_restart_mid_turn_forgets_the_lease_and_the_replayed_wake_answers_again():
+async def test_restart_mid_turn_forgets_the_lease_and_the_replayed_wake_answers_once():
     """The gateway restarted while the agent held a lease. The agent is remote and still
-    working: its late send lands as an unsolicited post, its ``done`` finds no live lease
-    and moves nothing, and the replayed mention wakes it again. A visible duplicate reply
-    is the designed outcome; a silent drop would be the worse side (design §3.2, §3.4)."""
+    working: its late send is refused (the wake is not live; nothing is posted), its
+    ``done`` finds no live lease and moves nothing, and the replayed mention wakes it
+    again, so the reply appears once, from the replayed turn (design §3.2, §3.4)."""
     sb = Sandbox(script=Script().on(reply(["H"], "reply"), bot="a"))
     sb.bot.duration = 5
     await sb.human("@a go")
@@ -39,8 +39,8 @@ async def test_restart_mid_turn_forgets_the_lease_and_the_replayed_wake_answers_
     await sb.gw.restart(replay_after=0)  # the gateway forgot the lease; the replay issues a new wake
     await sb.run(10)
     assert sb.trace.count("done_stale", bot="a") == 1
-    assert sb.trace.count("send", bot="a", wake=None) == 1  # the dead lease's send, attribution lost
-    assert len(sb.posts_by("a")) == 2 and sb.trace.count("turn_start", bot="a") == 2
+    assert sb.trace.count("send", bot="a", wake=None) == 0 and len(sb.bot.outcomes[0].not_live) == 1
+    assert len(sb.posts_by("a")) == 1 and sb.trace.count("turn_start", bot="a") == 2
     assert sb.gw.status()["bots"]["a"]["cursor"] == 1  # saved by the replayed turn's done alone
 
 
