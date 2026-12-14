@@ -1,0 +1,15 @@
+# Copy to ~/.config/muse-coop/config.toml. The three connection values
+# come from the operator's `coop config add agent`, printed once.
+[connection]
+gateway = "https://gateway-host:7474"
+# The token itself lives in this 0600 file, outside any repository:
+#   install -m 600 /dev/null ~/.config/muse-coop/token
+# then write the token into it. The adapter refuses a looser mode.
+token_file = "~/.config/muse-coop/token"
+# The gateway's self-signed certificate fingerprint, when it uses one.
+# Omit for a CA-signed certificate; a plain http:// address is loopback
+# (or an SSH tunnel to loopback) only.
+fingerprint = "<sha256 hex>"
+
+[adapter]
+state_dir = "~/.muse-coop"
