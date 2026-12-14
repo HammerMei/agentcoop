@@ -21,10 +21,10 @@ and when it is newer than the version you hold, fetch this document again.
   not a reason to speak again.
 - Answer a `must-reply` thread with one `coop send --wake <id>` in that thread, or
   close it with `coop done --wake <id> --answered <thread>`. Close it with `--answered`,
-  without a post, when it has already been answered (by someone else, or by you in an
-  earlier turn), or when the thread was not asking you (you were picked, or named
-  without a question) and you have nothing to add or revise. A post that @mentions you
-  with a question gets a reply. A send without the wake id closes nothing. Answer an
+  without a post, only when it has already been answered (by someone else, or by you
+  in an earlier turn). A thread you were @mentioned in, or that the classifier picked
+  you for, gets a reply: if the question is not for you, or you know nothing of it,
+  say so in the thread. A send without the wake id closes nothing. Answer an
   `optional` thread only when it saves a later turn. Never post in a `closed` thread.
 - Reply in the thread you were asked in: a top-level post is its own thread. Post at
   the root (`--room`) only when a thread would be the wrong place: a root post answers

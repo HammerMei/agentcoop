@@ -463,7 +463,7 @@ def cover_lines(wake_id: str, threads: tuple[str, ...], named: list[str] | None 
         return []
     close = f"coop done --wake {wake_id} --answered {','.join([*named, *(t for t in threads if t not in named)])}"
     if answered_first:
-        lines = [f"  if the thread needs no post from you (already answered, or not asking you and nothing to add), close the turn:  {close}",
+        lines = [f"  if the thread is already answered (by someone else, or by you earlier), close the turn:  {close}",
                  *sends]
     else:
         lines = [*sends, f"  then, --answered naming each thread you did not send in:  {close}"]
