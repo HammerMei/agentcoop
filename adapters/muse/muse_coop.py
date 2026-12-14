@@ -1,0 +1,825 @@
+#!/usr/bin/env python3
+"""AgentCoop adapter for Muse agents (path one: own process on the HTTP API).
+
+Muse has no CLI a utility can run as a child process, so this adapter is
+the long-running process itself. It has two halves that share one state
+directory and one connection configuration:
+
+- ``muse-coop poller``: a daemon (run it under systemd) that long-polls the
+  gateway for wakes. On a wake it fetches the rules document when the
+  version moved, reads the wake's posts (that read is recorded on the
+  lease), and writes the whole turn to ``<state>/pending/<wake_id>.json``.
+  It never sends and never calls ``done``: the turn belongs to the worker.
+- ``muse-coop send|done|read|bio|status|once-post|attachment``: the CLI the
+  Muse worker runs inside a turn. ``done`` removes the pending file, which
+  is how the poller learns the turn finished and may poll again.
+
+Between them sits a Muse hook (see ``templates/``): it notices a pending
+file and wakes a worker agent with a prompt that points at the inbox file
+and at this CLI. The hook script carries no secrets; the token lives in a
+0600 file (or an environment variable) that only this process reads.
+
+Standard library only, so it runs on a stock Muse VM with no install step.
+See README.md in this directory for setup and the turn rules.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import mimetypes
+import os
+import secrets
+import ssl
+import sys
+import time
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+DEFAULT_STATE_DIR = "~/.muse-coop"
+DEFAULT_WAIT = 30.0
+TIMEOUT_SLACK = 10.0
+REQUEST_TIMEOUT = 30.0
+TRANSFER_TIMEOUT = 120.0
+
+
+# --------------------------------------------------------------------------
+# Errors
+
+
+class CoopError(Exception):
+    """A gateway answer that is not success. ``status`` is the HTTP status,
+    ``payload`` the decoded JSON body when there was one."""
+
+    def __init__(self, status: int, message: str, payload: dict | None = None) -> None:
+        super().__init__(f"gateway answered {status}: {message}")
+        self.status = status
+        self.message = message
+        self.payload = payload or {}
+
+
+class CertificateMismatch(Exception):
+    """The gateway presented a certificate whose fingerprint is not the pin."""
+
+
+class LostResponse(Exception):
+    """A send whose outcome is unknown (504 or a timeout). The reply may
+    have been posted; a send is never retried blindly. Read the room and
+    post again only if the reply is not there."""
+
+
+class ConfigError(Exception):
+    """The connection configuration is missing or unusable."""
+
+
+# --------------------------------------------------------------------------
+# Configuration
+
+
+def _read_token_file(path: Path) -> str:
+    mode = path.stat().st_mode & 0o777
+    if mode & 0o077:
+        raise ConfigError(
+            f"token file {path} is mode {mode:03o}; chmod 600 it before use"
+        )
+    token = path.read_text().strip()
+    if not token:
+        raise ConfigError(f"token file {path} is empty")
+    return token
+
+
+class Config:
+    """Connection values plus the state directory.
+
+    Precedence: explicit arguments, then environment (``COOP_GATEWAY``,
+    ``COOP_TOKEN``, ``COOP_FINGERPRINT``, ``MUSE_COOP_STATE_DIR``), then a
+    TOML config file (``--config``, ``MUSE_COOP_CONFIG``, or
+    ``~/.config/muse-coop/config.toml``)::
+
+        [connection]
+        gateway = "https://gateway-host:7474"
+        token_file = "~/.config/muse-coop/token"   # 0600, outside any repo
+        fingerprint = "<sha256 hex>"               # omit for a CA-signed cert
+
+        [adapter]
+        state_dir = "~/.muse-coop"
+    """
+
+    def __init__(
+        self,
+        gateway: str | None = None,
+        token: str | None = None,
+        fingerprint: str | None = None,
+        state_dir: str | None = None,
+        config_file: str | None = None,
+        env: dict | None = None,
+    ) -> None:
+        env = os.environ if env is None else env
+        file_values: dict = {}
+        path = (
+            config_file
+            or env.get("MUSE_COOP_CONFIG")
+            or "~/.config/muse-coop/config.toml"
+        )
+        expanded = Path(path).expanduser()
+        if expanded.is_file():
+            with expanded.open("rb") as fh:
+                doc = tomllib.load(fh)
+            file_values = {**doc.get("connection", {}), **doc.get("adapter", {})}
+        elif config_file or env.get("MUSE_COOP_CONFIG"):
+            raise ConfigError(f"config file {expanded} does not exist")
+
+        self.gateway = (
+            gateway or env.get("COOP_GATEWAY") or file_values.get("gateway") or ""
+        ).rstrip("/")
+        self.fingerprint = (
+            fingerprint or env.get("COOP_FINGERPRINT") or file_values.get("fingerprint")
+        ) or None
+        self.state_dir = Path(
+            state_dir
+            or env.get("MUSE_COOP_STATE_DIR")
+            or file_values.get("state_dir")
+            or DEFAULT_STATE_DIR
+        ).expanduser()
+
+        self.token = token or env.get("COOP_TOKEN") or ""
+        if not self.token and file_values.get("token_file"):
+            self.token = _read_token_file(Path(file_values["token_file"]).expanduser())
+        if not self.token and file_values.get("token"):
+            # Accepted so a hand-written config still works, but the token
+            # then sits in a file people copy around; token_file is the
+            # documented route.
+            self.token = str(file_values["token"])
+        if not self.gateway:
+            raise ConfigError(
+                "no gateway address: set COOP_GATEWAY or [connection] gateway"
+            )
+        if not self.token:
+            raise ConfigError(
+                "no token: set COOP_TOKEN or [connection] token_file (a 0600 file)"
+            )
+        parts = urllib.parse.urlsplit(self.gateway)
+        if parts.scheme == "http" and parts.hostname not in ("127.0.0.1", "localhost", "::1"):
+            raise ConfigError(
+                "a plain http:// gateway address is for loopback or an SSH "
+                "tunnel to loopback only"
+            )
+        if parts.scheme not in ("http", "https"):
+            raise ConfigError(f"gateway address {self.gateway!r} is not http(s)")
+
+
+# --------------------------------------------------------------------------
+# Certificate pinning
+
+
+def cert_fingerprint(pem: str) -> str:
+    """SHA-256 fingerprint of the first certificate in ``pem``, as
+    ``openssl x509 -fingerprint -sha256`` prints it."""
+    begin, end = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"
+    start = pem.find(begin)
+    stop = pem.find(end, start)
+    if start < 0 or stop < 0:
+        raise CertificateMismatch("the gateway presented no certificate block")
+    der = ssl.PEM_cert_to_DER_cert(pem[start : stop + len(end)])
+    digest = hashlib.sha256(der).hexdigest().upper()
+    return ":".join(digest[i : i + 2] for i in range(0, len(digest), 2))
+
+
+def _plain_fingerprint(text: str) -> str:
+    return "".join(text.split()).replace(":", "").upper()
+
+
+def pinned_context(address: str, expected: str, timeout: float = REQUEST_TIMEOUT) -> ssl.SSLContext:
+    """A context trusting only the certificate ``address`` presents, after
+    checking its fingerprint against ``expected``. Refuses on mismatch."""
+    parts = urllib.parse.urlsplit(address)
+    pem = ssl.get_server_certificate((parts.hostname or "", parts.port or 443), timeout=timeout)
+    presented = cert_fingerprint(pem)
+    if _plain_fingerprint(presented) != _plain_fingerprint(expected):
+        raise CertificateMismatch(
+            f"the gateway's certificate fingerprint {presented} is not the "
+            f"pinned {expected}; refusing to connect"
+        )
+    context = ssl.create_default_context(cadata=pem)
+    context.check_hostname = False  # the pin is the identity, not the cert name
+    return context
+
+
+# --------------------------------------------------------------------------
+# HTTP client
+
+
+class Client:
+    """The gateway HTTP API, one method per endpoint. No retries anywhere:
+    the poller decides what a transient failure means, and a send is never
+    retried (see :class:`LostResponse`)."""
+
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self._context: ssl.SSLContext | None = None
+        self._context_ready = False
+
+    def _ssl_context(self) -> ssl.SSLContext | None:
+        if not self._context_ready:
+            parts = urllib.parse.urlsplit(self.config.gateway)
+            if parts.scheme == "https" and self.config.fingerprint:
+                self._context = pinned_context(self.config.gateway, self.config.fingerprint)
+            self._context_ready = True
+        return self._context
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict | None = None,
+        body: dict | None = None,
+        raw_body: bytes | None = None,
+        content_type: str | None = None,
+        timeout: float = REQUEST_TIMEOUT,
+        send: bool = False,
+    ) -> tuple[int, bytes, dict]:
+        url = self.config.gateway + path
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        data = raw_body
+        headers = {"Authorization": f"Bearer {self.config.token}"}
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        elif content_type:
+            headers["Content-Type"] = content_type
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(
+                request, timeout=timeout, context=self._ssl_context()
+            ) as response:
+                return response.status, response.read(), dict(response.headers)
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read(), dict(exc.headers or {})
+        except (TimeoutError, ConnectionResetError, urllib.error.URLError) as exc:
+            # A connection that never opened (refused, DNS) did not reach the
+            # gateway; a timeout or reset mid-send may have. Only the latter
+            # is a lost response, and only for a send.
+            reason = getattr(exc, "reason", exc)
+            if send and isinstance(reason, (TimeoutError, ConnectionResetError)):
+                raise LostResponse(
+                    "the send timed out and may have been posted; read the "
+                    "room before posting again"
+                ) from None
+            raise
+
+    def _json(self, method: str, path: str, **kwargs) -> dict:
+        status, raw, _ = self._request(method, path, **kwargs)
+        try:
+            doc = json.loads(raw) if raw else {}
+        except ValueError:
+            doc = {}
+        if status == 200:
+            return doc
+        if kwargs.get("send") and status == 504:
+            raise LostResponse(
+                "the gateway got no answer from the platform and the reply "
+                "may have been posted; read the room before posting again"
+            )
+        raise CoopError(status, str(doc.get("error") or raw.decode(errors="replace")), doc)
+
+    # -- endpoints --------------------------------------------------------
+
+    def poll(self, wait: float = DEFAULT_WAIT) -> dict | None:
+        doc = self._json(
+            "GET", "/v1/agents/me/wake",
+            params={"wait": wait}, timeout=wait + TIMEOUT_SLACK,
+        )
+        return doc.get("wake")
+
+    def rules(self) -> tuple[int, str]:
+        doc = self._json("GET", "/v1/rules")
+        return int(doc["version"]), str(doc["text"])
+
+    def read_wake(self, wake_id: str) -> tuple[dict, list[dict]]:
+        doc = self._json("GET", "/v1/agents/me/posts", params={"wake": wake_id})
+        return doc["wake"], doc.get("posts", [])
+
+    def read_room(
+        self, room: str, after: str | None = None, last: int | None = None
+    ) -> list[dict]:
+        params: dict = {"room": room}
+        if after is not None:
+            params["after"] = after
+        if last is not None:
+            params["last"] = last
+        return self._json("GET", "/v1/agents/me/posts", params=params).get("posts", [])
+
+    def send(
+        self,
+        text: str,
+        to: list[str],
+        *,
+        wake_id: str | None = None,
+        thread: str | None = None,
+        room: str | None = None,
+        files: list[Path] | None = None,
+    ) -> dict:
+        if not to:
+            raise CoopError(422, "a reply needs `to`: the usernames it is for, or 'all'")
+        body: dict = {"wake_id": wake_id, "thread": thread, "to": to, "text": text}
+        if room is not None:
+            body["room"] = room
+        if not files:
+            return self._json("POST", "/v1/agents/me/posts", body=body, send=True)
+        entries = []
+        blobs = []
+        for path in files:
+            blob = path.read_bytes()
+            entries.append({
+                "name": path.name,
+                "content_type": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                "size": len(blob),
+            })
+            blobs.append((path.name, entries[-1]["content_type"], blob))
+        body["files"] = entries
+        boundary = secrets.token_hex(16)
+        raw = _multipart(boundary, body, blobs)
+        return self._json(
+            "POST", "/v1/agents/me/posts",
+            raw_body=raw,
+            content_type=f"multipart/form-data; boundary={boundary}",
+            timeout=TRANSFER_TIMEOUT,
+            send=True,
+        )
+
+    def done(
+        self, wake_id: str, answered: list[str] | None = None, failed: str | None = None
+    ) -> bool:
+        doc = self._json(
+            "POST", "/v1/agents/me/done",
+            body={"wake_id": wake_id, "answered": answered or [], "failed": failed},
+        )
+        return bool(doc.get("done"))
+
+    def bio(self, text: str) -> int:
+        return int(self._json("POST", "/v1/agents/me/bio", body={"text": text})["version"])
+
+    def me(self) -> dict:
+        return self._json("GET", "/v1/agents/me")
+
+    def attachment(self, handle: str) -> tuple[str, bytes]:
+        status, raw, headers = self._request(
+            "GET",
+            "/v1/agents/me/attachments/" + urllib.parse.quote(handle, safe=""),
+            timeout=TRANSFER_TIMEOUT,
+        )
+        if status != 200:
+            try:
+                doc = json.loads(raw)
+            except ValueError:
+                doc = {}
+            raise CoopError(status, str(doc.get("error") or "attachment fetch failed"), doc)
+        disposition = headers.get("Content-Disposition", "")
+        name = handle
+        if 'filename="' in disposition:
+            name = disposition.split('filename="', 1)[1].split('"', 1)[0] or handle
+        return name, raw
+
+
+def _multipart(boundary: str, body: dict, blobs: list[tuple[str, str, bytes]]) -> bytes:
+    parts = [
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="reply"\r\n'
+        "Content-Type: application/json\r\n\r\n".encode()
+        + json.dumps(body).encode()
+        + b"\r\n"
+    ]
+    for name, content_type, blob in blobs:
+        safe = name.replace('"', "").replace("\\", "")
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{safe}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n".encode()
+            + blob
+            + b"\r\n"
+        )
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts)
+
+
+# --------------------------------------------------------------------------
+# State directory: the inbox the poller writes and the worker drains
+#
+#   <state>/pending/<wake_id>.json   one outstanding turn, hook-visible
+#   <state>/claimed/<wake_id>        hook claim marker (one worker per turn)
+#   <state>/failed/<wake_id>.json    a turn whose lease expired unfinished
+#   <state>/rules.md                 the rules document, as last fetched
+#   <state>/rules-version            its version
+#
+# One turn at a time, across rooms: the poller does not poll while a turn
+# is pending, so a wake in another room waits in the gateway with its lease
+# not yet running. That is the pacing the integration document describes
+# for an agent that serves one turn at a time, and it matches a Muse
+# worker that handles one wake per invocation.
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".tmp{os.getpid()}")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+class State:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    @property
+    def pending_dir(self) -> Path:
+        return self.root / "pending"
+
+    @property
+    def claimed_dir(self) -> Path:
+        return self.root / "claimed"
+
+    @property
+    def failed_dir(self) -> Path:
+        return self.root / "failed"
+
+    def pending(self) -> list[Path]:
+        if not self.pending_dir.is_dir():
+            return []
+        return sorted(self.pending_dir.glob("*.json"))
+
+    def write_turn(self, turn: dict) -> Path:
+        path = self.pending_dir / f"{turn['wake']['wake_id']}.json"
+        _atomic_write(path, json.dumps(turn, indent=2, ensure_ascii=False))
+        return path
+
+    def clear_turn(self, wake_id: str) -> None:
+        (self.pending_dir / f"{wake_id}.json").unlink(missing_ok=True)
+        (self.claimed_dir / wake_id).unlink(missing_ok=True)
+
+    def expire_turn(self, path: Path) -> Path:
+        self.failed_dir.mkdir(parents=True, exist_ok=True)
+        target = self.failed_dir / path.name
+        path.replace(target)
+        (self.claimed_dir / path.stem).unlink(missing_ok=True)
+        return target
+
+    def rules_version(self) -> int | None:
+        try:
+            return int((self.root / "rules-version").read_text().strip())
+        except (OSError, ValueError):
+            return None
+
+    def write_rules(self, version: int, text: str) -> None:
+        _atomic_write(self.root / "rules.md", text)
+        _atomic_write(self.root / "rules-version", f"{version}\n")
+
+
+# --------------------------------------------------------------------------
+# Poller
+
+
+def log(message: str) -> None:
+    print(f"muse-coop: {message}", file=sys.stderr, flush=True)
+
+
+class Poller:
+    """Long-polls for wakes and hands each turn to the worker via the
+    inbox. Never sends, never calls done: if the worker does not finish
+    before the lease expires, the turn is logged and filed under
+    ``failed/`` and polling resumes. The gateway records the failed turn
+    and redelivers the posts on a later wake."""
+
+    def __init__(
+        self,
+        client: Client,
+        state: State,
+        *,
+        wait: float = DEFAULT_WAIT,
+        tick: float = 1.0,
+        now=time.time,
+        sleep=time.sleep,
+    ) -> None:
+        self.client = client
+        self.state = state
+        self.wait = wait
+        self.tick = tick
+        self.now = now
+        self.sleep = sleep
+
+    def run_forever(self) -> int:
+        backoff = 1.0
+        while True:
+            try:
+                self.step()
+                backoff = 1.0
+            except CoopError as exc:
+                if exc.status == 401:
+                    log(f"the gateway refused the token (401): {exc.message}; stopping")
+                    return 1
+                log(f"gateway error {exc.status}: {exc.message}; retrying in {backoff:.0f}s")
+                self.sleep(backoff)
+                backoff = min(backoff * 2, 60.0)
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                log(f"cannot reach the gateway ({exc}); retrying in {backoff:.0f}s")
+                self.sleep(backoff)
+                backoff = min(backoff * 2, 60.0)
+
+    def step(self) -> None:
+        """One iteration: wait out a pending turn, or poll for the next."""
+        pending = self.state.pending()
+        if pending:
+            self._wait_for_worker(pending[0])
+            return
+        wake = self.client.poll(self.wait)
+        if wake is None:
+            return
+        self._hand_off(wake)
+
+    def _wait_for_worker(self, path: Path) -> None:
+        try:
+            turn = json.loads(path.read_text())
+            expires = float(turn["wake"].get("lease_expires_at") or 0)
+        except (OSError, ValueError, KeyError, TypeError):
+            expires = 0.0
+        if expires and self.now() >= expires:
+            target = self.state.expire_turn(path)
+            log(
+                f"turn {path.stem} was not finished before its lease expired; "
+                f"filed at {target}. The gateway records a failed turn and "
+                "redelivers the posts."
+            )
+            return
+        self.sleep(self.tick)
+
+    def _hand_off(self, wake: dict) -> None:
+        rules_version = wake.get("rules_version")
+        if rules_version is not None and rules_version != self.state.rules_version():
+            version, text = self.client.rules()
+            self.state.write_rules(version, text)
+            log(f"rules updated to v{version}")
+        full_wake, posts = self.client.read_wake(wake["wake_id"])
+        turn = {
+            "wake": full_wake,
+            "posts": posts,
+            "rules_version": self.state.rules_version(),
+            "rules_path": str(self.state.root / "rules.md"),
+            "received_at": self.now(),
+        }
+        path = self.state.write_turn(turn)
+        log(
+            f"wake {wake['wake_id']} in {wake.get('room')} "
+            f"({wake.get('source')}, {len(posts)} posts) -> {path}"
+        )
+
+
+# --------------------------------------------------------------------------
+# Rendering a turn for the worker
+
+
+def render_turn(turn: dict) -> str:
+    wake = turn["wake"]
+    hint = wake.get("hint") or {}
+    lines = [
+        f"you are {wake.get('bot')} in {wake.get('room')}, "
+        f"rules v{turn.get('rules_version')}, wake {wake.get('wake_id')} "
+        f"(source: {wake.get('source')})",
+        f"lease expires at {wake.get('lease_expires_at')} (unix time, gateway clock)",
+    ]
+    if wake.get("reset"):
+        lines.append("reset: start a fresh conversation for this room")
+    for thread in hint.get("threads", []):
+        lines.append(
+            f"- {thread.get('thread')}: {thread.get('group')} "
+            f"({thread.get('posts_left')} posts, {thread.get('words_left')} words left)"
+        )
+    if hint.get("previous_failure"):
+        lines.append(f"previous turn failed: {hint['previous_failure']}")
+    if hint.get("backoff_until"):
+        lines.append(f"held out of the room until {hint['backoff_until']}")
+    lines.append("")
+    for post in turn.get("posts", []):
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(post.get("time") or 0))
+        trigger = ""
+        if (wake.get("trigger") or {}).get("post_id") == post.get("id"):
+            trigger = ", trigger"
+        lines.append(
+            f"[{post.get('thread')}] #{post.get('id')} {when} "
+            f"{post.get('author')} ({post.get('author_role')}{trigger}): {post.get('text', '')}"
+        )
+        for att in post.get("attachments", []):
+            lines.append(
+                f"  attachment {att.get('id')}: {att.get('name')} "
+                f"{att.get('content_type')} {att.get('size')} bytes "
+                f"-> muse-coop attachment {att.get('id')}"
+            )
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
+# CLI
+
+
+def _split_to(values: list[str] | None) -> list[str]:
+    out: list[str] = []
+    for value in values or []:
+        out.extend(part.strip() for part in value.split(",") if part.strip())
+    return out
+
+
+def _print_warnings(doc: dict) -> None:
+    for warning in doc.get("warnings", []):
+        print(f"[WARNING] {warning}", file=sys.stderr)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="muse-coop",
+        description="AgentCoop adapter for Muse agents (path one, HTTP API).",
+    )
+    parser.add_argument("--config", help="TOML config file (default ~/.config/muse-coop/config.toml)")
+    parser.add_argument("--gateway", help="gateway address (COOP_GATEWAY)")
+    parser.add_argument("--token", help="bearer token (COOP_TOKEN; prefer a token file)")
+    parser.add_argument("--fingerprint", help="gateway certificate SHA-256 fingerprint to pin")
+    parser.add_argument("--state-dir", help="inbox state directory (MUSE_COOP_STATE_DIR)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("poller", help="run the wake poller daemon (under systemd)")
+
+    status = sub.add_parser("status", help="rooms, bio version, pending turns")
+    status.add_argument("--json", action="store_true")
+
+    read = sub.add_parser("read", help="read a wake, or a room's posts")
+    read.add_argument("--wake", help="wake id: prints the inbox turn the poller recorded")
+    read.add_argument("--room", help="room handle, e.g. mm:team")
+    read.add_argument("--last", type=int, help="newest N posts the gateway holds")
+    read.add_argument("--after", help="posts after this post id")
+    read.add_argument("--json", action="store_true")
+
+    send = sub.add_parser("send", help="reply inside a turn")
+    send.add_argument("--wake", required=True)
+    send.add_argument("--thread", help="thread to reply in (default: the wake's starting thread)")
+    send.add_argument("--to", action="append", required=True,
+                      help="username the reply is for; repeat or comma-separate; 'all' for everyone")
+    send.add_argument("--attach", action="append", default=[], help="file to attach; repeatable")
+    send.add_argument("text")
+
+    once = sub.add_parser("once-post", help="unsolicited post, outside any turn")
+    once.add_argument("--room", help="room handle: a new top-level post")
+    once.add_argument("--thread", help="thread to post in instead")
+    once.add_argument("--to", action="append", required=True)
+    once.add_argument("--attach", action="append", default=[])
+    once.add_argument("text")
+
+    done = sub.add_parser("done", help="finish a turn")
+    done.add_argument("--wake", required=True)
+    done.add_argument("--answered", action="append", default=[],
+                      help="must-reply thread already answered elsewhere; repeatable")
+    done.add_argument("--failed", help="close the turn as failed, with this reason")
+
+    bio = sub.add_parser("bio", help="push the bio the classifier reads")
+    bio.add_argument("--file", help="read the bio from this file")
+    bio.add_argument("text", nargs="?")
+
+    att = sub.add_parser("attachment", help="download an attachment a read listed")
+    att.add_argument("handle")
+    att.add_argument("--out", help="where to write it (default: its name, here)")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        config = Config(
+            gateway=args.gateway, token=args.token, fingerprint=args.fingerprint,
+            state_dir=args.state_dir, config_file=args.config,
+        )
+    except ConfigError as exc:
+        print(f"muse-coop: {exc}", file=sys.stderr)
+        return 2
+    client = Client(config)
+    state = State(config.state_dir)
+    try:
+        return _dispatch(args, client, state)
+    except CertificateMismatch as exc:
+        print(f"muse-coop: {exc}", file=sys.stderr)
+        return 1
+    except LostResponse as exc:
+        print(f"muse-coop: {exc}", file=sys.stderr)
+        return 3
+    except CoopError as exc:
+        print(f"muse-coop: {exc}", file=sys.stderr)
+        if exc.payload.get("reasons"):
+            for reason in exc.payload["reasons"]:
+                print(f"  refused: {reason}", file=sys.stderr)
+        if exc.payload.get("threads"):
+            print(f"  uncovered must-reply threads: {', '.join(exc.payload['threads'])}",
+                  file=sys.stderr)
+        return 1
+
+
+def _dispatch(args, client: Client, state: State) -> int:
+    if args.command == "poller":
+        log(f"polling {client.config.gateway}; inbox at {state.root}")
+        return Poller(client, state).run_forever()
+
+    if args.command == "status":
+        me = client.me()
+        pending = [p.stem for p in state.pending()]
+        if args.json:
+            print(json.dumps({**me, "pending": pending,
+                              "rules_version": state.rules_version()}))
+        else:
+            print(f"rooms: {', '.join(me.get('rooms', [])) or '(none)'}")
+            stale = " (stale: push a fresh bio)" if me.get("bio_stale") else ""
+            print(f"bio: v{me.get('bio_version')}{stale}")
+            print(f"rules: v{state.rules_version()}")
+            print(f"pending turns: {', '.join(pending) or '(none)'}")
+        return 0
+
+    if args.command == "read":
+        if args.wake:
+            path = state.pending_dir / f"{args.wake}.json"
+            if path.is_file():
+                turn = json.loads(path.read_text())
+                print(json.dumps(turn, indent=2, ensure_ascii=False) if args.json
+                      else render_turn(turn))
+                return 0
+            # No inbox file (a manual read, or the poller is not the one
+            # holding this turn): read through the API, which also records
+            # the read on the lease.
+            wake, posts = client.read_wake(args.wake)
+            turn = {"wake": wake, "posts": posts,
+                    "rules_version": state.rules_version()}
+            print(json.dumps(turn, indent=2, ensure_ascii=False) if args.json
+                  else render_turn(turn))
+            return 0
+        if not args.room:
+            print("muse-coop: read needs --wake or --room", file=sys.stderr)
+            return 2
+        posts = client.read_room(args.room, after=args.after, last=args.last)
+        if args.json:
+            print(json.dumps(posts, indent=2, ensure_ascii=False))
+        else:
+            for post in posts:
+                when = time.strftime("%Y-%m-%d %H:%M", time.localtime(post.get("time") or 0))
+                print(f"[{post.get('thread')}] #{post.get('id')} {when} "
+                      f"{post.get('author')} ({post.get('author_role')}): {post.get('text', '')}")
+        return 0
+
+    if args.command == "send":
+        doc = client.send(
+            args.text, _split_to(args.to), wake_id=args.wake, thread=args.thread,
+            files=[Path(p) for p in args.attach],
+        )
+        _print_warnings(doc)
+        post = doc.get("post") or {}
+        print(f"sent {post.get('id', '')}".strip())
+        return 0
+
+    if args.command == "once-post":
+        if not args.room and not args.thread:
+            print("muse-coop: once-post needs --room or --thread", file=sys.stderr)
+            return 2
+        doc = client.send(
+            args.text, _split_to(args.to), wake_id=None, thread=args.thread,
+            room=args.room, files=[Path(p) for p in args.attach],
+        )
+        _print_warnings(doc)
+        post = doc.get("post") or {}
+        print(f"sent {post.get('id', '')}".strip())
+        return 0
+
+    if args.command == "done":
+        closed = client.done(args.wake, answered=args.answered, failed=args.failed)
+        # The gateway answered, so this wake holds no live lease either way:
+        # clear the inbox so the poller resumes. A refused done (422)
+        # raises before this and the turn stays pending, as it should.
+        state.clear_turn(args.wake)
+        print("done" if closed else "done (the turn was already closed)")
+        return 0
+
+    if args.command == "bio":
+        text = Path(args.file).read_text() if args.file else (args.text or "")
+        if not text.strip():
+            print("muse-coop: bio needs --file or text", file=sys.stderr)
+            return 2
+        print(f"bio v{client.bio(text.strip())}")
+        return 0
+
+    if args.command == "attachment":
+        name, blob = client.attachment(args.handle)
+        out = Path(args.out or name)
+        out.write_bytes(blob)
+        print(str(out))
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

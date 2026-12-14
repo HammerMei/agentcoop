@@ -1,0 +1,4 @@
+#!/bin/sh
+# muse-coop launcher: runs the adapter beside this script, wherever the
+# adapters/muse directory was copied. Symlink it onto PATH.
+exec python3 "$(dirname "$0")/muse_coop.py" "$@"
