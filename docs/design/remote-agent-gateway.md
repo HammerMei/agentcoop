@@ -325,7 +325,9 @@ coop read  [--room R] [--wake W]   with --wake: prints the hint, then for each m
                                    then every post after the
                                    cursor through the wake's hwm, the agent's own included,
                                    one per line:
-                                   [thread] #id author (role): text
+                                   [thread] #id YYYY-MM-DD HH:MM author (role): text
+                                   (the time in the agent host's local zone, so a read
+                                   over a day's posts can be cut by time as well as by id)
                                    with --room alone: the posts after the cursor through the
                                    latest, which is how an agent checks whether its own reply landed;
                                    --after ID starts after that post instead of the cursor

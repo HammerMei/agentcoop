@@ -9,7 +9,7 @@ import pytest
 from coop.agent.cli import run
 from coop.room.clock import AsyncioClock
 
-from .helpers import FAST, Doorbell, Sandbox
+from .helpers import FAST, Doorbell, Sandbox, timeless
 
 TOKENS = {"tok-a": "a", "tok-b": "b"}
 
@@ -39,7 +39,7 @@ async def test_read_prints_the_reminder_the_hint_and_the_posts(sb, coop, capsys)
     out = capsys.readouterr().out.splitlines()
     assert out[0] == f"you are a in team, rules v11, reply with `send --wake {w}` or `done`"
     assert out[1] == "Turn source: addressed. Starting thread: t1."
-    assert out[-2:] == ["[t1] #p1 b (agent): a bot speaks", "[t1] #p2 H (owner, trigger): @a hello"]
+    assert [timeless(line) for line in out[-2:]] == ["[t1] #p1 b (agent): a bot speaks", "[t1] #p2 H (owner, trigger): @a hello"]
 
 
 async def test_read_prints_the_commands_that_cover_each_must_reply_thread_and_they_parse(sb, coop, capsys):
@@ -141,7 +141,7 @@ async def test_the_connection_file_named_by_config_carries_the_whole_connection(
         second = tmp_path / "second.toml"
         second.write_text(f'[connection]\ngateway = "{doorbell.url}"\ntoken = "tok-b"\n')
         assert await run(["--config", str(second), "read", "--room", "team"]) == 0
-        assert capsys.readouterr().out.splitlines() == ["[main] #p1 H (owner): news"]
+        assert [timeless(line) for line in capsys.readouterr().out.splitlines()] == ["[main] #p1 H (owner): news"]
         with pytest.raises(SystemExit):  # as a malformed file: the CLI exits 1 with the error line
             await run(["--config", str(tmp_path / "missing.toml"), "read", "--room", "team"])
         assert capsys.readouterr().err.startswith(f"[ERROR] {tmp_path / 'missing.toml'}: ")
@@ -150,7 +150,7 @@ async def test_the_connection_file_named_by_config_carries_the_whole_connection(
 async def test_read_by_room_prints_the_posts_after_the_cursor(sb, coop, capsys):
     await sb.human("news")
     assert await coop("read", "--room", "team") == 0
-    assert capsys.readouterr().out.splitlines() == ["[main] #p1 H (owner): news"]
+    assert [timeless(line) for line in capsys.readouterr().out.splitlines()] == ["[main] #p1 H (owner): news"]
 
 
 async def test_read_by_room_last_n_prints_the_newest_n(sb, coop, capsys):
@@ -165,7 +165,7 @@ async def test_a_wakes_send_defaults_to_the_starting_thread(sb, coop, capsys):
     w = await wake_id(sb)
     await coop("read", "--wake", w)
     assert await coop("send", "--wake", w, "--to", "H", "hi there") == 0
-    assert capsys.readouterr().out.splitlines()[-1] == "[t1] #p2 a (agent): @H hi there"
+    assert timeless(capsys.readouterr().out.splitlines()[-1]) == "[t1] #p2 a (agent): @H hi there"
     assert await coop("done", "--wake", w) == 0
     assert sb.trace.last("turn_end", bot="a").outcome == "normal"
 
@@ -219,7 +219,7 @@ async def test_a_send_a_rule_would_refuse_is_a_warning_line_where_the_room_does_
     await sb.human("mute: @a", "t1")
     assert await coop("send", "--unsolicited", "--thread", "t1", "--to", "H", "still here") == 0
     out, err = capsys.readouterr()
-    assert out.splitlines()[-1] == "[t1] #p2 a (agent): @H still here" and len(sb.posts_by("a")) == 1
+    assert timeless(out.splitlines()[-1]) == "[t1] #p2 a (agent): @H still here" and len(sb.posts_by("a")) == 1
     assert err.splitlines()[-1].startswith("[WARNING] the send broke a rule this room does not enforce: mute@t1")
 
 
@@ -288,7 +288,7 @@ async def test_send_attach_posts_the_files_with_the_text_as_caption(sb, coop, ca
     w = await wake_id(sb)
     assert await coop("send", "--wake", w, "--to", "H", "--attach", str(tmp_path / "graph.png"),
                       "--attach", str(tmp_path / "notes.txt"), "here") == 0
-    assert capsys.readouterr().out.splitlines()[-1] == "[t1] #p2 a (agent): @H here"
+    assert timeless(capsys.readouterr().out.splitlines()[-1]) == "[t1] #p2 a (agent): @H here"
     [graph, notes] = sb.room.posts[-1].attachments
     assert (graph.name, graph.content_type, graph.size, notes.name, notes.content_type) == (
         "graph.png", "image/png", 3000, "notes.txt", "text/plain")
@@ -405,3 +405,18 @@ async def test_read_room_after_a_post_id(sb, coop, capsys):
     assert capsys.readouterr().err.splitlines()[-1].startswith("[ERROR] 404: no post 'nope'")
     with pytest.raises(SystemExit):
         await coop("read", "--wake", "w-team-1", "--after", first.id)
+
+
+def test_a_post_line_carries_the_time_in_the_local_zone_and_none_for_a_post_without_one():
+    """``coop read`` prints ``[thread] #id YYYY-MM-DD HH:MM author (role): text``; a post
+    the sandbox stamps 0.0 prints no time, so a scan can cut by time as well as by id."""
+    from datetime import datetime
+
+    from coop.agent.cli import post_line
+    from coop.room.model import Post
+
+    stamped = Post(id="p7", position=7, time=1765700700.0, thread="t1", author="H", text="at eight", kind="human",
+                   author_role="owner")
+    assert post_line(stamped) == f"[t1] #p7 {datetime.fromtimestamp(1765700700.0):%Y-%m-%d %H:%M} H (owner): at eight"
+    bare = Post(id="p8", position=8, time=0.0, thread="t1", author="H", text="no time", kind="human", author_role="owner")
+    assert post_line(bare, trigger="p8") == "[t1] #p8 H (owner, trigger): no time"

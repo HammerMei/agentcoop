@@ -38,6 +38,7 @@ import signal
 import sys
 import tomllib
 from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
 from typing import NoReturn
 from urllib.parse import urlsplit
@@ -471,10 +472,13 @@ def cover_lines(wake_id: str, threads: tuple[str, ...], named: list[str] | None 
 
 
 def post_line(post: Post, trigger: str | None = None) -> str:
-    """``[thread] #id author (role): text``; the post that caused the wake is marked."""
+    """``[thread] #id YYYY-MM-DD HH:MM author (role): text``, the time in this host's
+    local zone (left out for a post that carries none); the post that caused the wake
+    is marked."""
     labels = [label for label in (post.author_role, "trigger" if post.id == trigger else "") if label]
     role = f" ({', '.join(labels)})" if labels else ""
-    return f"[{post.thread}] #{post.id} {post.author}{role}: {one_line(post.text)}"
+    when = f" {datetime.fromtimestamp(post.time):%Y-%m-%d %H:%M}" if post.time else ""
+    return f"[{post.thread}] #{post.id}{when} {post.author}{role}: {one_line(post.text)}"
 
 
 def attachment_line(found: Attachment) -> str:

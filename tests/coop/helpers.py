@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import ssl
 import time
 from collections.abc import AsyncIterator, Callable
@@ -448,3 +449,13 @@ class JevStub:
     @property
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
+
+
+_LINE_TIME = re.compile(r"^(\[[^\]]*\] #\S+) \d{4}-\d{2}-\d{2} \d{2}:\d{2} ")
+
+
+def timeless(line: str) -> str:
+    """A ``coop read`` or ``send`` post line without its time: the sandbox clock stamps
+    posts near the epoch, and a test of the line's other parts reads better without the
+    1970 date. The time itself is tested once, on ``post_line`` directly."""
+    return _LINE_TIME.sub(r"\1 ", line)
