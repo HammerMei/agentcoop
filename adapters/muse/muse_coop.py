@@ -722,103 +722,118 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
-def _dispatch(args, client: Client, state: State) -> int:
-    if args.command == "poller":
-        log(f"polling {client.config.gateway}; inbox at {state.root}")
-        return Poller(client, state).run_forever()
 
-    if args.command == "status":
-        me = client.me()
-        pending = [p.stem for p in state.pending()]
-        if args.json:
-            print(json.dumps({**me, "pending": pending,
-                              "rules_version": state.rules_version()}))
+def _cmd_status(args, client: Client, state: State) -> int:
+    me = client.me()
+    pending = [p.stem for p in state.pending()]
+    if args.json:
+        print(json.dumps({**me, "pending": pending,
+                          "rules_version": state.rules_version()}))
+    else:
+        print(f"rooms: {', '.join(me.get('rooms', [])) or '(none)'}")
+        stale = " (stale: push a fresh bio)" if me.get("bio_stale") else ""
+        print(f"bio: v{me.get('bio_version')}{stale}")
+        print(f"rules: v{state.rules_version()}")
+        print(f"pending turns: {', '.join(pending) or '(none)'}")
+    return 0
+
+
+def _cmd_read(args, client: Client, state: State) -> int:
+    if args.wake:
+        path = state.pending_dir / f"{args.wake}.json"
+        if path.is_file():
+            turn = json.loads(path.read_text())
         else:
-            print(f"rooms: {', '.join(me.get('rooms', [])) or '(none)'}")
-            stale = " (stale: push a fresh bio)" if me.get("bio_stale") else ""
-            print(f"bio: v{me.get('bio_version')}{stale}")
-            print(f"rules: v{state.rules_version()}")
-            print(f"pending turns: {', '.join(pending) or '(none)'}")
-        return 0
-
-    if args.command == "read":
-        if args.wake:
-            path = state.pending_dir / f"{args.wake}.json"
-            if path.is_file():
-                turn = json.loads(path.read_text())
-                print(json.dumps(turn, indent=2, ensure_ascii=False) if args.json
-                      else render_turn(turn))
-                return 0
             # No inbox file (a manual read, or the poller is not the one
             # holding this turn): read through the API, which also records
             # the read on the lease.
             wake, posts = client.read_wake(args.wake)
             turn = {"wake": wake, "posts": posts,
                     "rules_version": state.rules_version()}
-            print(json.dumps(turn, indent=2, ensure_ascii=False) if args.json
-                  else render_turn(turn))
-            return 0
-        if not args.room:
-            print("muse-coop: read needs --wake or --room", file=sys.stderr)
-            return 2
-        posts = client.read_room(args.room, after=args.after, last=args.last)
-        if args.json:
-            print(json.dumps(posts, indent=2, ensure_ascii=False))
-        else:
-            for post in posts:
-                when = time.strftime("%Y-%m-%d %H:%M", time.localtime(post.get("time") or 0))
-                print(f"[{post.get('thread')}] #{post.get('id')} {when} "
-                      f"{post.get('author')} ({post.get('author_role')}): {post.get('text', '')}")
+        print(json.dumps(turn, indent=2, ensure_ascii=False) if args.json
+              else render_turn(turn))
         return 0
+    if not args.room:
+        print("muse-coop: read needs --wake or --room", file=sys.stderr)
+        return 2
+    posts = client.read_room(args.room, after=args.after, last=args.last)
+    if args.json:
+        print(json.dumps(posts, indent=2, ensure_ascii=False))
+    else:
+        for post in posts:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(post.get("time") or 0))
+            print(f"[{post.get('thread')}] #{post.get('id')} {when} "
+                  f"{post.get('author')} ({post.get('author_role')}): {post.get('text', '')}")
+    return 0
 
-    if args.command == "send":
-        doc = client.send(
-            args.text, _split_to(args.to), wake_id=args.wake, thread=args.thread,
-            files=[Path(p) for p in args.attach],
-        )
-        _print_warnings(doc)
-        post = doc.get("post") or {}
-        print(f"sent {post.get('id', '')}".strip())
-        return 0
 
-    if args.command == "once-post":
-        if not args.room and not args.thread:
-            print("muse-coop: once-post needs --room or --thread", file=sys.stderr)
-            return 2
-        doc = client.send(
-            args.text, _split_to(args.to), wake_id=None, thread=args.thread,
-            room=args.room, files=[Path(p) for p in args.attach],
-        )
-        _print_warnings(doc)
-        post = doc.get("post") or {}
-        print(f"sent {post.get('id', '')}".strip())
-        return 0
+def _cmd_send(args, client: Client, state: State) -> int:
+    doc = client.send(
+        args.text, _split_to(args.to), wake_id=args.wake, thread=args.thread,
+        files=[Path(p) for p in args.attach],
+    )
+    _print_warnings(doc)
+    print(f"sent {(doc.get('post') or {}).get('id', '')}".strip())
+    return 0
 
-    if args.command == "done":
-        closed = client.done(args.wake, answered=args.answered, failed=args.failed)
-        # The gateway answered, so this wake holds no live lease either way:
-        # clear the inbox so the poller resumes. A refused done (422)
-        # raises before this and the turn stays pending, as it should.
-        state.clear_turn(args.wake)
-        print("done" if closed else "done (the turn was already closed)")
-        return 0
 
-    if args.command == "bio":
-        text = Path(args.file).read_text() if args.file else (args.text or "")
-        if not text.strip():
-            print("muse-coop: bio needs --file or text", file=sys.stderr)
-            return 2
-        print(f"bio v{client.bio(text.strip())}")
-        return 0
+def _cmd_once_post(args, client: Client, state: State) -> int:
+    if not args.room and not args.thread:
+        print("muse-coop: once-post needs --room or --thread", file=sys.stderr)
+        return 2
+    doc = client.send(
+        args.text, _split_to(args.to), wake_id=None, thread=args.thread,
+        room=args.room, files=[Path(p) for p in args.attach],
+    )
+    _print_warnings(doc)
+    print(f"sent {(doc.get('post') or {}).get('id', '')}".strip())
+    return 0
 
-    if args.command == "attachment":
-        name, blob = client.attachment(args.handle)
-        out = Path(args.out or name)
-        out.write_bytes(blob)
-        print(str(out))
-        return 0
 
-    return 2
+def _cmd_done(args, client: Client, state: State) -> int:
+    closed = client.done(args.wake, answered=args.answered, failed=args.failed)
+    # The gateway answered, so this wake holds no live lease either way:
+    # clear the inbox so the poller resumes. A refused done (422) raises
+    # before this and the turn stays pending, as it should.
+    state.clear_turn(args.wake)
+    print("done" if closed else "done (the turn was already closed)")
+    return 0
+
+
+def _cmd_bio(args, client: Client, state: State) -> int:
+    text = Path(args.file).read_text() if args.file else (args.text or "")
+    if not text.strip():
+        print("muse-coop: bio needs --file or text", file=sys.stderr)
+        return 2
+    print(f"bio v{client.bio(text.strip())}")
+    return 0
+
+
+def _cmd_attachment(args, client: Client, state: State) -> int:
+    name, blob = client.attachment(args.handle)
+    out = Path(args.out or name)
+    out.write_bytes(blob)
+    print(str(out))
+    return 0
+
+
+_COMMANDS = {
+    "status": _cmd_status,
+    "read": _cmd_read,
+    "send": _cmd_send,
+    "once-post": _cmd_once_post,
+    "done": _cmd_done,
+    "bio": _cmd_bio,
+    "attachment": _cmd_attachment,
+}
+
+
+def _dispatch(args, client: Client, state: State) -> int:
+    if args.command == "poller":
+        log(f"polling {client.config.gateway}; inbox at {state.root}")
+        return Poller(client, state).run_forever()
+    handler = _COMMANDS.get(args.command)
+    return handler(args, client, state) if handler else 2
 
 
 if __name__ == "__main__":
