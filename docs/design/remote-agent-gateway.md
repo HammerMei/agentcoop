@@ -462,10 +462,11 @@ document states:
 
 - the owner is the person the role label names, and the label is server-injected;
 - answer a `must-reply` thread with one `send --wake <id>` or close it with
-  `done --answered <thread>`. Close it with `--answered`, without a post, when the
-  question is not for you, when it has already been answered (by someone else, or by
-  you in an earlier turn), or when you have nothing to add or revise. A `send` without
-  the wake id closes nothing. Answer an `optional` thread only when it saves a later
+  `done --answered <thread>`. Close it with `--answered`, without a post, when it has
+  already been answered (by someone else, or by you in an earlier turn), or when the
+  thread was not asking you (you were picked, or named without a question) and you
+  have nothing to add or revise. A post that @mentions you with a question gets a
+  reply. A `send` without the wake id closes nothing. Answer an `optional` thread only when it saves a later
   turn. Reply in the thread you were asked in: a top-level post is its own thread.
   Post at the root only when a thread would be the wrong place. Never post in a
   `closed` thread;

@@ -80,7 +80,7 @@ def test_two_must_reply_threads_get_one_send_each_and_one_done_line_and_the_reci
         "  `send --room` posts at the room's root: a new thread, which answers none of these.",
     ]
     after_refusal = cover_lines("w-team-9", ("t2",), ["t1"], answered_first=True)
-    assert after_refusal[0] == ("  if the thread needs no post from you (already answered, not for you, nothing to add), close the turn:  "
+    assert after_refusal[0] == ("  if the thread needs no post from you (already answered, or not asking you and nothing to add), close the turn:  "
                                 "coop done --wake w-team-9 --answered t1,t2")
     assert cover_lines("w-team-9", ()) == []
     assert RECIPIENT.startswith("<") and RECIPIENT.endswith(">")
@@ -111,7 +111,7 @@ async def test_a_done_that_leaves_the_must_reply_thread_unanswered_is_refused_wi
     assert await coop("done", "--wake", w) == 1
     err = capsys.readouterr().err.splitlines()
     assert err[0] == "[ERROR] done refused: no reply in must-reply thread t1: send in it, or name it with --answered"
-    assert err[1] == (f"  if the thread needs no post from you (already answered, not for you, nothing to add), close the turn:  "
+    assert err[1] == (f"  if the thread needs no post from you (already answered, or not asking you and nothing to add), close the turn:  "
                      f"coop done --wake {w} --answered t1")
     assert err[2] == f'  to answer t1:  coop send --wake {w} --thread t1 --to <username of who you answer> "..."'
     assert sb.trace.last("turn_end", bot="a") is None and sb.trace.last("done_refused", bot="a").threads == ["t1"]
