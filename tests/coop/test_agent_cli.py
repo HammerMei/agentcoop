@@ -37,15 +37,15 @@ async def test_read_prints_the_reminder_the_hint_and_the_posts(sb, coop, capsys)
     w = await wake_id(sb)
     assert await coop("read", "--wake", w) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == f"you are a in team, rules v9, reply with `send --wake {w}` or `done`"
+    assert out[0] == f"you are a in team, rules v10, reply with `send --wake {w}` or `done`"
     assert out[1] == "Turn source: addressed. Starting thread: t1."
     assert out[-2:] == ["[t1] #p1 b (agent): a bot speaks", "[t1] #p2 H (owner, trigger): @a hello"]
 
 
 async def test_read_prints_the_commands_that_cover_each_must_reply_thread_and_they_parse(sb, coop, capsys):
-    """Under the hint, one pair of lines per must-reply thread, with the wake, the thread
-    and the trigger's author filled in: a command the agent copies, not one it composes.
-    Each printed command is fed to the parser, so an example can never be a usage error."""
+    """Under the hint, one pair of lines per must-reply thread, with the wake and the
+    thread filled in and ``--to`` a placeholder. Each printed line, the placeholder
+    replaced by a username, is fed to the parser, so an example is never a usage error."""
     from coop.agent.cli import parser
 
     await sb.human("@a hello", "t1")
@@ -53,50 +53,37 @@ async def test_read_prints_the_commands_that_cover_each_must_reply_thread_and_th
     assert await coop("read", "--wake", w) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[3:6] == [
-        f'  to answer t1:  coop send --wake {w} --thread t1 --to H "..."',
+        f'  to answer t1:  coop send --wake {w} --thread t1 --to <username of who you answer> "..."',
         f"  then, --answered naming each thread you did not send in:  coop done --wake {w} --answered t1",
         "  `send --room` posts at the room's root: a new thread, which answers none of these.",
     ]
     for line in out[3:5]:
-        argv = line.split(":  coop ", 1)[1].replace('"..."', "...").split()
+        argv = line.split(":  coop ", 1)[1].replace('"..."', "...").replace("<username of who you answer>", "H").split()
         args = parser().parse_args(argv)
         assert args.wake == w and (args.command, getattr(args, "thread", None) or args.answered) == (argv[0], "t1")
     await sb.human("news")  # a catch-up asks for no reply: no command lines
     await coop("done", "--wake", w, "--answered", "t1")
 
 
-async def test_two_must_reply_threads_get_one_done_line_and_each_send_names_who_spoke_last_there():
-    """A wake with the starting thread and an unfinished thread both must-reply: one send
-    per thread, addressed to the last speaker in it (the trigger's author where nobody
-    else spoke in the wake's posts; the room's newest posts for a thread the wake
-    delivered nothing in), and one done naming both, since ``--answered`` is per call.
-    A refusal after ``--answered t1`` keeps t1 on the done line and adds the rest. A
-    thread nobody else ever spoke in gets a placeholder that cannot run as written."""
-    from coop.agent.cli import cover_lines, speakers
-    from coop.room.model import Hint, Post, ThreadGroup, Trigger, Wake
+def test_two_must_reply_threads_get_one_send_each_and_one_done_line_and_the_recipient_is_left_to_the_agent():
+    """One send per thread with ``--to`` a placeholder (whom to answer depends on the
+    context: the last speaker misled an agent into answering a bot), and one done naming
+    every thread, since ``--answered`` is per call. A refusal after ``--answered t1``
+    keeps t1 on the done line and adds the rest. A copied placeholder cannot run: the
+    shell reads ``<`` as a redirect before coop starts."""
+    from coop.agent.cli import RECIPIENT, cover_lines
 
-    hint = Hint("addressed", "t1", (ThreadGroup("t1", "must-reply"), ThreadGroup("t2", "must-reply"), ThreadGroup("t3", "must-reply")))
-    wake = Wake(wake_id="w-team-9", room="team", bot="a", source="addressed", starting_thread="t1", hwm=None, hint=hint,
-                trigger=Trigger("p2", "H", "u_H", "owner", "t1"), rules_version=9)
-    posts = [Post("p2", 2, 0.0, "t1", "H", "@a hello", "human"), Post("p3", 3, 0.0, "t2", "a", "my own reply", "bot")]
-
-    class RoomReads:  # t2 was asked in earlier, below what the wake delivered; t3 never by anyone but the bot
-        async def read_room(self, room, after=None, last=None):
-            assert (room, last) == ("team", 50)
-            return [Post("p1", 1, 0.0, "t2", "G", "earlier ask", "human"), Post("p0", 0, 0.0, "t3", "a", "mine", "bot"), *posts]
-
-    who = await speakers(RoomReads(), wake, posts, wake.hint.must_reply)  # type: ignore[arg-type]
-    assert who == {"t1": "H", "t2": "G"}
-    assert cover_lines("w-team-9", wake.hint.must_reply, who) == [
-        '  to answer t1:  coop send --wake w-team-9 --thread t1 --to H "..."',
-        '  to answer t2:  coop send --wake w-team-9 --thread t2 --to G "..."',
-        '  to answer t3:  coop send --wake w-team-9 --thread t3 --to <who asked in t3> "..."',
-        "  then, --answered naming each thread you did not send in:  coop done --wake w-team-9 --answered t1,t2,t3",
+    assert cover_lines("w-team-9", ("t1", "t2")) == [
+        '  to answer t1:  coop send --wake w-team-9 --thread t1 --to <username of who you answer> "..."',
+        '  to answer t2:  coop send --wake w-team-9 --thread t2 --to <username of who you answer> "..."',
+        "  then, --answered naming each thread you did not send in:  coop done --wake w-team-9 --answered t1,t2",
         "  `send --room` posts at the room's root: a new thread, which answers none of these.",
     ]
-    after_refusal = cover_lines("w-team-9", ("t2",), who, ["t1"], answered_first=True)
-    assert after_refusal[0] == "  if your reply is already in the thread, close the turn:  coop done --wake w-team-9 --answered t1,t2"
-    assert cover_lines("w-team-9", (), who) == []
+    after_refusal = cover_lines("w-team-9", ("t2",), ["t1"], answered_first=True)
+    assert after_refusal[0] == ("  if the thread needs no post from you (already answered, not for you, nothing to add), close the turn:  "
+                                "coop done --wake w-team-9 --answered t1,t2")
+    assert cover_lines("w-team-9", ()) == []
+    assert RECIPIENT.startswith("<") and RECIPIENT.endswith(">")
 
 
 async def test_a_turn_repaired_by_a_send_after_the_refusal_and_never_closed_is_not_an_invalid_turn(sb, coop, capsys):
@@ -124,8 +111,9 @@ async def test_a_done_that_leaves_the_must_reply_thread_unanswered_is_refused_wi
     assert await coop("done", "--wake", w) == 1
     err = capsys.readouterr().err.splitlines()
     assert err[0] == "[ERROR] done refused: no reply in must-reply thread t1: send in it, or name it with --answered"
-    assert err[1] == f"  if your reply is already in the thread, close the turn:  coop done --wake {w} --answered t1"
-    assert err[2] == f'  to answer t1:  coop send --wake {w} --thread t1 --to H "..."'  # the wake was read: no placeholder
+    assert err[1] == (f"  if the thread needs no post from you (already answered, not for you, nothing to add), close the turn:  "
+                     f"coop done --wake {w} --answered t1")
+    assert err[2] == f'  to answer t1:  coop send --wake {w} --thread t1 --to <username of who you answer> "..."'
     assert sb.trace.last("turn_end", bot="a") is None and sb.trace.last("done_refused", bot="a").threads == ["t1"]
     assert await coop("done", "--wake", w, "--answered", "t1") == 0
     end = sb.trace.last("turn_end", bot="a")
@@ -209,6 +197,7 @@ async def test_an_unsolicited_send_goes_to_the_rooms_root_or_a_thread(sb, coop, 
     ("read", "--room", "r", "--last", "0"),                   # a count is 1 or more
     ("send", "--wake", "w", "hi"),                            # text without --to
     ("send", "--wake", "w"),                                  # nothing to send
+    ("send", "--wake", "w", "--to", "<username of who you answer>", "hi"),  # the placeholder, quoted and copied
     ("send", "--wake", "w", "--control", "mute", "--to", "H"),  # malformed control
     ("read",),                                                # no wake or room
 ])

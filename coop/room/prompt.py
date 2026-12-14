@@ -33,8 +33,11 @@ def render_hint(hint: Hint) -> str:
     if hint.degraded:
         lines.append("You are degraded in this room after repeated invalid replies.")
     if hint.source == "catch-up":
-        lines.append(f"Catch-up in {hint.starting_thread}: you were not addressed. Reply only if you have "
-                     "something to add or revise that the thread does not already have; otherwise reply done.")
+        lines.append(f"Catch-up in {hint.starting_thread}: nothing here @mentioned you; this is your chance to see "
+                     "what you were not woken for. The decision is yours: reply if a post asks you something (by name "
+                     "or by role) or you have something to add or revise that the thread does not already have; "
+                     "otherwise reply done. Either is correct for a thread listed optional; one listed "
+                     "must-reply still needs a send or --answered.")
     return "\n".join(lines)
 
 
