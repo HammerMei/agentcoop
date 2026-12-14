@@ -45,16 +45,16 @@ def test_claude_names_its_session_on_the_first_turn_and_resumes_it_after(tmp_pat
     assert claude.session_in("not json") is None and claude.session_in(json.dumps({"result": "x"})) is None
 
 
-def test_opencode_takes_a_ses_prefixed_session_we_name_and_the_rules_in_the_message(tmp_path):
+def test_opencode_lets_the_cli_name_the_session_and_resumes_it_with_the_rules_in_the_message(tmp_path):
     rules = tmp_path / "rules.md"
     rules.write_text("the rules")
     opencode = ADAPTERS["opencode"]("opencode")
-    sid = opencode.new_session()
-    assert sid.startswith("ses_coop")  # [probe] a session id must start with ``ses``
-    argv = opencode.command(Turn("hi", rules, sid, True))
-    assert argv[:-1] == ["opencode", "run", "--standalone", "--session", sid, "--format", "json", "--auto"]
-    assert argv[-1] == "the rules\n\n---\n\nhi"
-    assert opencode.command(Turn("again", rules, sid, False))[:-1] == argv[:-1]  # continue is the same call
+    assert opencode.new_session is None  # [probe] a session the utility named is refused on the free model
+    first = opencode.command(Turn("hi", rules, None, True))
+    assert first == ["opencode", "run", "--standalone", "--format", "json", "--auto", "the rules\n\n---\n\nhi"]
+    later = opencode.command(Turn("again", rules, "ses_ded7ad7e7ffeDVeptId3uUB1Dd", False))
+    assert later == ["opencode", "run", "--standalone", "--session", "ses_ded7ad7e7ffeDVeptId3uUB1Dd", "--format", "json",
+                     "--auto", "the rules\n\n---\n\nagain"]
     line = '{"type":"step_start","timestamp":1,"sessionID":"ses_ded7ad7e7ffeDVeptId3uUB1Dd","part":{}}'
     assert opencode.session_in(line + "\nnot json\n") == "ses_ded7ad7e7ffeDVeptId3uUB1Dd"
 
@@ -106,6 +106,13 @@ elif mode == "stubborn":
 elif mode == "codex":
     print(json.dumps({"type": "thread.started", "thread_id": "thread-" + ("resumed" if sys.argv[1:3] == ["exec", "resume"] else "fresh")}))
     print(json.dumps({"type": "turn.completed"}))
+elif mode in ("opencode", "opencode-fails"):
+    # OpenCode's shape: every line carries the session's id; the one given is continued, else a new one is made
+    sid = sys.argv[sys.argv.index("--session") + 1] if "--session" in sys.argv else "ses_fresh"
+    print(json.dumps({"type": "step_start", "timestamp": 1, "sessionID": sid, "part": {}}), flush=True)
+    if mode == "opencode-fails":
+        sys.exit(2)  # the model refused after the session was made (a 429 is one such exit)
+    print(json.dumps({"type": "text", "timestamp": 2, "sessionID": sid, "part": {"text": "ok"}}))
 elif mode in ("bio", "bio-then-fails"):
     (here / "bio.md").write_text("I run the deploys")
     r = subprocess.run([sys.executable, "-m", "coop", "bio", "--file", str(here / "bio.md")], capture_output=True, text=True)
@@ -748,6 +755,36 @@ async def test_codex_names_its_thread_on_the_first_turn_resumes_it_and_a_reset_f
     runner.adapter = replace(runner.adapter, argv=lambda p, t: [sys.executable, "-c", "import sys; sys.exit(3)"])
     await runner.take(wake)  # the reset's turn fails before a thread is named: the old one is gone all the same
     assert runner.sessions == {} and json.loads((tmp_path / "state" / "sessions.json").read_text()) == {}
+
+
+async def test_opencode_runs_the_first_turn_without_a_session_keeps_the_id_it_printed_and_resumes_it(served, tmp_path):
+    sb, doorbell, url = served
+    runner = runner_for(doorbell, url, tmp_path, "opencode", kind="opencode")
+    await sb.human("@a hello", "t1")
+    await runner.take(await doorbell.poll())
+    argv = json.loads((tmp_path / "opencode" / "argv.json").read_text())
+    assert argv[:1] == ["run"] and "--session" not in argv and runner.sessions == {"team": "ses_fresh"}
+    assert json.loads((tmp_path / "state" / "sessions.json").read_text()) == {"team": "ses_fresh"}
+    await sb.human("@a more", "t1")
+    await runner.take(await doorbell.poll())
+    argv = json.loads((tmp_path / "opencode" / "argv.json").read_text())
+    assert argv[argv.index("--session") + 1] == "ses_fresh" and runner.sessions == {"team": "ses_fresh"}
+
+
+async def test_an_opencode_first_turn_that_failed_after_naming_its_session_keeps_the_id(served, tmp_path, capsys):
+    sb, doorbell, url = served
+    runner = runner_for(doorbell, url, tmp_path, "opencode-fails", kind="opencode")
+    await sb.human("@a hello", "t1")
+    await runner.take(await doorbell.poll())
+    assert "no done from agent (exit 2)" in capsys.readouterr().err
+    assert sb.trace.last("turn_end", bot="a").outcome == "backend_failure"
+    # the session OpenCode made is kept, as a Codex thread is: the next wake resumes it, not a fresh one
+    assert runner.sessions == {"team": "ses_fresh"}
+    assert json.loads((tmp_path / "state" / "sessions.json").read_text()) == {"team": "ses_fresh"}
+    await sb.human("@a more", "t1")
+    await runner.take(await doorbell.poll())
+    argv = json.loads((tmp_path / "opencode-fails" / "argv.json").read_text())
+    assert argv[argv.index("--session") + 1] == "ses_fresh"
 
 
 async def test_stop_cancels_the_poll_ends_the_command_and_fails_its_wake_as_stopped(served, tmp_path, capsys):

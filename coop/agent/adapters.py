@@ -2,7 +2,7 @@
 session or thread id kept per room, the room rules carried the way each CLI takes
 them. Evidence tags as in the design: ``[help]`` from the installed CLI's help,
 ``[probe]`` run on this machine (2026-11-25: Claude Code 2.1.330, OpenCode 2.2.6,
-Codex 0.167.0), ``[src]`` from the frozen gateway's adapter.
+Codex 0.167.0; 2026-12-13: OpenCode 2.5.1), ``[src]`` from the frozen gateway's adapter.
 
 Each adapter is data: how to build the argv, where the session id is in the output.
 """
@@ -10,7 +10,6 @@ Each adapter is data: how to build the argv, where the session id is in the outp
 from __future__ import annotations
 
 import json
-import secrets
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -72,14 +71,18 @@ def _claude_session_in(stdout: str) -> str | None:
 
 
 def _opencode_argv(program: str, turn: Turn) -> list[str]:
-    # [help] ``--session``: "Session ID to continue, or to create if it does not exist";
-    # [probe] the id must start with ``ses`` (``ses_coop<hex>`` is taken; a bare name is
-    # refused with 'Expected a string starting with "ses"'); the output lines carry it
-    # as ``sessionID``. [help] ``--standalone``: a private server instead of the
-    # background service, so ending the command ends the turn. [help] ``--auto``:
-    # bypass mode. The rules travel in the message: an agent entry with the rules as
-    # its ``system`` is not verified for ``run`` (design §3.4).
-    return [program, "run", "--standalone", "--session", str(turn.session), "--format", "json", "--auto", turn.text]
+    # [probe] (2026-12-13, OpenCode 2.5.1) the first turn names no session: OpenCode
+    # creates one and every output line carries its id as ``sessionID``. A session the
+    # utility named (``--session ses_coop<hex>``, which "continues, or creates if it does
+    # not exist" [help]) was refused on the free ``opencode/big-pickle`` model with a 429
+    # ``provider.free-limit`` ("Free usage limit reached") while the same call without
+    # ``--session``, the same call on a paid model, and ``--session`` with an id OpenCode
+    # issued all answered; why is not known. [help] ``--standalone``: a private server
+    # instead of the background service, so ending the command ends the turn. [help]
+    # ``--auto``: bypass mode. The rules travel in the message: an agent entry with the
+    # rules as its ``system`` is not verified for ``run`` (design §3.4).
+    session = [] if turn.first else ["--session", str(turn.session)]
+    return [program, "run", "--standalone", *session, "--format", "json", "--auto", turn.text]
 
 
 def _opencode_session_in(stdout: str) -> str | None:
@@ -120,8 +123,8 @@ def _codex_session_in(stdout: str) -> str | None:
 
 ADAPTERS: dict[str, Callable[[str], Adapter]] = {
     "claude": lambda program: Adapter("claude", program, lambda: str(uuid.uuid4()), _claude_argv, _claude_session_in),
-    "opencode": lambda program: Adapter("opencode", program, lambda: f"ses_coop{secrets.token_hex(8)}", _opencode_argv,
-                                        _opencode_session_in, rules_in_text=True, resume_creates=True),
+    "opencode": lambda program: Adapter("opencode", program, None, _opencode_argv, _opencode_session_in,
+                                        rules_in_text=True, resume_creates=True),
     "codex": lambda program: Adapter("codex", program, None, _codex_argv, _codex_session_in, rules_in_text=True),
 }
 DEFAULT_PROGRAM = {"claude": "claude", "opencode": "opencode", "codex": "codex"}
