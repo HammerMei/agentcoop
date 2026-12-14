@@ -254,15 +254,19 @@ async def test_a_send_with_nothing_postable_is_a_usage_error_and_posts_nothing()
     assert sb.room.posts == [] and sb.gw.status()["rules"] == {}
 
 
-async def test_a_send_naming_a_dead_wake_lands_unsolicited():
+async def test_a_send_naming_a_dead_wake_is_refused_and_posts_nothing():
+    """The lease is gone (the turn ended): the send is refused, not turned into an
+    unsolicited post, and the error says there is no wake to use (design §3.4)."""
     sb = Sandbox()
     await sb.human("@a hello")
     await sb.run(1)
     wake = sb.bot.turns[-1].wake
-    post = await InProcessDoorbell(sb.gateway, "a").send(Reply("main", to=["H"], text="late", wake_id=wake.wake_id))
-    assert post is not None and sb.trace.last("send", bot="a").wake is None  # the id alone named the room
+    before = len(sb.room.posts)
+    with pytest.raises(NoLiveLease, match="you hold no wake: the turn has ended"):
+        await InProcessDoorbell(sb.gateway, "a").send(Reply("main", to=["H"], text="late", wake_id=wake.wake_id))
     with pytest.raises(NoLiveLease):
         await InProcessDoorbell(sb.gateway, "a").send(Reply("main", to=["H"], text="x", wake_id="w-nowhere-1"))
+    assert len(sb.room.posts) == before and sb.trace.count("send", bot="a", wake=None) == 0
 
 
 # ── pause ───────────────────────────────────────────────────────────────────

@@ -65,27 +65,38 @@ async def test_read_prints_the_commands_that_cover_each_must_reply_thread_and_th
     await coop("done", "--wake", w, "--answered", "t1")
 
 
-def test_two_must_reply_threads_get_one_done_line_and_each_send_names_who_spoke_last_there():
+async def test_two_must_reply_threads_get_one_done_line_and_each_send_names_who_spoke_last_there():
     """A wake with the starting thread and an unfinished thread both must-reply: one send
     per thread, addressed to the last speaker in it (the trigger's author where nobody
-    else spoke), and one done naming both, since ``--answered`` is per call. A refusal
-    after ``--answered t1`` keeps t1 on the done line and adds the rest."""
-    from coop.agent.cli import cover_lines, cover_lines_for
+    else spoke in the wake's posts; the room's newest posts for a thread the wake
+    delivered nothing in), and one done naming both, since ``--answered`` is per call.
+    A refusal after ``--answered t1`` keeps t1 on the done line and adds the rest. A
+    thread nobody else ever spoke in gets a placeholder that cannot run as written."""
+    from coop.agent.cli import cover_lines, speakers
     from coop.room.model import Hint, Post, ThreadGroup, Trigger, Wake
 
-    hint = Hint("addressed", "t1", (ThreadGroup("t1", "must-reply"), ThreadGroup("t2", "must-reply")))
+    hint = Hint("addressed", "t1", (ThreadGroup("t1", "must-reply"), ThreadGroup("t2", "must-reply"), ThreadGroup("t3", "must-reply")))
     wake = Wake(wake_id="w-team-9", room="team", bot="a", source="addressed", starting_thread="t1", hwm=None, hint=hint,
                 trigger=Trigger("p2", "H", "u_H", "owner", "t1"), rules_version=9)
-    posts = [Post("p1", 1, 0.0, "t2", "G", "earlier ask", "human"), Post("p2", 2, 0.0, "t1", "H", "@a hello", "human"),
-             Post("p3", 3, 0.0, "t2", "a", "my own reply", "bot")]  # the bot's own post never names the recipient
-    assert cover_lines(wake, posts) == [
+    posts = [Post("p2", 2, 0.0, "t1", "H", "@a hello", "human"), Post("p3", 3, 0.0, "t2", "a", "my own reply", "bot")]
+
+    class RoomReads:  # t2 was asked in earlier, below what the wake delivered; t3 never by anyone but the bot
+        async def read_room(self, room, after=None, last=None):
+            assert (room, last) == ("team", 50)
+            return [Post("p1", 1, 0.0, "t2", "G", "earlier ask", "human"), Post("p0", 0, 0.0, "t3", "a", "mine", "bot"), *posts]
+
+    who = await speakers(RoomReads(), wake, posts, wake.hint.must_reply)  # type: ignore[arg-type]
+    assert who == {"t1": "H", "t2": "G"}
+    assert cover_lines("w-team-9", wake.hint.must_reply, who) == [
         '  to answer t1:  coop send --wake w-team-9 --thread t1 --to H "..."',
         '  to answer t2:  coop send --wake w-team-9 --thread t2 --to G "..."',
-        "  then, --answered naming each thread you did not send in:  coop done --wake w-team-9 --answered t1,t2",
+        '  to answer t3:  coop send --wake w-team-9 --thread t3 --to <who asked in t3> "..."',
+        "  then, --answered naming each thread you did not send in:  coop done --wake w-team-9 --answered t1,t2,t3",
         "  `send --room` posts at the room's root: a new thread, which answers none of these.",
     ]
-    assert cover_lines_for("w-team-9", ("t2",), {}, ["t1"])[1].endswith("coop done --wake w-team-9 --answered t1,t2")
-    assert cover_lines(Wake(**{**wake.__dict__, "hint": Hint("catch-up", "t1", (ThreadGroup("t1", "optional"),))}), posts) == []
+    after_refusal = cover_lines("w-team-9", ("t2",), who, ["t1"], answered_first=True)
+    assert after_refusal[0] == "  if your reply is already in the thread, close the turn:  coop done --wake w-team-9 --answered t1,t2"
+    assert cover_lines("w-team-9", (), who) == []
 
 
 async def test_a_turn_repaired_by_a_send_after_the_refusal_and_never_closed_is_not_an_invalid_turn(sb, coop, capsys):
@@ -113,8 +124,8 @@ async def test_a_done_that_leaves_the_must_reply_thread_unanswered_is_refused_wi
     assert await coop("done", "--wake", w) == 1
     err = capsys.readouterr().err.splitlines()
     assert err[0] == "[ERROR] done refused: no reply in must-reply thread t1: send in it, or name it with --answered"
-    assert err[1] == f'  to answer t1:  coop send --wake {w} --thread t1 --to NAME "..."'
-    assert err[2] == f"  then, --answered naming each thread you did not send in:  coop done --wake {w} --answered t1"
+    assert err[1] == f"  if your reply is already in the thread, close the turn:  coop done --wake {w} --answered t1"
+    assert err[2] == f'  to answer t1:  coop send --wake {w} --thread t1 --to H "..."'  # the wake was read: no placeholder
     assert sb.trace.last("turn_end", bot="a") is None and sb.trace.last("done_refused", bot="a").threads == ["t1"]
     assert await coop("done", "--wake", w, "--answered", "t1") == 0
     end = sb.trace.last("turn_end", bot="a")
@@ -223,14 +234,22 @@ async def test_a_send_a_rule_would_refuse_is_a_warning_line_where_the_room_does_
     assert err.splitlines()[-1].startswith("[WARNING] the send broke a rule this room does not enforce: mute@t1")
 
 
-async def test_a_late_send_on_an_expired_wake_needs_the_thread(sb, coop, capsys):
+async def test_a_send_naming_a_wake_the_agent_does_not_hold_is_refused_and_names_the_one_it_holds(sb, coop, capsys):
+    """A stale id from an earlier turn: nothing is posted, the error says which wake is
+    live, and never suggests --unsolicited, which an agent told so would take every
+    time. Once the turn has ended there is no wake to name, and the error says that."""
     await sb.human("@a hello", "t1")
     w = await wake_id(sb)
+    assert await coop("send", "--wake", "w-team-0", "--thread", "t1", "--to", "H", "stale id") == 1
+    err = capsys.readouterr().err.splitlines()[-1]
+    assert err == f"[ERROR] wake 'w-team-0' is not live; your live wake in team is '{w}': use it; nothing was posted"
+    assert await coop("send", "--wake", "w-team-0", "--to", "H", "stale id, no thread") == 1  # the same, thread or not
+    assert "your live wake in team" in capsys.readouterr().err
+    assert sb.posts_by("a") == []
     await coop("done", "--wake", w, "--failed", "gave up")
-    assert await coop("send", "--wake", w, "--to", "H", "late") == 1
-    assert "pass the thread" in capsys.readouterr().err
-    assert await coop("send", "--wake", w, "--thread", "t1", "--to", "H", "late") == 0
-    assert [p.text for p in sb.posts_by("a")] == ["@H late"]
+    assert await coop("send", "--wake", w, "--thread", "t1", "--to", "H", "late") == 1
+    assert capsys.readouterr().err.splitlines()[-1] == f"[ERROR] wake '{w}' is not live; you hold no wake: the turn has ended; nothing was posted"
+    assert sb.posts_by("a") == []
 
 
 async def test_a_platform_refusal_names_the_thread(sb, coop, capsys):
