@@ -37,7 +37,10 @@ def test_the_fingerprint_matches_openssls_and_compares_loosely(cert):
                            check=True, capture_output=True, text=True).stdout
     assert found == shown.strip().split("=", 1)[1]
     assert same_fingerprint(found, found.lower().replace(":", " ").strip())
-    assert not same_fingerprint(found, "00" + found[2:])
+    # flip the first byte to one it is not: a fingerprint that starts with 00 is
+    # one certificate in 256, and "00" + the rest would then be the same string
+    other = ("01" if found.startswith("00") else "00") + found[2:]
+    assert not same_fingerprint(found, other)
     # the shapes ``load_cert_chain`` serves: text before the block (``openssl x509
     # -text``), the key behind it, a chain behind the leaf — the leaf's fingerprint, each
     leaf, key = cert[0].read_text(), cert[1].read_text()

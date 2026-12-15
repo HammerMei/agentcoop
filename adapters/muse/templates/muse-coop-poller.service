@@ -1,0 +1,25 @@
+[Unit]
+Description=AgentCoop Muse adapter poller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Where adapters/muse was copied on this host. Adjust both paths.
+WorkingDirectory=%h/agentcoop/adapters/muse
+ExecStart=/usr/bin/python3 %h/agentcoop/adapters/muse/muse_coop.py poller
+# The connection values live outside the repo. config.toml names a 0600
+# token file; the hook script and this unit carry no secrets.
+Environment=MUSE_COOP_CONFIG=%h/.config/muse-coop/config.toml
+Restart=on-failure
+RestartSec=5
+# Exit 78 is a refused token or a certificate that is not the pin, and
+# exit 2 is a broken config: retrying fixes none of them, so do not
+# restart-loop. Fix the cause, then systemctl --user start the unit.
+RestartPreventExitStatus=2 78
+# A wake issued while the poller is down stays pending in the gateway
+# with its lease not started, so a restart loses nothing. A lease held
+# when the host went down expires as one failed turn and redelivers.
+
+[Install]
+WantedBy=default.target
