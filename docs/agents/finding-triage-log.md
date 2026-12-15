@@ -2706,3 +2706,13 @@ One test added, two extended; 853 green. Cost: one round (~8 min), three fixes (
 ### Codex round 3 (`1849f77`)
 
 Clean: "Didn't find any major issues". The security review did not complete on Codex's side (its own failure notice); re-asked on the log commit. CI five green. Three rounds, seven findings, each fixed once; `chain-check.py` final: one hit on our own fix in round 2, streak 1, no chain. Internal round before Codex: fourteen consolidated, thirteen fixed, one dropped (the turn repeated under each post it got — the form's spec).
+
+## PR #279 — CONTRIBUTING describes the review process and how to add an agent adapter
+
+### Codex round 1 (`f5cb4ee`)
+
+One inline finding, P2; the security review did not start (credits). `chain-check.py`: no chain (one round). Gated `cheap`; nothing scored, no blind rater.
+
+- C1 (`CONTRIBUTING.md:184`) the adapter section names `adapters/muse/` as the reference, and the directory is not in the tree: it is #278, under review. True, and a reader following the guide today finds nothing. **FIX**: the sentence names the PR, which resolves whether #278 is open or merged. Not re-sent to Codex: a one-line doc fix, and the convergence rule stops a round that is all edge.
+
+Cost: one round (~3 min), one fix (~2 min).
