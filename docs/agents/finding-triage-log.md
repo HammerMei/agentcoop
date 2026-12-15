@@ -2716,3 +2716,36 @@ One inline finding, P2; the security review did not start (credits). `chain-chec
 - C1 (`CONTRIBUTING.md:184`) the adapter section names `adapters/muse/` as the reference, and the directory is not in the tree: it is #278, under review. True, and a reader following the guide today finds nothing. **FIX**: the sentence names the PR, which resolves whether #278 is open or merged. Not re-sent to Codex: a one-line doc fix, and the convergence rule stops a round that is all edge.
 
 Cost: one round (~3 min), one fix (~2 min).
+
+## PR #278 — the Muse adapter (`adapters/muse/`, external contributor)
+
+Maintainer review first, three rounds on the thread (12 findings at `e0dbf78`, six at
+`16a19a5`, all addressed at `5069eae`), then Codex. Recorded here rather than in the
+PR because the branch is a fork's.
+
+### Codex round 1 (`5069eae`)
+
+Two inline findings, both P2; the security review did not start (credits).
+`chain-check.py`: no chain. Both gated `cheap`; nothing scored, no blind rater.
+
+- C1 (`adapters/muse/muse-coop`) the launcher resolves `muse_coop.py` beside `$0`, and the
+  README's install step is a symlink onto PATH, where `$0` is the link. Reproduced locally
+  (`can't open file …/muse_coop.py`). Ranked above C2: on the documented install every
+  worker command fails while the poller keeps leasing turns, so each one expires into a
+  SYSTEM ERROR. **FIX** (`7a64ba8`: `os.path.realpath` via python3, since `readlink -f`
+  is GNU-only).
+- C2 (`adapters/muse/muse_coop.py` `_request`) `exc.read()` inside the `HTTPError` handler
+  can raise `IncompleteRead`, which the sibling `HTTPException` clause does not catch, so a
+  truncated 504 body on a send exits 1 instead of raising `LostResponse`. True; needs the
+  body to be cut mid-stream, so rare. **FIX** (`7a64ba8`: `_error_body` wraps the read).
+
+Declared the last round on the thread: both edge, both cheap, no design change; CI green
+was the merge condition and Codex was not re-sent.
+
+Not a finding, but on the record: the macOS 3.12 job of `7a64ba8` failed on
+`tests/coop/test_doorbell_tls.py` (main's test, untouched by the PR) — it built a
+"different" fingerprint by writing `00` over the first byte, and that run's certificate
+started with `00:`. One in 256. Fixed on the branch (`37a1e39`) before merge.
+
+Cost: three maintainer rounds (~2.5 h incl. a fact-check subagent), one Codex round
+(~10 min), CI approvals per fork commit by the owner.
