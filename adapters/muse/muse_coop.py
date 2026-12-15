@@ -28,10 +28,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import mimetypes
 import os
 import secrets
+import socket
 import ssl
 import sys
 import time
@@ -100,12 +102,18 @@ class ProtocolError(Exception):
 
 
 def _read_token_file(path: Path) -> str:
-    mode = path.stat().st_mode & 0o777
-    if mode & 0o077:
-        raise ConfigError(
-            f"token file {path} is mode {mode:03o}; chmod 600 it before use"
-        )
-    token = path.read_text().strip()
+    # A missing or unreadable token file is a broken config (exit 2,
+    # which the systemd unit does not restart on), not a traceback
+    # exit 1 that restart-loops.
+    try:
+        mode = path.stat().st_mode & 0o777
+        if mode & 0o077:
+            raise ConfigError(
+                f"token file {path} is mode {mode:03o}; chmod 600 it before use"
+            )
+        token = path.read_text().strip()
+    except OSError as exc:
+        raise ConfigError(f"token file {path}: {exc.strerror or exc}") from None
     if not token:
         raise ConfigError(f"token file {path} is empty")
     return token
@@ -117,7 +125,12 @@ def _inline_token(config_path: Path, value) -> str:
     people copy around; token_file is the documented route. Either way
     the file holding it gets the token file's rule: refuse a mode
     anyone else can read, whether or not this token is the one used."""
-    mode = config_path.stat().st_mode & 0o777
+    try:
+        mode = config_path.stat().st_mode & 0o777
+    except OSError as exc:
+        raise ConfigError(
+            f"config file {config_path}: {exc.strerror or exc}"
+        ) from None
     if mode & 0o077:
         raise ConfigError(
             f"config file {config_path} holds an inline token and is "
@@ -125,6 +138,22 @@ def _inline_token(config_path: Path, value) -> str:
             "a 0600 token_file"
         )
     return str(value)
+
+
+def _load_config_file(expanded: Path, *, required: bool) -> dict:
+    """The TOML config's [connection] and [adapter] tables merged.
+    Malformed TOML is a broken config like any other: ConfigError,
+    exit 2, no restart loop under systemd."""
+    if not expanded.is_file():
+        if required:
+            raise ConfigError(f"config file {expanded} does not exist")
+        return {}
+    try:
+        with expanded.open("rb") as fh:
+            doc = tomllib.load(fh)
+    except (tomllib.TOMLDecodeError, OSError) as exc:
+        raise ConfigError(f"config file {expanded}: {exc}") from None
+    return {**doc.get("connection", {}), **doc.get("adapter", {})}
 
 
 class Config:
@@ -161,12 +190,8 @@ class Config:
             or "~/.config/muse-coop/config.toml"
         )
         expanded = Path(path).expanduser()
-        if expanded.is_file():
-            with expanded.open("rb") as fh:
-                doc = tomllib.load(fh)
-            file_values = {**doc.get("connection", {}), **doc.get("adapter", {})}
-        elif config_file or env.get("MUSE_COOP_CONFIG"):
-            raise ConfigError(f"config file {expanded} does not exist")
+        file_values = _load_config_file(
+            expanded, required=bool(config_file or env.get("MUSE_COOP_CONFIG")))
 
         self.gateway = (
             gateway or env.get("COOP_GATEWAY") or file_values.get("gateway") or ""
@@ -183,6 +208,8 @@ class Config:
 
         self.token = token or env.get("COOP_TOKEN") or ""
         if not self.token and file_values.get("token_file"):
+            if not isinstance(file_values["token_file"], str):
+                raise ConfigError("[connection] token_file must be a path string")
             self.token = _read_token_file(Path(file_values["token_file"]).expanduser())
         if file_values.get("token"):
             inline = _inline_token(expanded, file_values["token"])
@@ -295,15 +322,30 @@ class Client:
                 return response.status, response.read(), dict(response.headers)
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read(), dict(exc.headers or {})
+        except http.client.HTTPException as exc:
+            # IncompleteRead, BadStatusLine, RemoteDisconnected: the
+            # connection broke mid-response. These are not OSErrors, so
+            # without this clause they escaped as tracebacks. For a
+            # send the outcome is unknown exactly as with a 504.
+            if send:
+                raise LostResponse(
+                    f"the send's response was cut off ({exc}) and the "
+                    "reply may have been posted; read the room before "
+                    "posting again"
+                ) from None
+            raise
         except (TimeoutError, ConnectionResetError, urllib.error.URLError) as exc:
             # A connection that never opened (refused, DNS) did not reach the
             # gateway; a timeout or reset mid-send may have. Only the latter
             # is a lost response, and only for a send.
             reason = getattr(exc, "reason", exc)
-            if send and isinstance(reason, (TimeoutError, ConnectionResetError)):
+            if send and isinstance(
+                reason, (TimeoutError, ConnectionResetError, http.client.HTTPException)
+            ):
                 raise LostResponse(
-                    "the send timed out and may have been posted; read the "
-                    "room before posting again"
+                    "the send's outcome is unknown (the connection was "
+                    "lost or timed out) and the reply may have been "
+                    "posted; read the room before posting again"
                 ) from None
             raise
 
@@ -548,9 +590,14 @@ class Poller:
     hand off. If the worker does not finish before the lease expires,
     the turn is logged and filed under
     ``failed/`` and polling resumes. That expiry is not quiet: the
-    gateway posts a SYSTEM ERROR notice in the thread, holds the bot
-    out of the room (30 s, doubling per consecutive failure to 600 s),
-    and redelivers the posts after the hold."""
+    gateway posts a SYSTEM ERROR notice in the thread (once per
+    failure streak, not per expiry), holds the bot out of the room
+    (by default 30 s, doubling per consecutive failure to 600 s; both
+    are room parameters), and redelivers the posts after the hold.
+    The exception is an expiry after a refused ``done`` in an
+    enforcing room, which is an invalid turn instead: the notice
+    reads "invalid reply", there is no backoff hold, and repeated
+    invalid turns can leave the bot degraded."""
 
     def __init__(
         self,
@@ -584,12 +631,15 @@ class Poller:
                 log(f"gateway error {exc.status}: {exc.message}; retrying in {backoff:.0f}s")
                 self.sleep(backoff)
                 backoff = min(backoff * 2, 60.0)
-            except (OSError, ProtocolError) as exc:
+            except (OSError, ProtocolError, http.client.HTTPException) as exc:
                 # OSError covers URLError, timeouts, resets, a TLS
                 # failure mid-handshake (ssl.SSLError) and a local
-                # hand-off failure (the inbox write): all transient or
-                # operator-fixable, none worth dying over. A certificate
-                # mismatch is not an OSError and still stops the poller.
+                # hand-off failure (the inbox write); HTTPException
+                # (IncompleteRead, BadStatusLine, RemoteDisconnected)
+                # is a connection cut mid-response and is not an
+                # OSError. All transient or operator-fixable, none
+                # worth dying over. A certificate mismatch is neither
+                # and still stops the poller.
                 log(f"cannot reach or hand off from the gateway ({exc}); "
                     f"retrying in {backoff:.0f}s")
                 self.sleep(backoff)
@@ -617,13 +667,24 @@ class Poller:
             # redelivers. Best effort: if this call fails too, the
             # original error is the one that propagates.
             try:
-                self.client.done(
+                closed = self.client.done(
                     wake["wake_id"],
                     failed=f"adapter hand-off failed before the turn "
                            f"reached the worker: {exc}",
                 )
-                log(f"wake {wake['wake_id']}: hand-off failed ({exc}); "
-                    "closed the turn as failed so it redelivers")
+                if closed:
+                    log(f"wake {wake['wake_id']}: hand-off failed ({exc}); "
+                        "closed the turn as failed so it redelivers")
+                else:
+                    # {"done": false}: no live lease, so this call
+                    # closed nothing. The turn was already closed or
+                    # its lease expired, and the gateway's own failure
+                    # handling (notice, hold, redelivery) has already
+                    # run or is running; do not claim otherwise.
+                    log(f"wake {wake['wake_id']}: hand-off failed ({exc}); "
+                        "done answered false (no live lease), so the turn "
+                        "was already closed or expired and the gateway's "
+                        "failure handling applies")
             except Exception as done_exc:
                 log(f"wake {wake['wake_id']}: hand-off failed ({exc}) and "
                     f"closing it as failed also failed ({done_exc}); the "
@@ -641,8 +702,11 @@ class Poller:
             log(
                 f"turn {path.stem} was not finished before its lease expired; "
                 f"filed at {target}. The gateway posts a SYSTEM ERROR "
-                "notice in the thread, holds this bot out of the room "
-                "(30s, doubling to 600s), then redelivers the posts."
+                "notice in the thread (once per failure streak), holds "
+                "this bot out of the room (by default 30s, doubling to "
+                "600s), then redelivers the posts; after a refused done "
+                "in an enforcing room it is an invalid turn instead "
+                "(notice reads 'invalid reply', no hold)."
             )
             return
         self.sleep(self.tick)
@@ -759,15 +823,16 @@ def build_parser() -> argparse.ArgumentParser:
                            "'all' for everyone. Required with text; a files-only "
                            "send with empty text may omit it")
     send.add_argument("--attach", action="append", default=[], help="file to attach; repeatable")
-    send.add_argument("text")
+    send.add_argument("text", help='reply text; pass "" for a files-only send')
 
     once = sub.add_parser("once-post", help="unsolicited post, outside any turn")
     once.add_argument("--room", help="room handle: a new top-level post")
     once.add_argument("--thread", help="thread to post in instead")
     once.add_argument("--to", action="append", default=[],
-                      help="username the post is for; required with text")
+                      help="username the post is for; required with text; "
+                           "a files-only post with empty text may omit it")
     once.add_argument("--attach", action="append", default=[])
-    once.add_argument("text")
+    once.add_argument("text", help='post text; pass "" for a files-only post')
 
     done = sub.add_parser("done", help="finish a turn")
     done.add_argument("--wake", required=True)
@@ -800,7 +865,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _dispatch(args, client, state)
     except (CertificateMismatch, LostResponse, LocalRefusal, CoopError,
-            ProtocolError, OSError) as exc:
+            ProtocolError, OSError, http.client.HTTPException) as exc:
         return _report_error(exc)
 
 
@@ -817,26 +882,50 @@ def _report_error(exc: Exception) -> int:
         print(f"muse-coop: {exc}", file=sys.stderr)
         return 2
     if isinstance(exc, CoopError):
-        print(f"muse-coop: {exc}", file=sys.stderr)
-        reasons = exc.payload.get("reasons")
-        if reasons:
-            # The gateway sends one string ("mute@t1: ...; ..."), not a
-            # list; iterating it would print a character per line.
-            if isinstance(reasons, list):
-                for reason in reasons:
-                    print(f"  refused: {reason}", file=sys.stderr)
-            else:
-                print(f"  refused: {reasons}", file=sys.stderr)
-        if exc.payload.get("threads"):
-            print(f"  uncovered must-reply threads: {', '.join(exc.payload['threads'])}",
-                  file=sys.stderr)
-        return 1
+        return _report_coop_error(exc)
     if isinstance(exc, ProtocolError):
         print(f"muse-coop: {exc}", file=sys.stderr)
         return 1
-    # OSError: URLError, a refused connection, a TLS failure, a timeout
-    # outside a send (a send timeout is LostResponse, exit 3).
-    print(f"muse-coop: cannot reach the gateway: {exc}", file=sys.stderr)
+    if isinstance(exc, http.client.HTTPException):
+        # A response cut off mid-read (IncompleteRead, BadStatusLine,
+        # RemoteDisconnected) outside a send; a send's is LostResponse.
+        print(f"muse-coop: the gateway connection broke mid-response: {exc}",
+              file=sys.stderr)
+        return 1
+    return _report_os_error(exc)
+
+
+def _report_coop_error(exc: CoopError) -> int:
+    print(f"muse-coop: {exc}", file=sys.stderr)
+    reasons = exc.payload.get("reasons")
+    if reasons:
+        # The gateway sends one string ("mute@t1: ...; ..."), not a
+        # list; iterating it would print a character per line.
+        if isinstance(reasons, list):
+            for reason in reasons:
+                print(f"  refused: {reason}", file=sys.stderr)
+        else:
+            print(f"  refused: {reasons}", file=sys.stderr)
+    if exc.payload.get("threads"):
+        print(f"  uncovered must-reply threads: {', '.join(exc.payload['threads'])}",
+              file=sys.stderr)
+    return 1
+
+
+def _report_os_error(exc: OSError) -> int:
+    # OSError splits in two. Network-shaped ones (URLError, DNS, a
+    # refused or reset connection, a TLS failure, a timeout outside a
+    # send; a send timeout is LostResponse, exit 3) mean the gateway
+    # was not reached. The rest are local: a missing --attach or
+    # bio --file, an attachment name that is a directory. Calling
+    # those "cannot reach the gateway" sends the worker debugging the
+    # network for a path on this host, so they print their own
+    # message, which carries the path.
+    if isinstance(exc, (urllib.error.URLError, socket.gaierror,
+                        ConnectionError, TimeoutError, ssl.SSLError)):
+        print(f"muse-coop: cannot reach the gateway: {exc}", file=sys.stderr)
+    else:
+        print(f"muse-coop: {exc}", file=sys.stderr)
     return 1
 
 
@@ -919,18 +1008,19 @@ def _cmd_done(args, client: Client, state: State) -> int:
         return 0
     # {"done": false}: no live lease for this wake. Reporting success
     # would hide a turn that failed: if the lease expired unfinished,
-    # the gateway has posted a SYSTEM ERROR notice in the thread,
-    # applied the failure hold (30s doubling to 600s), and will
-    # redeliver the posts after it. The worker must not repost into
-    # the thread as if nothing happened; the redelivery is the retry.
+    # the gateway has posted a SYSTEM ERROR notice in the thread
+    # (once per failure streak), applied the failure hold (by default
+    # 30s doubling to 600s), and will redeliver the posts after it.
+    # The worker must not repost into the thread as if nothing
+    # happened; the redelivery is the retry.
     print(
         "muse-coop: done was not accepted (done: false): this wake "
         "holds no live lease, so the turn was already closed or its "
         "lease expired unfinished. An expired turn is a failed turn: "
-        "the gateway posts a SYSTEM ERROR notice in the thread, holds "
-        "this bot out of the room (30s, doubling to 600s), and "
-        "redelivers the posts after the hold. Do not repost; wait for "
-        "the redelivery.",
+        "the gateway posts a SYSTEM ERROR notice in the thread (once "
+        "per failure streak), holds this bot out of the room (by "
+        "default 30s, doubling to 600s), and redelivers the posts "
+        "after the hold. Do not repost; wait for the redelivery.",
         file=sys.stderr,
     )
     return 1

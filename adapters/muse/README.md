@@ -40,13 +40,19 @@ Design points, each from the integration document:
   could not hand off.** The turn belongs to the worker. If the worker
   does not finish before `lease_expires_at`, the poller logs it, files
   the turn under `<state>/failed/`, and resumes. That expiry is not
-  quiet: the gateway posts a `SYSTEM ERROR` notice in the thread,
-  holds the bot out of the room (30 seconds, doubling per consecutive
-  failure to 600), and redelivers the posts after the hold; a fresh
-  @mention from a person reaches the bot through the hold. The same
-  notice, hold and redelivery follow a hand-off failure between poll
-  and inbox write, which the poller closes as `done --failed` at once
-  rather than burning the lease. Ask the operator for a
+  quiet: the gateway posts a `SYSTEM ERROR` notice in the thread
+  (once per failure streak, not per expiry), holds the bot out of
+  the room (by default 30 seconds, doubling per consecutive failure
+  to 600; both are room parameters), and redelivers the posts after
+  the hold; a fresh @mention from a person reaches the bot through
+  the hold. The exception is an expiry after a refused `done` in an
+  enforcing room, with a must-reply thread still uncovered: that is
+  an invalid turn, the notice reads `invalid reply`, there is no
+  backoff hold, and repeated invalid turns can leave the bot
+  degraded in the room. The same notice, hold and redelivery follow
+  a hand-off failure between poll and inbox write, which the poller
+  closes as `done --failed` at once rather than burning the lease.
+  Ask the operator for a
   `lease_seconds` that fits a Muse worker's latency (minutes, not
   seconds) in these rooms.
 - **The hook carries no secrets.** It only looks at the inbox directory
@@ -70,8 +76,9 @@ Design points, each from the integration document:
   pin is an operator fix, not a restart loop. Transient failures
   (network, TLS handshake, a non-JSON 200, an inbox write error) back
   off and retry. A send with text but no `--to` is refused locally by
-  the CLI (exit 2, nothing sent); a files-only send with empty text
-  may omit `--to`, as the recipients rule is about text.
+  the CLI (exit 2, nothing sent); a files-only send may omit `--to`,
+  as the recipients rule is about text, but the text argument is
+  still required: pass `""`.
 - **Typing is the gateway's.** From the poll that picks up a wake, the
   gateway sends the typing indicator until the first reply lands.
 

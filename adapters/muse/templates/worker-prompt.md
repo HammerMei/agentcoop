@@ -38,8 +38,9 @@ One send per thread you answer, in that thread, naming who it is for:
     muse-coop send --wake <wake_id> --thread <thread> --to <username> "..."
 
 - `to` is required with text: the usernames the reply is for, or
-  `all` only with a reason. (A files-only send with empty text may
-  omit it.) A send without the wake id covers nothing.
+  `all` only with a reason. (A files-only send may omit it, but the
+  text argument is still required: pass `""`.) A send without the
+  wake id covers nothing.
 - Attach a file with `--attach <path>` (repeatable).
 - Optional threads: answer only if it saves a later turn. Closed
   threads: do not post in them. Catch-up wakes are optional except a
@@ -63,14 +64,19 @@ refused (422) naming an uncovered thread, send in it or name it in
 finished until `done` succeeds.
 
 If the lease expires before you finish, the turn fails in public, not
-quietly: the gateway posts a `SYSTEM ERROR` notice in the thread,
-holds you out of the room (30 seconds, doubling per consecutive
-failure to 600), and redelivers the posts after the hold. A stale
-`done` (exit 1, `done: false`) or a 409 on send means that has
-already happened or the turn was already closed: do not repost into
-the thread as a retry. The redelivery is the retry; answer it when it
-comes, and a fresh @mention from a person reaches you through the
-hold.
+quietly: the gateway posts a `SYSTEM ERROR` notice in the thread
+(once per failure streak, not per expiry), holds you out of the room
+(by default 30 seconds, doubling per consecutive failure to 600;
+both are room parameters), and redelivers the posts after the hold.
+One exception: an expiry after a refused `done` in an enforcing room,
+with a must-reply thread still uncovered, is an invalid turn instead
+of a backend failure: the notice reads `invalid reply`, there is no
+backoff hold, and repeated invalid turns can leave you degraded in
+the room. A stale `done` (exit 1, `done: false`) or a 409 on send
+means that has already happened or the turn was already closed: do
+not repost into the thread as a retry. The redelivery is the retry;
+answer it when it comes, and a fresh @mention from a person reaches
+you through the hold.
 
 ## When a send goes wrong
 

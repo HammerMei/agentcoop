@@ -236,3 +236,99 @@ def test_a_failure_after_the_inbox_write_does_not_fail_the_turn(config, monkeypa
         poller.step()
     assert client.done_calls == []  # handed off: the worker owns the turn
     assert len(state.pending()) == 1
+
+
+def test_local_os_errors_are_not_reported_as_gateway_unreachable(tmp_path, capsys):
+    # A missing --attach file and a missing bio --file are local paths;
+    # "cannot reach the gateway" would send the worker debugging the
+    # network. The message must carry the path instead.
+    base = ["--gateway", "http://127.0.0.1:1", "--token", "t",
+            "--state-dir", str(tmp_path / "state")]
+    missing = tmp_path / "nope.txt"
+    code = muse_coop.main(base + ["send", "--wake", "w-1", "--to", "h",
+                                  "--attach", str(missing), "hi"])
+    err = capsys.readouterr().err
+    assert code == 1
+    assert str(missing) in err and "cannot reach" not in err
+
+    code = muse_coop.main(base + ["bio", "--file", str(missing)])
+    err = capsys.readouterr().err
+    assert code == 1
+    assert str(missing) in err and "cannot reach" not in err
+
+    # An attachment name that resolves to a directory (".." via --out).
+    code = muse_coop._report_error(IsADirectoryError(21, "Is a directory", ".."))
+    err = capsys.readouterr().err
+    assert code == 1
+    assert ".." in err and "cannot reach" not in err
+
+
+def test_a_truncated_send_response_is_a_lost_response(config, monkeypatch):
+    # http.client.HTTPException is not an OSError: a response cut off
+    # mid-read during a send is a lost response (exit 3, read the
+    # room), never a traceback and never a blind retry.
+    import http.client
+
+    def cut_off(request, timeout=None, context=None):
+        raise http.client.IncompleteRead(b'{"post":')
+
+    monkeypatch.setattr(muse_coop.urllib.request, "urlopen", cut_off)
+    client = muse_coop.Client(config)
+    with pytest.raises(muse_coop.LostResponse, match="read the room"):
+        client.send("hello", ["h"], wake_id="w-1")
+    # Outside a send it propagates as itself, for the poller/CLI
+    # handlers that now name HTTPException explicitly.
+    with pytest.raises(http.client.HTTPException):
+        client.poll(wait=0)
+
+
+def test_run_forever_backs_off_on_http_exceptions(config):
+    import http.client
+
+    state = muse_coop.State(config.state_dir)
+    poller = muse_coop.Poller(
+        muse_coop.Client(config), state, wait=0, sleep=lambda s: None)
+    failures = iter([http.client.IncompleteRead(b""),
+                     http.client.BadStatusLine("garbage"),
+                     muse_coop.CoopError(401, "unknown token")])
+
+    def step():
+        raise next(failures)
+
+    poller.step = step
+    assert poller.run_forever() == muse_coop.EXIT_FATAL == 78
+
+
+def test_a_hand_off_done_answering_false_is_logged_accurately(config, capsys):
+    # {"done": false} means no live lease: this call closed nothing,
+    # and the log must not claim it closed the turn as failed.
+    state = muse_coop.State(config.state_dir)
+    state.write_rules(11, "the rules")
+    client = _HandOffClient(fail_at="read")
+    client.done = lambda wake_id, answered=None, failed=None: False
+    poller = muse_coop.Poller(client, state, wait=0, sleep=lambda s: None)
+    with pytest.raises(OSError, match="connection reset"):
+        poller.step()
+    err = capsys.readouterr().err
+    assert "done answered false" in err and "no live lease" in err
+    assert "closed the turn as failed" not in err
+
+
+def test_missing_token_file_and_malformed_toml_are_config_errors(tmp_path, capsys):
+    # Both are broken configs: ConfigError, so main exits 2 and the
+    # systemd unit's RestartPreventExitStatus stops the restart loop.
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(
+        '[connection]\ngateway = "https://gateway-host:7474"\n'
+        f'token_file = "{tmp_path / "missing-token"}"\n'
+    )
+    with pytest.raises(muse_coop.ConfigError, match="token file"):
+        muse_coop.Config(config_file=str(config_file), env={})
+    assert muse_coop.main(["--config", str(config_file), "poller"]) == 2
+    assert "Traceback" not in capsys.readouterr().err
+
+    config_file.write_text("[connection\ngateway = ")
+    with pytest.raises(muse_coop.ConfigError, match="config file"):
+        muse_coop.Config(config_file=str(config_file), env={})
+    assert muse_coop.main(["--config", str(config_file), "poller"]) == 2
+    assert "Traceback" not in capsys.readouterr().err
