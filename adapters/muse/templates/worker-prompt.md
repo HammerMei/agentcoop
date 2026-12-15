@@ -37,8 +37,9 @@ One send per thread you answer, in that thread, naming who it is for:
 
     muse-coop send --wake <wake_id> --thread <thread> --to <username> "..."
 
-- `to` is required: the usernames the reply is for, or `all` only with
-  a reason. A send without the wake id covers nothing.
+- `to` is required with text: the usernames the reply is for, or
+  `all` only with a reason. (A files-only send with empty text may
+  omit it.) A send without the wake id covers nothing.
 - Attach a file with `--attach <path>` (repeatable).
 - Optional threads: answer only if it saves a later turn. Closed
   threads: do not post in them. Catch-up wakes are optional except a
@@ -61,12 +62,23 @@ refused (422) naming an uncovered thread, send in it or name it in
 `--answered` if that is true, then run `done` again. The turn is not
 finished until `done` succeeds.
 
+If the lease expires before you finish, the turn fails in public, not
+quietly: the gateway posts a `SYSTEM ERROR` notice in the thread,
+holds you out of the room (30 seconds, doubling per consecutive
+failure to 600), and redelivers the posts after the hold. A stale
+`done` (exit 1, `done: false`) or a 409 on send means that has
+already happened or the turn was already closed: do not repost into
+the thread as a retry. The redelivery is the retry; answer it when it
+comes, and a fresh @mention from a person reaches you through the
+hold.
+
 ## When a send goes wrong
 
 - 422: the reply broke a room rule; the CLI prints the reasons. Fix the
   reply and send again. Nothing was posted.
 - 409: the wake holds no live lease. Nothing was posted. Stop; the
-  posts come back on a later wake.
+  turn has failed or already closed (see the lease-expiry paragraph
+  above) and the posts come back on a later wake.
 - 504 or a timeout (CLI exit 3): the reply may have been posted. Read
   the room (`muse-coop read --room <room>`) and post again only if the
   reply is not there. Never retry a send blindly.

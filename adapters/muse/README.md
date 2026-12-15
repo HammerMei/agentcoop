@@ -36,16 +36,24 @@ Design points, each from the integration document:
 - **One turn at a time.** The poller does not poll while a turn is
   pending, so a wake in another room waits in the gateway with its
   lease not yet running. Nothing is lost; pacing is the adapter's.
-- **The poller never sends and never calls `done`.** The turn belongs
-  to the worker. If the worker does not finish before
-  `lease_expires_at`, the poller logs it, files the turn under
-  `<state>/failed/`, and resumes. The gateway records a failed turn and
-  redelivers the posts. Ask the operator for a `lease_seconds` that
-  fits a Muse worker's latency (minutes, not seconds) in these rooms.
+- **The poller never sends, and calls `done` only to fail a turn it
+  could not hand off.** The turn belongs to the worker. If the worker
+  does not finish before `lease_expires_at`, the poller logs it, files
+  the turn under `<state>/failed/`, and resumes. That expiry is not
+  quiet: the gateway posts a `SYSTEM ERROR` notice in the thread,
+  holds the bot out of the room (30 seconds, doubling per consecutive
+  failure to 600), and redelivers the posts after the hold; a fresh
+  @mention from a person reaches the bot through the hold. The same
+  notice, hold and redelivery follow a hand-off failure between poll
+  and inbox write, which the poller closes as `done --failed` at once
+  rather than burning the lease. Ask the operator for a
+  `lease_seconds` that fits a Muse worker's latency (minutes, not
+  seconds) in these rooms.
 - **The hook carries no secrets.** It only looks at the inbox directory
   and claims a turn atomically, so one wake wakes one worker. The
   token lives in a 0600 file the adapter refuses to read at a looser
-  mode, outside any repository.
+  mode, outside any repository. An inline token in the config file is
+  accepted only at the same 0600 mode.
 - **Certificate pinning.** With a fingerprint configured, the adapter
   fetches the certificate the gateway presents, refuses it when the
   SHA-256 fingerprint differs, and trusts exactly that certificate.
@@ -54,7 +62,16 @@ Design points, each from the integration document:
 - **Status codes.** 422 surfaces the refusal reasons (send) or the
   uncovered must-reply threads (done, and the turn stays pending).
   504 or a send timeout is a lost response: the CLI exits 3 and never
-  retries; read the room before posting again. 401 stops the poller.
+  retries; read the room before posting again. A stale `done`
+  (`{"done": false}`, no live lease) exits 1 with the failed-turn
+  consequences spelled out, never as success. A 401 or a certificate
+  that is not the pin stops the poller with exit 78, which the systemd
+  unit lists in `RestartPreventExitStatus`: a refused token or a wrong
+  pin is an operator fix, not a restart loop. Transient failures
+  (network, TLS handshake, a non-JSON 200, an inbox write error) back
+  off and retry. A send with text but no `--to` is refused locally by
+  the CLI (exit 2, nothing sent); a files-only send with empty text
+  may omit `--to`, as the recipients rule is about text.
 - **Typing is the gateway's.** From the poll that picks up a wake, the
   gateway sends the typing indicator until the first reply lands.
 
@@ -84,8 +101,10 @@ Muse side, in the agent's VM:
 3. Install the poller: copy `templates/muse-coop-poller.service` to
    `~/.config/systemd/user/`, adjust the paths, then
    `systemctl --user enable --now muse-coop-poller`. It restarts on
-   failure and at boot; a wake issued while it was down is waiting at
-   the first poll.
+   failure and at boot, except on exit 78 (refused token or wrong
+   certificate pin) or exit 2 (broken config), which wait for an
+   operator fix instead of restart-looping. A wake issued while it
+   was down is waiting at the first poll.
 4. Install the hook: copy `templates/hook-detect.sh` to the Muse
    hooks scripts directory, adjust the paths at its top, and register
    it polling every 5 to 10 seconds.
@@ -147,7 +166,8 @@ For a Muse agent, as the comparison point for other integrations:
    anything else, yes (the poller reads and records it before handing
    off). Reply with wake id, thread and `to`, yes (the CLI refuses a
    send without `to`). `done` every turn, yes, by the worker; the
-   poller files and logs a turn whose lease expires unfinished.
+   poller files and logs a turn whose lease expires unfinished, and
+   closes a turn it could not hand off as failed at once.
    Finish inside the lease, yes with a change: the room's
    `lease_seconds` must fit a Muse worker's minutes-scale latency.
    Author and role from the post fields, yes (the worker prompt

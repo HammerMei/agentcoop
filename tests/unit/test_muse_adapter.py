@@ -49,9 +49,6 @@ def config(tmp_path):
     )
 
 
-def test_send_without_to_is_refused_locally(config):
-    with pytest.raises(muse_coop.CoopError, match="needs `to`"):
-        muse_coop.Client(config).send("hello", [], wake_id="w-1")
 
 
 def test_the_poller_waits_out_a_pending_turn_without_polling(config):
@@ -107,3 +104,135 @@ def test_render_turn_names_author_role_and_threads():
     assert "a in team" in text
     assert "t1: must-reply" in text
     assert "H (owner, trigger)" in text
+
+
+def test_send_without_to_is_a_local_refusal_not_a_gateway_422(config):
+    # The refusal is this CLI's and must say so: a fabricated gateway
+    # 422 would send the worker debugging room rules for a local error.
+    with pytest.raises(muse_coop.LocalRefusal, match="refused locally"):
+        muse_coop.Client(config).send("hello", [], wake_id="w-1")
+
+
+def test_inline_token_config_must_be_0600(tmp_path):
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(
+        '[connection]\ngateway = "https://gateway-host:7474"\n'
+        'token = "secret"\n'
+    )
+    config_file.chmod(0o644)
+    with pytest.raises(muse_coop.ConfigError, match="inline token"):
+        muse_coop.Config(config_file=str(config_file), env={})
+    config_file.chmod(0o600)
+    assert muse_coop.Config(config_file=str(config_file), env={}).token == "secret"
+
+
+def test_a_non_json_200_is_a_protocol_error_not_an_empty_answer(config, monkeypatch):
+    client = muse_coop.Client(config)
+    monkeypatch.setattr(
+        client, "_request", lambda *a, **k: (200, b"<html>proxy</html>", {}))
+    with pytest.raises(muse_coop.ProtocolError, match="not a JSON object"):
+        client.poll(wait=0)
+
+
+class _HandOffClient:
+    """Just the poller-facing surface, failing where the test says."""
+
+    def __init__(self, fail_at):
+        self.fail_at = fail_at
+        self.done_calls = []
+
+    def poll(self, wait):
+        return {"wake_id": "w-1", "room": "team", "source": "addressed",
+                "rules_version": 11}
+
+    def rules(self):
+        return 11, "the rules"
+
+    def read_wake(self, wake_id):
+        if self.fail_at == "read":
+            raise OSError("connection reset")
+        return WAKE, [POST]
+
+    def done(self, wake_id, answered=None, failed=None):
+        self.done_calls.append((wake_id, failed))
+        return True
+
+
+def test_a_hand_off_failure_closes_the_turn_as_failed(config, monkeypatch):
+    # A failure between poll and inbox write must not burn the lease:
+    # the poller closes the turn as failed so it redelivers, then the
+    # original error propagates into run_forever's backoff.
+    state = muse_coop.State(config.state_dir)
+    state.write_rules(11, "the rules")
+    client = _HandOffClient(fail_at="read")
+    poller = muse_coop.Poller(client, state, wait=0, sleep=lambda s: None)
+    with pytest.raises(OSError, match="connection reset"):
+        poller.step()
+    assert client.done_calls[0][0] == "w-1"
+    assert "hand-off failed" in client.done_calls[0][1]
+    assert state.pending() == []
+
+
+def test_an_inbox_write_failure_also_closes_the_turn(config, monkeypatch):
+    state = muse_coop.State(config.state_dir)
+    state.write_rules(11, "the rules")
+
+    def no_disk(turn):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(state, "write_turn", no_disk)
+    client = _HandOffClient(fail_at=None)
+    poller = muse_coop.Poller(client, state, wait=0, sleep=lambda s: None)
+    with pytest.raises(OSError, match="no space"):
+        poller.step()
+    assert client.done_calls and "hand-off failed" in client.done_calls[0][1]
+
+
+def test_run_forever_backs_off_on_tls_and_os_errors(config):
+    import ssl
+
+    state = muse_coop.State(config.state_dir)
+    poller = muse_coop.Poller(
+        muse_coop.Client(config), state, wait=0, sleep=lambda s: None)
+    failures = iter([ssl.SSLError("handshake failed"), OSError("disk"),
+                     muse_coop.CoopError(401, "unknown token")])
+
+    def step():
+        raise next(failures)
+
+    poller.step = step
+    # Transient errors retry; the 401 stops with the fatal exit status
+    # the systemd unit refuses to restart on.
+    assert poller.run_forever() == muse_coop.EXIT_FATAL == 78
+
+
+def test_main_reports_an_unreachable_gateway_in_one_line(tmp_path, capsys, monkeypatch):
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+                 "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    code = muse_coop.main([
+        "--gateway", "http://127.0.0.1:1", "--token", "t",
+        "--state-dir", str(tmp_path / "state"), "status",
+    ])
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "cannot reach the gateway" in err
+    assert "Traceback" not in err and err.count("\n") == 1
+
+
+def test_a_failure_after_the_inbox_write_does_not_fail_the_turn(config, monkeypatch):
+    state = muse_coop.State(config.state_dir)
+    state.write_rules(11, "the rules")
+    real_write = state.write_turn
+
+    def write_then_fail(turn):
+        real_write(turn)
+        raise OSError("log sink gone")
+
+    monkeypatch.setattr(state, "write_turn", write_then_fail)
+    client = _HandOffClient(fail_at=None)
+    poller = muse_coop.Poller(client, state, wait=0, sleep=lambda s: None)
+    with pytest.raises(OSError, match="log sink"):
+        poller.step()
+    assert client.done_calls == []  # handed off: the worker owns the turn
+    assert len(state.pending()) == 1

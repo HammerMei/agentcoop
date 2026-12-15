@@ -9,7 +9,8 @@ directory and one connection configuration:
   gateway for wakes. On a wake it fetches the rules document when the
   version moved, reads the wake's posts (that read is recorded on the
   lease), and writes the whole turn to ``<state>/pending/<wake_id>.json``.
-  It never sends and never calls ``done``: the turn belongs to the worker.
+  It never sends, and calls ``done`` only to fail a turn it could not
+  hand off: the turn belongs to the worker.
 - ``muse-coop send|done|read|bio|status|once-post|attachment``: the CLI the
   Muse worker runs inside a turn. ``done`` removes the pending file, which
   is how the poller learns the turn finished and may poll again.
@@ -45,6 +46,11 @@ DEFAULT_WAIT = 30.0
 TIMEOUT_SLACK = 10.0
 REQUEST_TIMEOUT = 30.0
 TRANSFER_TIMEOUT = 120.0
+# Exit status for a failure retrying cannot fix (a refused token, a
+# certificate that is not the pin). The systemd unit lists it in
+# RestartPreventExitStatus, so a bad token or pin stops the poller
+# instead of restart-looping every few seconds.
+EXIT_FATAL = 78
 
 
 # --------------------------------------------------------------------------
@@ -76,6 +82,19 @@ class ConfigError(Exception):
     """The connection configuration is missing or unusable."""
 
 
+class LocalRefusal(Exception):
+    """The CLI refused a send before anything reached the gateway. Kept
+    distinct from CoopError so the message never reads as a gateway
+    refusal (a fabricated 422 would send the worker debugging the room
+    rules for a mistake made on this host)."""
+
+
+class ProtocolError(Exception):
+    """A 200 answer whose body is not the JSON document the API promises
+    (a proxy error page, say). Raised rather than read as an empty
+    document, which the poller would spin on in a tight loop."""
+
+
 # --------------------------------------------------------------------------
 # Configuration
 
@@ -90,6 +109,22 @@ def _read_token_file(path: Path) -> str:
     if not token:
         raise ConfigError(f"token file {path} is empty")
     return token
+
+
+def _inline_token(config_path: Path, value) -> str:
+    """A token written into the config file itself. Accepted so a
+    hand-written config still works, but the token then sits in a file
+    people copy around; token_file is the documented route. Either way
+    the file holding it gets the token file's rule: refuse a mode
+    anyone else can read, whether or not this token is the one used."""
+    mode = config_path.stat().st_mode & 0o777
+    if mode & 0o077:
+        raise ConfigError(
+            f"config file {config_path} holds an inline token and is "
+            f"mode {mode:03o}; chmod 600 it, or move the token to "
+            "a 0600 token_file"
+        )
+    return str(value)
 
 
 class Config:
@@ -149,11 +184,10 @@ class Config:
         self.token = token or env.get("COOP_TOKEN") or ""
         if not self.token and file_values.get("token_file"):
             self.token = _read_token_file(Path(file_values["token_file"]).expanduser())
-        if not self.token and file_values.get("token"):
-            # Accepted so a hand-written config still works, but the token
-            # then sits in a file people copy around; token_file is the
-            # documented route.
-            self.token = str(file_values["token"])
+        if file_values.get("token"):
+            inline = _inline_token(expanded, file_values["token"])
+            if not self.token:
+                self.token = inline
         if not self.gateway:
             raise ConfigError(
                 "no gateway address: set COOP_GATEWAY or [connection] gateway"
@@ -278,9 +312,17 @@ class Client:
         try:
             doc = json.loads(raw) if raw else {}
         except ValueError:
-            doc = {}
+            doc = None
         if status == 200:
+            if not isinstance(doc, dict):
+                raise ProtocolError(
+                    f"the gateway answered 200 with a body that is not a "
+                    f"JSON object ({len(raw)} bytes); not treating it as "
+                    "an empty answer"
+                )
             return doc
+        if not isinstance(doc, dict):
+            doc = {}
         if kwargs.get("send") and status == 504:
             raise LostResponse(
                 "the gateway got no answer from the platform and the reply "
@@ -317,7 +359,7 @@ class Client:
 
     def send(
         self,
-        text: str,
+        text: str | None,
         to: list[str],
         *,
         wake_id: str | None = None,
@@ -325,9 +367,22 @@ class Client:
         room: str | None = None,
         files: list[Path] | None = None,
     ) -> dict:
-        if not to:
-            raise CoopError(422, "a reply needs `to`: the usernames it is for, or 'all'")
-        body: dict = {"wake_id": wake_id, "thread": thread, "to": to, "text": text}
+        if not to and not (files and not (text or "").strip()):
+            # The recipients rule is about text: a files-only send with
+            # no text is legal server-side and may omit `to`. Anything
+            # with text needs recipients, and refusing here saves a
+            # round trip, but the refusal is this CLI's, not the
+            # gateway's, and says so.
+            raise LocalRefusal(
+                "refused locally, nothing was sent to the gateway: a "
+                "reply with text needs `to` (the usernames it is for, "
+                "or 'all'); only a files-only send with no text may "
+                "omit it"
+            )
+        body: dict = {
+            "wake_id": wake_id, "thread": thread, "to": to,
+            "text": text if (text or "").strip() else None,
+        }
         if room is not None:
             body["room"] = room
         if not files:
@@ -489,10 +544,13 @@ def log(message: str) -> None:
 
 class Poller:
     """Long-polls for wakes and hands each turn to the worker via the
-    inbox. Never sends, never calls done: if the worker does not finish
-    before the lease expires, the turn is logged and filed under
-    ``failed/`` and polling resumes. The gateway records the failed turn
-    and redelivers the posts on a later wake."""
+    inbox. Never sends; calls done only to fail a turn it could not
+    hand off. If the worker does not finish before the lease expires,
+    the turn is logged and filed under
+    ``failed/`` and polling resumes. That expiry is not quiet: the
+    gateway posts a SYSTEM ERROR notice in the thread, holds the bot
+    out of the room (30 s, doubling per consecutive failure to 600 s),
+    and redelivers the posts after the hold."""
 
     def __init__(
         self,
@@ -519,13 +577,21 @@ class Poller:
                 backoff = 1.0
             except CoopError as exc:
                 if exc.status == 401:
-                    log(f"the gateway refused the token (401): {exc.message}; stopping")
-                    return 1
+                    log(f"the gateway refused the token (401): {exc.message}; "
+                        "stopping (retrying cannot fix a refused token; "
+                        "check the token, then restart the poller)")
+                    return EXIT_FATAL
                 log(f"gateway error {exc.status}: {exc.message}; retrying in {backoff:.0f}s")
                 self.sleep(backoff)
                 backoff = min(backoff * 2, 60.0)
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-                log(f"cannot reach the gateway ({exc}); retrying in {backoff:.0f}s")
+            except (OSError, ProtocolError) as exc:
+                # OSError covers URLError, timeouts, resets, a TLS
+                # failure mid-handshake (ssl.SSLError) and a local
+                # hand-off failure (the inbox write): all transient or
+                # operator-fixable, none worth dying over. A certificate
+                # mismatch is not an OSError and still stops the poller.
+                log(f"cannot reach or hand off from the gateway ({exc}); "
+                    f"retrying in {backoff:.0f}s")
                 self.sleep(backoff)
                 backoff = min(backoff * 2, 60.0)
 
@@ -538,7 +604,31 @@ class Poller:
         wake = self.client.poll(self.wait)
         if wake is None:
             return
-        self._hand_off(wake)
+        try:
+            self._hand_off(wake)
+        except Exception as exc:
+            if (self.state.pending_dir / f"{wake['wake_id']}.json").is_file():
+                raise  # the turn reached the inbox; it is the worker's now
+            # The lease started at the poll. A failure between here and
+            # the inbox write (rules fetch, read, disk) would otherwise
+            # burn the whole lease in silence and only then fail the
+            # turn. Close it as failed now instead: the gateway posts
+            # its SYSTEM ERROR notice, applies the failure hold, and
+            # redelivers. Best effort: if this call fails too, the
+            # original error is the one that propagates.
+            try:
+                self.client.done(
+                    wake["wake_id"],
+                    failed=f"adapter hand-off failed before the turn "
+                           f"reached the worker: {exc}",
+                )
+                log(f"wake {wake['wake_id']}: hand-off failed ({exc}); "
+                    "closed the turn as failed so it redelivers")
+            except Exception as done_exc:
+                log(f"wake {wake['wake_id']}: hand-off failed ({exc}) and "
+                    f"closing it as failed also failed ({done_exc}); the "
+                    "lease will expire and the turn will redeliver")
+            raise
 
     def _wait_for_worker(self, path: Path) -> None:
         try:
@@ -550,8 +640,9 @@ class Poller:
             target = self.state.expire_turn(path)
             log(
                 f"turn {path.stem} was not finished before its lease expired; "
-                f"filed at {target}. The gateway records a failed turn and "
-                "redelivers the posts."
+                f"filed at {target}. The gateway posts a SYSTEM ERROR "
+                "notice in the thread, holds this bot out of the room "
+                "(30s, doubling to 600s), then redelivers the posts."
             )
             return
         self.sleep(self.tick)
@@ -663,15 +754,18 @@ def build_parser() -> argparse.ArgumentParser:
     send = sub.add_parser("send", help="reply inside a turn")
     send.add_argument("--wake", required=True)
     send.add_argument("--thread", help="thread to reply in (default: the wake's starting thread)")
-    send.add_argument("--to", action="append", required=True,
-                      help="username the reply is for; repeat or comma-separate; 'all' for everyone")
+    send.add_argument("--to", action="append", default=[],
+                      help="username the reply is for; repeat or comma-separate; "
+                           "'all' for everyone. Required with text; a files-only "
+                           "send with empty text may omit it")
     send.add_argument("--attach", action="append", default=[], help="file to attach; repeatable")
     send.add_argument("text")
 
     once = sub.add_parser("once-post", help="unsolicited post, outside any turn")
     once.add_argument("--room", help="room handle: a new top-level post")
     once.add_argument("--thread", help="thread to post in instead")
-    once.add_argument("--to", action="append", required=True)
+    once.add_argument("--to", action="append", default=[],
+                      help="username the post is for; required with text")
     once.add_argument("--attach", action="append", default=[])
     once.add_argument("text")
 
@@ -705,21 +799,45 @@ def main(argv: list[str] | None = None) -> int:
     state = State(config.state_dir)
     try:
         return _dispatch(args, client, state)
-    except CertificateMismatch as exc:
+    except (CertificateMismatch, LostResponse, LocalRefusal, CoopError,
+            ProtocolError, OSError) as exc:
+        return _report_error(exc)
+
+
+def _report_error(exc: Exception) -> int:
+    """One actionable line (plus a refusal's reasons), never a traceback,
+    and the exit status that says what kind of failure it was."""
+    if isinstance(exc, CertificateMismatch):
         print(f"muse-coop: {exc}", file=sys.stderr)
-        return 1
-    except LostResponse as exc:
+        return EXIT_FATAL
+    if isinstance(exc, LostResponse):
         print(f"muse-coop: {exc}", file=sys.stderr)
         return 3
-    except CoopError as exc:
+    if isinstance(exc, LocalRefusal):
         print(f"muse-coop: {exc}", file=sys.stderr)
-        if exc.payload.get("reasons"):
-            for reason in exc.payload["reasons"]:
-                print(f"  refused: {reason}", file=sys.stderr)
+        return 2
+    if isinstance(exc, CoopError):
+        print(f"muse-coop: {exc}", file=sys.stderr)
+        reasons = exc.payload.get("reasons")
+        if reasons:
+            # The gateway sends one string ("mute@t1: ...; ..."), not a
+            # list; iterating it would print a character per line.
+            if isinstance(reasons, list):
+                for reason in reasons:
+                    print(f"  refused: {reason}", file=sys.stderr)
+            else:
+                print(f"  refused: {reasons}", file=sys.stderr)
         if exc.payload.get("threads"):
             print(f"  uncovered must-reply threads: {', '.join(exc.payload['threads'])}",
                   file=sys.stderr)
         return 1
+    if isinstance(exc, ProtocolError):
+        print(f"muse-coop: {exc}", file=sys.stderr)
+        return 1
+    # OSError: URLError, a refused connection, a TLS failure, a timeout
+    # outside a send (a send timeout is LostResponse, exit 3).
+    print(f"muse-coop: cannot reach the gateway: {exc}", file=sys.stderr)
+    return 1
 
 
 
@@ -796,8 +914,26 @@ def _cmd_done(args, client: Client, state: State) -> int:
     # clear the inbox so the poller resumes. A refused done (422) raises
     # before this and the turn stays pending, as it should.
     state.clear_turn(args.wake)
-    print("done" if closed else "done (the turn was already closed)")
-    return 0
+    if closed:
+        print("done")
+        return 0
+    # {"done": false}: no live lease for this wake. Reporting success
+    # would hide a turn that failed: if the lease expired unfinished,
+    # the gateway has posted a SYSTEM ERROR notice in the thread,
+    # applied the failure hold (30s doubling to 600s), and will
+    # redeliver the posts after it. The worker must not repost into
+    # the thread as if nothing happened; the redelivery is the retry.
+    print(
+        "muse-coop: done was not accepted (done: false): this wake "
+        "holds no live lease, so the turn was already closed or its "
+        "lease expired unfinished. An expired turn is a failed turn: "
+        "the gateway posts a SYSTEM ERROR notice in the thread, holds "
+        "this bot out of the room (30s, doubling to 600s), and "
+        "redelivers the posts after the hold. Do not repost; wait for "
+        "the redelivery.",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _cmd_bio(args, client: Client, state: State) -> int:
@@ -811,7 +947,9 @@ def _cmd_bio(args, client: Client, state: State) -> int:
 
 def _cmd_attachment(args, client: Client, state: State) -> int:
     name, blob = client.attachment(args.handle)
-    out = Path(args.out or name)
+    # The name is the sender's, unsanitised: "../../x" must land here
+    # as "x", never outside the working directory.
+    out = Path(args.out or Path(name).name or args.handle)
     out.write_bytes(blob)
     print(str(out))
     return 0

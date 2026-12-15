@@ -193,6 +193,9 @@ async def test_a_refused_send_is_422_with_the_reasons(sb, config, state):
         await off_loop(client(config).send, "still here", ["H"],
                        wake_id=None, room="team", thread="main")
     assert caught.value.status == 422
+    # reasons is one string, not a list: the CLI must print it whole,
+    # not a character per line.
+    assert isinstance(caught.value.payload["reasons"], str)
     assert "mute" in caught.value.payload["reasons"]
     assert sb.posts_by("a") == []
 
@@ -264,7 +267,10 @@ async def test_a_bad_token_stops_the_poller(sb, doorbell, tmp_path):
                            state_dir=str(tmp_path / "state"), env={})
     poller = muse_coop.Poller(client(bad), muse_coop.State(bad.state_dir),
                               wait=0, sleep=lambda s: None)
-    assert await off_loop(poller.run_forever) == 1  # 401: no retry loop
+    # 401: no retry loop, and the exit status is the one the systemd
+    # unit lists in RestartPreventExitStatus, so deployment does not
+    # restart-loop on a refused token either.
+    assert await off_loop(poller.run_forever) == muse_coop.EXIT_FATAL == 78
 
 
 # ── TLS fingerprint pinning, against the real listener ──────────────────────
@@ -288,4 +294,69 @@ async def test_a_wrong_fingerprint_is_refused_before_any_request(sb, cert, tmp_p
         )
         with pytest.raises(muse_coop.CertificateMismatch):
             await off_loop(client(wrong).bio, "x")
+        # Through the CLI (and so the poller) it is the fatal exit
+        # status the systemd unit refuses to restart on, like a 401.
+        assert await off_loop(muse_coop.main, [
+            "--gateway", wrong.gateway, "--token", wrong.token,
+            "--fingerprint", wrong.fingerprint,
+            "--state-dir", str(wrong.state_dir), "bio", "x",
+        ]) == muse_coop.EXIT_FATAL == 78
     assert sb.gateway.agents["a"].bio_version == 0
+
+
+async def test_a_refused_send_prints_the_reasons_string_whole(
+        sb, config, state, capsys):
+    await sb.human("mute: @a")
+    assert await cli(config, "once-post", "--thread", "main", "--to", "H",
+                     "still here") == 1
+    err = capsys.readouterr().err
+    assert "refused: mute@main" in err  # one line, not a character per line
+    assert sb.posts_by("a") == []
+
+
+async def test_a_send_on_a_stale_wake_is_409_and_posts_nothing(
+        sb, config, state, capsys):
+    assert await cli(config, "send", "--wake", "w-nope", "--to", "H",
+                     "hello") == 1
+    assert "409" in capsys.readouterr().err
+    assert sb.posts_by("a") == []
+
+
+async def test_a_stale_done_is_not_reported_as_success(sb, config, state, capsys):
+    # {"done": false}: no live lease. Exit non-zero and say what an
+    # expired turn means, instead of printing "done".
+    assert await cli(config, "done", "--wake", "w-nope") == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "done: false" in captured.err
+    assert "SYSTEM ERROR" in captured.err
+    assert "redelivers" in captured.err
+
+
+async def test_an_attachment_name_cannot_traverse_out_of_the_cwd(
+        sb, config, state, tmp_path, monkeypatch):
+    await sb.human("@a see this", "t1",
+                   attachments=(("../../evil.txt", "text/plain", b"payload"),))
+    await poll_once(config, state)
+    [pending] = state.pending()
+    turn = json.loads(pending.read_text())
+    [attachment] = turn["posts"][0]["attachments"]
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    assert await cli(config, "attachment", attachment["id"]) == 0
+    assert (workdir / "evil.txt").read_bytes() == b"payload"
+    assert not (tmp_path / "evil.txt").exists()
+
+
+async def test_a_files_only_send_needs_no_to(sb, config, state, tmp_path):
+    # The recipients rule is about text: files with no text and no
+    # recipients are legal server-side, so the CLI must not refuse.
+    turn = await wake_in_inbox(sb, config, state)
+    upload = tmp_path / "note.txt"
+    upload.write_text("a note")
+    assert await cli(config, "send", "--wake", turn["wake"]["wake_id"],
+                     "--thread", "t1", "--attach", str(upload), "") == 0
+    [sent] = sb.posts_by("a")
+    assert [(a.name, a.size) for a in sent.attachments] == [("note.txt", 6)]
+    assert await cli(config, "done", "--wake", turn["wake"]["wake_id"]) == 0
