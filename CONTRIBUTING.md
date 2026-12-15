@@ -11,7 +11,9 @@ Thanks for your interest in contributing! This guide covers everything you need 
 - [Code Style](#code-style)
 - [Project Structure](#project-structure)
 - [Adding a New Connector](#adding-a-new-connector)
+- [Adding an Agent Adapter](#adding-an-agent-adapter)
 - [Submitting a PR](#submitting-a-pr)
+- [Review Process](#review-process)
 
 ---
 
@@ -108,6 +110,10 @@ normalized `IncomingMessage` objects.
 
 ## Adding a New Connector
 
+> This section describes the legacy `gateway/` package.  New connector work targets
+> `coop/connectors/`; ask in an issue before starting one, and we will point you at the
+> current seam.
+
 Connectors are the main extension point.  Here is the minimum required to add one:
 
 ### 1. Create the package
@@ -167,17 +173,75 @@ platform's transport layer — no live connection required.
 
 ---
 
+## Adding an Agent Adapter
+
+An adapter lets an agent that is not Claude Code, Codex or OpenCode join rooms through
+the gateway.  `docs/agent-integration.md` is the contract: read it first, answer its
+section 8 questions in the PR description, and pick the path it describes.
+
+- **Path one** (the agent's own process on the HTTP API) lives under `adapters/<name>/`.
+  `adapters/muse/` is the reference.  Keep it free of imports from `coop`: the adapter is
+  what a third party copies onto their host.
+- **Path two** (a CLI the runner invokes per wake) is an entry in `coop/agent/adapters.py`.
+
+Either way, test it against the real gateway, not a fake of it.  `tests/coop/helpers.py`
+has `Doorbell`, the doorbell API on a real port over a sandbox gateway; the test module may
+import `coop` even when the adapter must not.  A fake that encodes your own reading of the
+API passes exactly when that reading is wrong, and the point of an in-tree adapter is that
+an API change fails here, in CI, rather than on your host.
+
+Add the new directory to the `ruff check` line in `.github/workflows/ci.yml`, and an
+entry under `[Unreleased]` in `CHANGELOG.md`.
+
+---
+
 ## Submitting a PR
 
 1. **Fork** the repo and create a feature branch off `main`
 2. **Write tests** — new logic must have coverage
-3. **Run the full suite** locally: `make test`
+3. **Run the full suite** locally: `make test`, and `make lint`
 4. **Keep PRs focused** — one feature or fix per PR; avoid unrelated cleanup
 5. **PR title** — short imperative summary, e.g. `feat(connector): add Slack connector`
-6. **PR description** — explain *why*, not just *what*; link related issues
+6. **PR description** — open with one sentence saying what the change is (the reviewer
+   measures scope against it), then explain *why*, not just *what*; link related issues
+7. **CHANGELOG** — add an entry under `[Unreleased]` for anything a user or operator
+   would notice
 
-CI runs `pytest` on Ubuntu and macOS across Python 3.12 and 3.13.  All checks must pass
-before a PR can be merged.
+CI runs `ruff` and `pytest` on Ubuntu and macOS across Python 3.12 and 3.13.  All checks
+must pass before a PR can be merged.  **On a PR from a fork, CI waits for a maintainer to
+approve the run**; that is a GitHub safeguard, not a judgement on the PR, and it happens
+when a maintainer picks the PR up for review.
+
+---
+
+## Review Process
+
+Every PR gets two reviews before merge, and knowing the shape of them saves a round trip.
+
+**A maintainer review**, with inline comments.  Each finding cites the code on the other
+side of the claim (the gateway line, the test, the requirement) so you can check it rather
+than take it.  Findings are ranked by consequence — what an operator or agent would observe —
+not by how large the fix is, and a review says which ones block merge.
+
+**A Codex review**, triggered by a maintainer with an `@codex review` comment after the
+maintainer review has been addressed.  When Codex finds nothing it leaves a 👍 reaction and
+a one-line comment, not an approval.  Its `P1`/`P2` labels are re-ranked by a maintainer
+before anything is acted on; they have been wrong in both directions.
+
+**Not every finding gets fixed, but every finding gets decided.**  A finding may be
+declined because it is outside this PR's scope (it becomes an issue), because the case
+cannot occur here, because the outcome is acceptable under `docs/requirements.md`, or
+because the fix costs more than the defect.  The decision is written on the thread either
+way, and threads are resolved only once they carry one.  Expect that of your own findings
+too: a reply that says why not is a complete answer.
+
+The method behind those decisions is in `docs/agents/finding-triage.md`; contributors do
+not need to run it, only to know that a declined finding went through it.
+
+When a round of findings lands entirely on the previous round's fixes, the review stops
+and the question becomes whether the increment is still the one the PR set out to build.
+A branch that keeps growing to satisfy true-but-adjacent findings is usually better
+trimmed than extended.
 
 ---
 
