@@ -282,6 +282,47 @@ def test_a_truncated_send_response_is_a_lost_response(config, monkeypatch):
         client.poll(wait=0)
 
 
+def test_a_truncated_error_body_on_a_send_is_a_lost_response(config, monkeypatch):
+    # A 504 whose body is cut off mid-read: exc.read() raising must not
+    # bypass LostResponse (exit 3, read the room before reposting).
+    import http.client
+    import io
+    import urllib.error
+
+    class CutOffBody(io.BytesIO):
+        def read(self, *args):
+            raise http.client.IncompleteRead(b'{"error":')
+
+    def gateway_504(request, timeout=None, context=None):
+        raise urllib.error.HTTPError(
+            request.full_url, 504, "Gateway Timeout", {},
+            CutOffBody(b'{"error": "platform silent"}'))
+
+    monkeypatch.setattr(muse_coop.urllib.request, "urlopen", gateway_504)
+    client = muse_coop.Client(config)
+    with pytest.raises(muse_coop.LostResponse, match="read the room"):
+        client.send("hello", ["h"], wake_id="w-1")
+    # Outside a send it propagates as itself, for the one-line
+    # HTTPException handler in main / the poller's backoff.
+    with pytest.raises(http.client.HTTPException):
+        client.poll(wait=0)
+
+
+def test_the_launcher_works_symlinked_onto_path(tmp_path):
+    # README says symlink muse-coop onto PATH; the launcher must
+    # resolve the symlink to find muse_coop.py beside the real script.
+    import os
+    import subprocess
+
+    link = tmp_path / "muse-coop"
+    link.symlink_to(ADAPTER.parent / "muse-coop")
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    for argv in ([str(link), "--help"], ["muse-coop", "--help"]):
+        result = subprocess.run(argv, env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        assert "usage: muse-coop" in result.stdout
+
+
 def test_run_forever_backs_off_on_http_exceptions(config):
     import http.client
 

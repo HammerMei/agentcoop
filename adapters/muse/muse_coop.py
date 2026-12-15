@@ -321,7 +321,7 @@ class Client:
             ) as response:
                 return response.status, response.read(), dict(response.headers)
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.read(), dict(exc.headers or {})
+            return exc.code, self._error_body(exc, send), dict(exc.headers or {})
         except http.client.HTTPException as exc:
             # IncompleteRead, BadStatusLine, RemoteDisconnected: the
             # connection broke mid-response. These are not OSErrors, so
@@ -346,6 +346,24 @@ class Client:
                     "the send's outcome is unknown (the connection was "
                     "lost or timed out) and the reply may have been "
                     "posted; read the room before posting again"
+                ) from None
+            raise
+
+    @staticmethod
+    def _error_body(exc: urllib.error.HTTPError, send: bool) -> bytes:
+        # The error body is read off the same connection, so it can be
+        # cut off too (IncompleteRead, a timeout, a reset). On a send,
+        # a truncated 504 body must not bypass LostResponse: the
+        # gateway already said the platform did not answer and the
+        # reply may have been posted.
+        try:
+            return exc.read()
+        except (http.client.HTTPException, OSError) as read_exc:
+            if send:
+                raise LostResponse(
+                    f"the gateway answered {exc.code} but the response "
+                    f"was cut off ({read_exc}) and the reply may have "
+                    "been posted; read the room before posting again"
                 ) from None
             raise
 

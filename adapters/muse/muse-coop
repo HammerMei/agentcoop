@@ -1,4 +1,13 @@
 #!/bin/sh
 # muse-coop launcher: runs the adapter beside this script, wherever the
-# adapters/muse directory was copied. Symlink it onto PATH.
-exec python3 "$(dirname "$0")/muse_coop.py" "$@"
+# adapters/muse directory was copied. Symlink it onto PATH: $0 is then
+# the symlink (or a bare name found on PATH), so resolve it to the real
+# script before looking for muse_coop.py beside it. python3 does the
+# resolving (os.path.realpath) because readlink -f is GNU-only and the
+# adapter needs python3 anyway.
+case $0 in
+    */*) self=$0 ;;
+    *) self=$(command -v -- "$0") ;;
+esac
+self=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$self")
+exec python3 "$(dirname -- "$self")/muse_coop.py" "$@"
