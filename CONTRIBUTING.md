@@ -180,7 +180,7 @@ the gateway.  `docs/agent-integration.md` is the contract: read it first, answer
 section 8 questions in the PR description, and pick the path it describes.
 
 - **Path one** (the agent's own process on the HTTP API) lives under `adapters/<name>/`.
-  `adapters/muse/` is the reference.  Keep it free of imports from `coop`: the adapter is
+  The Muse adapter (`adapters/muse/`, #278) is the reference.  Keep it free of imports from `coop`: the adapter is
   what a third party copies onto their host.
 - **Path two** (a CLI the runner invokes per wake) is an entry in `coop/agent/adapters.py`.
 
