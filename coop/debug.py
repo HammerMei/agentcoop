@@ -297,6 +297,8 @@ def _classifier(fields: dict) -> str:
         out += f"  not {named(list(reasons))}"
     if fields.get("fallback"):
         out += f"  fallback={fields['fallback']}"
+    if fields.get("model"):
+        out += f"  model={fields['model']}"
     return out
 
 

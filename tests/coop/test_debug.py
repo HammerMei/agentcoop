@@ -66,6 +66,7 @@ def at(clock: str) -> datetime:
 
 @pytest.mark.parametrize("fields", [
     {"room": "mm-lab:product", "id": "p1", "thread": "p0", "author": "glin", "post_kind": "human", "mentions": ["engineer", "x"]},
+    {"gateway": "coop", "room": "a:b", "post": "p1", "add": [], "remove": [], "fallback": None, "reasons": {}, "model": "jev-1.16.0"},
     {"gateway": "coop", "room": "a:b", "post": "p1", "add": ["engineer"], "remove": [], "fallback": None,
      "reasons": {"engineer": "p(add or revise)=0.66", "skeptic": "no = sign, a 'quote' and a \"double\""}},
     {"gateway": "coop", "bot": "engineer", "wake": "w-mm-lab:product-7", "expires_at": 1797046335.376957},
@@ -172,6 +173,17 @@ def test_a_turns_misrouted_verdict_shows_on_its_end_line_in_every_form(tmp_path)
     assert timeline(HANDLE, at("19:00"), at("19:01"), window, {}, {}).splitlines()[-1] == f"19:00:00.200    a  end #1  normal  posts=0  {shown}"
     assert grouped(HANDLE, at("19:00"), at("19:01"), window, {}, {}, by="turn").splitlines()[-1].strip() == f"19:00:00.200    end  normal  posts=0  {shown}"
     assert json.loads(json_lines(window, {}, {}).splitlines()[-1])["misrouted"] == "對 mallet 說的, it's theirs"
+
+
+def test_the_classifier_line_names_the_model_that_answered_when_the_log_has_it(tmp_path):
+    path = tmp_path / "coop.log"
+    path.write_text("\n".join([
+        f"{stamp('19:00:00,000')} INFO coop.trace: post room='mm-lab:product' id='q' thread='q' author='glin' post_kind='human' mentions=[]",
+        f"{stamp('19:00:00,100')} INFO coop.trace: classifier_decision gateway='coop' room='mm-lab:product' post='q' add=[] remove=[] fallback=None reasons={{'a': 'p(add or revise)=0.11'}} model='jev-1.16.0'",
+    ]) + "\n")
+    window = read_window(path, HANDLE, at("19:00"), at("19:01"))
+    assert timeline(HANDLE, at("19:00"), at("19:01"), window, {}, {}).splitlines()[-1] == \
+        "19:00:00.100  classifier  on q  add nobody  not a (p(add or revise)=0.11)  model=jev-1.16.0"
 
 
 def test_by_post_tags_a_catch_up_reply_with_what_woke_the_turn_that_sent_it(tmp_path):

@@ -283,3 +283,4 @@ class Decision:
     remove: tuple[str, ...] = ()
     reasons: dict[str, str] = field(default_factory=dict)
     fallback: str | None = None
+    model: str | None = None  # the model id the backend says answered (Jev's ``model``); None where it reports none
