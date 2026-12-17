@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 
 import httpx
 
@@ -92,14 +93,17 @@ class JevClassifier:
             phrase = self._redacted(response.reason_phrase)  # off the wire too
             return ClassifierResult(error=f"jev: HTTP {response.status_code} {phrase}".rstrip())
         try:
-            answers = response.json()["answers"]
+            document = response.json()
+            answers = document["answers"]
             probabilities = {name[len("speak_"):]: _probability(answers[name]["noul"]) for name in body["questions"]}
         except (ValueError, KeyError, TypeError) as exc:
             return ClassifierResult(error=f"jev: unparseable answer: {type(exc).__name__}: {self._redacted(str(exc))}")
         logger.debug("%s: jev answered in %.1fs", self.room, time.monotonic() - started)
+        served = document.get("model")  # the versioned id behind an alias such as jev-latest, for the trace
         # ``latency`` stays 0: the wall-clock time has passed, and the core delays the
         # result by what is reported (a scripted classifier's simulated seconds)
-        return ClassifierResult(decision=decision_from_probabilities(probabilities, self.threshold))
+        decision = decision_from_probabilities(probabilities, self.threshold)
+        return ClassifierResult(decision=replace(decision, model=served) if isinstance(served, str) else decision)
 
     def _redacted(self, text: str) -> str:
         """An error's text with the key cut out, before it reaches a trace or a log."""

@@ -829,9 +829,10 @@ class RoomCore:
 
     async def _decided(self, post: Post, addressed: tuple[str, ...], decision: Decision) -> None:
         self.decisions[post.id] = CachedDecision(decision, self.now(), post.position)
+        served = {"model": decision.model} if decision.model else {}  # only a backend that names its model
         self.trace.add(self.now(), "classifier_decision", gateway=self.name, room=self.room, post=post.id,
                        add=list(decision.add), remove=list(decision.remove), fallback=decision.fallback,
-                       reasons=dict(decision.reasons))
+                       reasons=dict(decision.reasons), **served)
         for bot in self.hosted:
             if bot in decision.add and bot not in addressed and bot != post.author \
                     and after(post.position, self._cursor(bot)):

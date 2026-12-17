@@ -9,7 +9,7 @@ Kinds and their fields:
 - ``post``            — room, id, thread, author, post_kind, mentions (the platform's: the room log for a live post new
                        to it, backfilled history excluded; the fake platform for every post it creates)
 - ``control_applied`` — gateway, thread, by, control, value, post; ``control_ignored`` — gateway, thread, by, reason
-- ``classifier_call`` — gateway, room, post; ``classifier_decision`` — gateway, room, post, add, remove, fallback, reasons
+- ``classifier_call`` — gateway, room, post; ``classifier_decision`` — gateway, room, post, add, remove, fallback, reasons, and ``model`` (the id the backend says answered) where it reports one
 - ``classifier_retry`` — gateway, room, post, attempt, error; ``classifier_expired`` — gateway, room, post, bot
   (``room`` is the handle: the daemon's ``gateway`` is one name for every room, and a decision that adds
   nobody starts no turn whose wake id would name the room)

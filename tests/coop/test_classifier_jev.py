@@ -24,8 +24,8 @@ async def test_one_yes_no_question_per_unaddressed_bot_with_the_state_and_the_mo
     stub = JevStub({"b": 0.91, "c": 0.12})
     classifier = JevClassifier("key-1", "team", model="jev-1.14.0", threshold=0.6, transport=stub.transport)
     result = await classifier.classify(request(addressed=("a",)))
-    assert result.decision == Decision(add=("b",), reasons={"b": "p(add or revise)=0.91", "c": "p(add or revise)=0.12"}) \
-        and result.latency == 0
+    assert result.decision == Decision(add=("b",), reasons={"b": "p(add or revise)=0.91", "c": "p(add or revise)=0.12"},
+                                       model="jev-1.14.0") and result.latency == 0  # the served id, not the alias asked for
     [body] = stub.requests
     assert set(body["questions"]) == {"speak_b", "speak_c"} and body["model"] == "jev-1.14.0"
     assert body["questions"]["speak_b"]["type"] == "noul" and "b profile" in body["questions"]["speak_b"]["instructions"]
@@ -39,7 +39,7 @@ async def test_the_posts_author_is_not_asked_about_and_nobody_to_ask_means_no_ca
     stub = JevStub({"a": 0.99, "b": 0.99})
     classifier = JevClassifier("k", transport=stub.transport)
     result = await classifier.classify(request(author="a", addressed=("b",)))
-    assert result.decision == Decision(reasons={"c": "p(add or revise)=0.00"})  # c answered 0: asked, not added
+    assert result.decision == Decision(reasons={"c": "p(add or revise)=0.00"}, model="jev-1.14.0")  # c answered 0: asked, not added
     assert set(stub.requests[0]["questions"]) == {"speak_c"}
     result = await classifier.classify(request(author="a", addressed=("b", "c")))
     assert result.decision == Decision() and len(stub.requests) == 1
@@ -105,6 +105,7 @@ async def test_the_core_wakes_the_bots_jev_picks_and_the_trace_carries_the_proba
     await sb.human("anyone seen the build break?")
     await sb.run(2)
     assert sb.trace.last("classifier_decision", post="p1").add == ["b"]
+    assert sb.trace.last("classifier_decision", post="p1").model == "jev-1.14.0"
     reasons = sb.trace.last("classifier_decision", post="p1").reasons
     assert reasons["b"] == "p(add or revise)=0.80" and set(reasons) == {"a", "b", "c"}  # the ones not added say why too
     assert sb.trace.last("turn_start", bot="b") is not None
