@@ -2771,3 +2771,15 @@ so the clean verdict is the code review's alone. CI: lint and both ubuntu jobs g
 the first run, the macOS jobs still queued at the time of this entry. No blind second
 rater — nothing to rate. The ledger commit after this is docs only. Cost: one round,
 ~15 min of waiting, no findings.
+
+## PR #283 — the `classifier_decision` trace names the model that answered
+
+### Codex round 1 (`c8f4778`)
+
+"Didn't find any major issues", no review, no inline threads; `chain-check.py` has
+nothing to measure. The security review did not start (the paying account's credits),
+so the clean verdict is the code review's alone. CI: lint and both ubuntu jobs green on
+the first run; both macOS jobs failed on `tests/coop/test_agent_run.py` subprocess cases
+(`PermissionError: Operation not permitted`, a runner condition this change does not
+touch — the known flake) and are rerun by the ledger push. No blind second rater —
+nothing to rate. Cost: one round, ~25 min of waiting, no findings.
