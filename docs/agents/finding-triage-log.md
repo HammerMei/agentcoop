@@ -2760,3 +2760,14 @@ so the clean verdict is the code review's alone. CI: lint and the ubuntu jobs gr
 the first run, macOS 3.13 green, macOS 3.12 still queued at the time of this entry. No
 blind second rater — nothing to rate. The ledger commit after this is docs only. Cost:
 one round, ~20 min of waiting, no findings.
+
+## PR #282 — `coop debug conversation --by post` tags each post with what woke the sending turn
+
+### Codex round 1 (`3ed03d1`)
+
+"Didn't find any major issues", no review, no inline threads; `chain-check.py` has
+nothing to measure. The security review did not start (the paying account's credits),
+so the clean verdict is the code review's alone. CI: lint and both ubuntu jobs green on
+the first run, the macOS jobs still queued at the time of this entry. No blind second
+rater — nothing to rate. The ledger commit after this is docs only. Cost: one round,
+~15 min of waiting, no findings.
