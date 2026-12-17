@@ -2749,3 +2749,14 @@ started with `00:`. One in 256. Fixed on the branch (`37a1e39`) before merge.
 
 Cost: three maintainer rounds (~2.5 h incl. a fact-check subagent), one Codex round
 (~10 min), CI approvals per fork commit by the owner.
+
+## PR #281 — `coop done --misrouted "<why>"` on the `turn_end` trace (rules v12)
+
+### Codex round 1 (`4ceb9a2`)
+
+"Didn't find any major issues", no review, no inline threads; `chain-check.py` has
+nothing to measure. The security review did not start (the paying account's credits),
+so the clean verdict is the code review's alone. CI: lint and the ubuntu jobs green on
+the first run, macOS 3.13 green, macOS 3.12 still queued at the time of this entry. No
+blind second rater — nothing to rate. The ledger commit after this is docs only. Cost:
+one round, ~20 min of waiting, no findings.
