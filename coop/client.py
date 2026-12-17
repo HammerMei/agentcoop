@@ -66,8 +66,9 @@ class InProcessDoorbell:
     async def send(self, reply: Reply, room: str | None = None) -> Sent:
         return await self.gateway.send(self.agent, reply, room)
 
-    async def done(self, wake_id: str, answered: tuple[str, ...] = (), failed: str | None = None) -> bool:
-        return await self.gateway.done(self.agent, wake_id, answered, failed)
+    async def done(self, wake_id: str, answered: tuple[str, ...] = (), failed: str | None = None,
+                   misrouted: str | None = None) -> bool:
+        return await self.gateway.done(self.agent, wake_id, answered, failed, misrouted)
 
     async def bio(self, text: str) -> int:
         return self.gateway.bio(self.agent, text)

@@ -10,7 +10,7 @@ GET  /v1/agents/me/posts?room=R         {"posts": [<post>]}; &after=ID from that
 POST /v1/agents/me/posts                {"post": <post> | null, "warnings": [..]}; body is a reply, plus "room";
                                         or multipart: the reply as the part "reply", then one "file" part per
                                         entry of its "files" list ({name, content_type, size}), in order
-POST /v1/agents/me/done                 {"done": true | false}; body {wake_id, answered, failed}; 422 {error, threads} refuses it
+POST /v1/agents/me/done                 {"done": true | false}; body {wake_id, answered, failed, misrouted}; 422 {error, threads} refuses it
 POST /v1/agents/me/bio                  {"version": N}; body {text}
 GET  /v1/agents/me                      {"rooms": [handle, ...], "bio_version": N, "bio_stale": bool}
 GET  /v1/rules                          {"version": N, "text": "..."}
@@ -315,13 +315,14 @@ async def done(request: web.Request) -> web.Response:
     body = await _json(request)
     if body is None or not isinstance(body.get("wake_id"), str):
         return _error(400, "done: a JSON body with wake_id")
-    problem = _typed(body, answered=list, failed=str)
+    problem = _typed(body, answered=list, failed=str, misrouted=str)
     if problem is not None:
         return _error(400, f"done: {problem}")
     answered = tuple(body.get("answered") or ())
     failed = body.get("failed")
+    misrouted = _one_line(body.get("misrouted"))
     try:
-        ok = await doorbell.gateway.done(request[AGENT], body["wake_id"], answered, failed)
+        ok = await doorbell.gateway.done(request[AGENT], body["wake_id"], answered, failed, misrouted)
     except RefusedDone as exc:
         return _error(422, str(exc), threads=list(exc.threads))
     except PlatformError as exc:
@@ -406,6 +407,19 @@ async def _json(request: web.Request) -> dict | None:
     except ValueError:
         return None
     return body if isinstance(body, dict) else None
+
+
+MISROUTED_MAX = 200  # characters of the agent's reason kept on the trace line
+
+
+def _one_line(reason: str | None) -> str | None:
+    """The agent's ``misrouted`` reason as one trace field: whitespace runs collapsed,
+    cut at :data:`MISROUTED_MAX`, ``None`` when empty. A reason is for the operator
+    reading the log, never a cause to refuse the ``done``."""
+    if reason is None:
+        return None
+    text = " ".join(reason.split())
+    return text[:MISROUTED_MAX] or None
 
 
 def _typed(body: dict, **types: type) -> str | None:

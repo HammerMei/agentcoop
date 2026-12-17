@@ -74,6 +74,7 @@ def at(clock: str) -> datetime:
     {"gateway": "coop", "bot": "a", "position": (1797046335123, "p9")},
     {"gateway": "coop", "bot": "a", "thread": "t", "error": "POST /posts: 500: <html>\nline two = x</html>"},
     {"gateway": "coop", "dropped": 3},
+    {"gateway": "coop", "bot": "a", "wake": "w", "outcome": "normal", "posts": 0, "misrouted": "對 mallet 說的, it's theirs = not mine"},
     {},
 ])
 def test_a_described_event_parses_back_to_its_kind_and_fields(fields):
@@ -155,6 +156,22 @@ def test_a_cut_short_line_is_skipped_and_counted_a_zoned_time_refused_and_the_lo
     assert read_window(path, HANDLE, at("18:58"), at("19:01")).warnings[0].startswith("[WARNING] the log begins at 2026-12-11 18:59:00")
     with pytest.raises(ValueError, match="a local time without a zone"):
         parse_when("2026-12-11T19:27+02:00", date(2026, 12, 12))
+
+
+def test_a_turns_misrouted_verdict_shows_on_its_end_line_in_every_form(tmp_path):
+    path = tmp_path / "coop.log"
+    end = TraceEvent(0.2, 1, "turn_end", {"gateway": "coop", "bot": "a", "wake": "w-mm-lab:product-1", "outcome": "normal",
+                                          "posts": 0, "attachments": 0, "fetched": 0, "answered": ["t"],
+                                          "misrouted": "對 mallet 說的, it's theirs"})
+    path.write_text("\n".join([
+        f"{stamp('19:00:00,000')} INFO coop.trace: turn_start gateway='coop' bot='a' source='picked' thread='t' exempt=False delivered=['t'] wake='w-mm-lab:product-1'",
+        f"{stamp('19:00:00,200')} INFO coop.trace: {end.describe()}",
+    ]) + "\n")
+    window = read_window(path, HANDLE, at("19:00"), at("19:01"))
+    shown = "misrouted=\"對 mallet 說的, it's theirs\""
+    assert timeline(HANDLE, at("19:00"), at("19:01"), window, {}, {}).splitlines()[-1] == f"19:00:00.200    a  end #1  normal  posts=0  {shown}"
+    assert grouped(HANDLE, at("19:00"), at("19:01"), window, {}, {}, by="turn").splitlines()[-1].strip() == f"19:00:00.200    end  normal  posts=0  {shown}"
+    assert json.loads(json_lines(window, {}, {}).splitlines()[-1])["misrouted"] == "對 mallet 說的, it's theirs"
 
 
 def test_a_handle_that_is_a_prefix_of_another_takes_none_of_the_others_wakes(tmp_path):

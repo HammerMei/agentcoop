@@ -33,7 +33,7 @@ Listener = Callable[[Wake], Awaitable[None]]
 # The version of the room-rules document (``coop/rules.md``) every wake carries
 # (design §3.3): an agent refetches the document when a wake carries a newer one.
 # Bumped with every change to the document; a test pins the pair.
-RULES_VERSION = 11
+RULES_VERSION = 12
 
 
 @dataclass
@@ -360,7 +360,7 @@ class Gateway:
         return core, bot
 
     async def done(self, agent: str, wake_id: str, answered: tuple[str, ...] = (),
-                   failed: str | None = None) -> bool:
+                   failed: str | None = None, misrouted: str | None = None) -> bool:
         """``False`` for a wake with no live lease anywhere: logged by the room that
         last held it is not knowable, so it is logged here and nothing moves."""
         try:
@@ -369,7 +369,7 @@ class Gateway:
             # no room owns the wake, so there is no username to name: the agent's name is what is known
             self.trace.add(self.clock.now(), "done_stale", gateway=self.name, bot=agent, wake=wake_id)
             return False
-        return await core.done(bot, wake_id, answered, failed)
+        return await core.done(bot, wake_id, answered, failed, misrouted)
 
     def hosts(self, agent: str, room: str) -> bool:
         """Whether this gateway serves ``agent`` in ``room``: the roster check the

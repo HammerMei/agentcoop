@@ -153,7 +153,7 @@ class _HandOffClient:
             raise OSError("connection reset")
         return WAKE, [POST]
 
-    def done(self, wake_id, answered=None, failed=None):
+    def done(self, wake_id, answered=None, failed=None, misrouted=None):
         self.done_calls.append((wake_id, failed))
         return True
 

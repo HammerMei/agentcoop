@@ -1277,15 +1277,19 @@ class RoomCore:
             logger.warning("%s: a post by %s held the room for %.0f s", self.room, bot, seconds)
             self.trace.add(self.now(), "slow_post", gateway=self.name, bot=bot, thread=thread, seconds=round(seconds, 1))
 
-    async def done(self, bot: str, wake_id: str, answered: tuple[str, ...] = (), failed: str | None = None) -> bool:
+    async def done(self, bot: str, wake_id: str, answered: tuple[str, ...] = (), failed: str | None = None,
+                   misrouted: str | None = None) -> bool:
         """Close the turn. Returns ``False`` for a wake with no live lease: logged, and
         nothing moves (the gateway has already applied the failure backoff). Raises
         :class:`RefusedDone` where the room enforces and a must-reply thread has no reply
-        and is not in ``answered``: the turn stays open for a ``done`` that covers it."""
+        and is not in ``answered``: the turn stays open for a ``done`` that covers it.
+        ``misrouted`` is the agent's own verdict that the wake needed nothing from it, in
+        its words: recorded on the normal ``turn_end`` and judged by nothing here."""
         async with self._lock:
-            return await self._done(bot, wake_id, answered, failed)
+            return await self._done(bot, wake_id, answered, failed, misrouted)
 
-    async def _done(self, bot: str, wake_id: str, answered: tuple[str, ...], failed: str | None) -> bool:
+    async def _done(self, bot: str, wake_id: str, answered: tuple[str, ...], failed: str | None,
+                    misrouted: str | None) -> bool:
         state = self.volatile.get(bot)
         run = state.turn if state is not None else None
         if run is None or not run.leased or run.wake.wake_id != wake_id:
@@ -1319,7 +1323,8 @@ class RoomCore:
             return True
         self._commit(run, covered)
         self._count_turn_rules(run)
-        self._finish(run, "normal", answered=sorted(covered))
+        verdict = {"misrouted": misrouted} if misrouted else {}
+        self._finish(run, "normal", answered=sorted(covered), **verdict)
         return True
 
     async def _lease_expired(self, bot: str, run: TurnRun) -> None:
