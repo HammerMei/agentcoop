@@ -624,9 +624,10 @@ def by_post(start: datetime, end: datetime, window: Window, texts: dict[str, str
 
 def _post_block(out: _Blocks, pid: str, members: list[int], under: list[tuple[str, list[int]]],
                 events: list[LoggedEvent], links: _Links, by_post: bool) -> None:
-    """The post's line at the head (wherever it fell among the lines naming it); under
-    it, by time, the rest of those lines and the turns it was delivered in."""
-    note = f"  ← turn {_short(links.sent_by[pid])}" if pid in links.sent_by and by_post else ""
+    """The post's line at the head (wherever it fell among the lines naming it), tagged
+    with the turn that sent it and what woke that turn; under it, by time, the rest of
+    those lines and the turns it was delivered in."""
+    note = f"  ← turn {_short(links.sent_by[pid])}{_source_of(links, links.sent_by[pid])}" if pid in links.sent_by and by_post else ""
     head = next((i for i in members if events[i].kind == "post"), None)
     if head is None:
         out.post_head(0, pid, note)
@@ -639,6 +640,13 @@ def _post_block(out: _Blocks, pid: str, members: list[int], under: list[tuple[st
             out.event(1, events[item], in_turn=item in links.turn_of, by_post=by_post)
         else:
             _turn_block(out, 1, item[0], events, item[1], links, by_post=True)
+
+
+def _source_of(links: _Links, wake: str) -> str:
+    """`` addressed``, `` picked`` or `` catch-up`` — what woke the turn; empty for a turn
+    the log never saw start."""
+    source = links.turns.get(wake, {}).get("source")
+    return f" {source}" if source else ""
 
 
 def _turn_block(out: _Blocks, depth: int, wake: str, events: list[LoggedEvent], members: list[int], links: _Links,

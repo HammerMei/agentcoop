@@ -174,6 +174,20 @@ def test_a_turns_misrouted_verdict_shows_on_its_end_line_in_every_form(tmp_path)
     assert json.loads(json_lines(window, {}, {}).splitlines()[-1])["misrouted"] == "對 mallet 說的, it's theirs"
 
 
+def test_by_post_tags_a_catch_up_reply_with_what_woke_the_turn_that_sent_it(tmp_path):
+    path = tmp_path / "coop.log"
+    path.write_text("\n".join([
+        f"{stamp('19:00:00,000')} INFO coop.trace: post room='mm-lab:product' id='q' thread='q' author='glin' post_kind='human' mentions=[]",
+        f"{stamp('19:05:00,000')} INFO coop.trace: turn_start gateway='coop' bot='a' source='catch-up' thread='q' exempt=False delivered=['q'] wake='w-mm-lab:product-1'",
+        f"{stamp('19:05:01,000')} INFO coop.trace: send gateway='coop' bot='a' wake='w-mm-lab:product-1' thread='q' post='r'",
+        f"{stamp('19:05:01,100')} INFO coop.trace: post room='mm-lab:product' id='r' thread='q' author='a' post_kind='bot' mentions=['glin']",
+        f"{stamp('19:05:02,000')} INFO coop.trace: turn_end gateway='coop' bot='a' wake='w-mm-lab:product-1' outcome='normal' posts=1 attachments=0 fetched=0 answered=['q']",
+    ]) + "\n")
+    window = read_window(path, HANDLE, at("19:00"), at("19:06"))
+    lines = grouped(HANDLE, at("19:00"), at("19:06"), window, {}, {}, by="post").splitlines()
+    assert "19:05:01.100  post  r  a  in q  @glin  ← turn #1 catch-up" in lines
+
+
 def test_a_handle_that_is_a_prefix_of_another_takes_none_of_the_others_wakes(tmp_path):
     path = tmp_path / "coop.log"
     path.write_text("\n".join([
@@ -319,7 +333,7 @@ def test_by_post_is_one_block_per_post_with_the_turn_that_sent_it_its_decision_a
         "19:27:13.000      send  thread=p0  → post p2",
         "19:27:13.100      end  normal  posts=1",
         "",
-        "19:27:13.001  post  p2  engineer  in p0  ← turn #7",
+        "19:27:13.001  post  p2  engineer  in p0  ← turn #7 addressed",  # the turn that sent it, and what woke it
         "              | <deleted>",
         "19:27:13.200    classifier  on p2  add skeptic (p(add or revise)=0.54)  → skeptic #8",
         "19:27:13.300    turn #8  skeptic  picked  thread p0  delivered [p2]",
@@ -632,7 +646,7 @@ def test_by_turn_shows_the_text_of_a_sent_post_the_log_has_no_line_for(tmp_path)
     ]
     by_post = grouped(HANDLE, at("19:00"), at("19:01"), window, {"r1": "the reply"}, {}, "post").splitlines()
     assert by_post[2] == "              post  t  (no post line in the window)" and by_post[-2:] == [  # Codex r2: the reply after the question, by its send
-        "              post  r1  (no post line in the window)  ← turn #1", "              | the reply"]
+        "              post  r1  (no post line in the window)  ← turn #1 picked", "              | the reply"]
 
 
 def test_a_grouped_window_across_days_dates_its_stamps(tmp_path):
