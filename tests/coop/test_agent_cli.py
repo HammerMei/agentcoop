@@ -37,7 +37,7 @@ async def test_read_prints_the_reminder_the_hint_and_the_posts(sb, coop, capsys)
     w = await wake_id(sb)
     assert await coop("read", "--wake", w) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == f"you are a in team, rules v11, reply with `send --wake {w}` or `done`"
+    assert out[0] == f"you are a in team, rules v12, reply with `send --wake {w}` or `done`"
     assert out[1] == "Turn source: addressed. Starting thread: t1."
     assert [timeless(line) for line in out[-2:]] == ["[t1] #p1 b (agent): a bot speaks", "[t1] #p2 H (owner, trigger): @a hello"]
 
@@ -84,6 +84,18 @@ def test_two_must_reply_threads_get_one_send_each_and_one_done_line_and_the_reci
                                 "coop done --wake w-team-9 --answered t1,t2")
     assert cover_lines("w-team-9", ()) == []
     assert RECIPIENT.startswith("<") and RECIPIENT.endswith(">")
+
+
+async def test_done_misrouted_closes_a_picked_thread_with_the_reason_on_the_trace(sb, coop, capsys):
+    """``--answered`` covers the thread, ``--misrouted`` says why nothing was posted."""
+    await sb.human("@a hello", "t1")
+    w = await wake_id(sb)
+    await coop("read", "--wake", w)
+    capsys.readouterr()
+    assert await coop("done", "--wake", w, "--answered", "t1", "--misrouted", "said to b, nothing of mine in it") == 0
+    assert capsys.readouterr().err == ""
+    end = sb.trace.last("turn_end", bot="a")
+    assert (end.outcome, end.posts, end.misrouted) == ("normal", 0, "said to b, nothing of mine in it")
 
 
 async def test_a_turn_repaired_by_a_send_after_the_refusal_and_never_closed_is_not_an_invalid_turn(sb, coop, capsys):

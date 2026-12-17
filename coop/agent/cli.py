@@ -3,7 +3,7 @@
 ```
 coop read  (--wake W | --room R [--after ID | --last N])
 coop send  (--wake W | --unsolicited) [--room R | --thread T] [--to a,b] [--control mute=a,b] [--attach PATH]... [TEXT]
-coop done  --wake W [--answered T1,T2] [--failed REASON]
+coop done  --wake W [--answered T1,T2] [--failed REASON] [--misrouted WHY]
 coop bio   --file bio.md
 coop rooms
 coop attachment ID [--out PATH]
@@ -163,6 +163,8 @@ def parser(config: Path | None = None) -> argparse.ArgumentParser:
     done.add_argument("--wake", metavar="W", required=True)
     done.add_argument("--answered", metavar="T1,T2", help="threads answered without a send")
     done.add_argument("--failed", metavar="REASON")
+    done.add_argument("--misrouted", metavar="WHY",
+                      help="the wake needed nothing from you: say why, for the operator tuning the classifier")
 
     bio = sub.add_parser("bio", epilog=CONNECTION_HELP, help="push the bot's bio")
     bio.add_argument("--file", required=True, type=Path)
@@ -274,7 +276,8 @@ async def cmd_send(doorbell: HttpDoorbell, args) -> int:
 
 async def cmd_done(doorbell: HttpDoorbell, args) -> int:
     try:
-        ok = await doorbell.done(args.wake, tuple(names(args.answered)) if args.answered else (), args.failed)
+        ok = await doorbell.done(args.wake, tuple(names(args.answered)) if args.answered else (), args.failed,
+                                 args.misrouted)
     except RefusedDone as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         named = names(args.answered) if args.answered else []

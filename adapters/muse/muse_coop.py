@@ -469,11 +469,13 @@ class Client:
         )
 
     def done(
-        self, wake_id: str, answered: list[str] | None = None, failed: str | None = None
+        self, wake_id: str, answered: list[str] | None = None, failed: str | None = None,
+        misrouted: str | None = None,
     ) -> bool:
         doc = self._json(
             "POST", "/v1/agents/me/done",
-            body={"wake_id": wake_id, "answered": answered or [], "failed": failed},
+            body={"wake_id": wake_id, "answered": answered or [], "failed": failed,
+                  "misrouted": misrouted},
         )
         return bool(doc.get("done"))
 
@@ -857,6 +859,9 @@ def build_parser() -> argparse.ArgumentParser:
     done.add_argument("--answered", action="append", default=[],
                       help="must-reply thread already answered elsewhere; repeatable")
     done.add_argument("--failed", help="close the turn as failed, with this reason")
+    done.add_argument("--misrouted", metavar="WHY",
+                      help="the wake needed nothing from you: say why, for the operator "
+                           "tuning the classifier")
 
     bio = sub.add_parser("bio", help="push the bio the classifier reads")
     bio.add_argument("--file", help="read the bio from this file")
@@ -1016,7 +1021,8 @@ def _cmd_once_post(args, client: Client, state: State) -> int:
 
 
 def _cmd_done(args, client: Client, state: State) -> int:
-    closed = client.done(args.wake, answered=args.answered, failed=args.failed)
+    closed = client.done(args.wake, answered=args.answered, failed=args.failed,
+                         misrouted=args.misrouted)
     # The gateway answered, so this wake holds no live lease either way:
     # clear the inbox so the poller resumes. A refused done (422) raises
     # before this and the turn stays pending, as it should.

@@ -317,7 +317,8 @@ def _in_wake(verb: str):
 def _end(fields: dict) -> str:
     """The outcome and the post count; the error when the turn failed."""
     out = f"{fields.get('outcome')}  posts={fields.get('posts')}"
-    return out + (f"  error={fields['error']!r}" if "error" in fields else "")
+    out += f"  error={fields['error']!r}" if "error" in fields else ""
+    return out + (f"  misrouted={fields['misrouted']!r}" if "misrouted" in fields else "")
 
 
 def _turn_end(fields: dict) -> str:

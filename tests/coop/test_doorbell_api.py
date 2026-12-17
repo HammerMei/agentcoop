@@ -464,6 +464,34 @@ async def test_done_closes_the_wake_once(api, sb):
     assert sb.trace.last("turn_end", bot="a").outcome == "normal"
 
 
+async def test_a_misrouted_reason_rides_the_normal_turn_end_as_one_capped_line(api, sb):
+    """The agent's verdict is recorded, not judged: a long, multi-line reason becomes
+    one trace field, and a done without one leaves no field behind."""
+    await sb.human("@a hello", "t1")
+    wake = await wake_for(api, "a")
+    await api.get("/v1/agents/me/posts", params={"wake": wake["wake_id"]}, headers=as_("a"))
+    reason = "對 mallet 說的, it's   theirs\n  not mine " + "x" * 300
+    r = await api.post("/v1/agents/me/done", headers=as_("a"),
+                       json={"wake_id": wake["wake_id"], "answered": ["t1"], "misrouted": reason})
+    assert (r.status_code, r.json()) == (200, {"done": True})
+    end = sb.trace.last("turn_end", bot="a")
+    assert end.outcome == "normal" and end.misrouted.startswith("對 mallet 說的, it's theirs not mine x")
+    assert len(end.misrouted) == 200 and "\n" not in end.misrouted
+    await sb.human("@a again", "t2")
+    wake = await wake_for(api, "a")
+    await api.get("/v1/agents/me/posts", params={"wake": wake["wake_id"]}, headers=as_("a"))
+    await api.post("/v1/agents/me/done", headers=as_("a"), json={"wake_id": wake["wake_id"], "answered": ["t2"], "misrouted": "  "})
+    assert "misrouted" not in sb.trace.last("turn_end", bot="a").fields
+
+
+async def test_a_mistyped_misrouted_is_400_before_anything_moves(api, sb):
+    await sb.human("@a hello", "t1")
+    wake = await wake_for(api, "a")
+    r = await api.post("/v1/agents/me/done", headers=as_("a"), json={"wake_id": wake["wake_id"], "misrouted": 5})
+    assert (r.status_code, r.json()["error"]) == (400, "done: misrouted must be a str")
+    assert sb.trace.last("turn_end", bot="a") is None
+
+
 async def test_a_done_that_leaves_a_must_reply_thread_uncovered_is_422_and_the_lease_stays_live(api, sb):
     """The room enforces: the refusal carries the threads; the lease is untouched, so a
     second done that covers them is the one that closes the turn, and a ``failed`` after
