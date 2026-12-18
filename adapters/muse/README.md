@@ -137,6 +137,19 @@ Muse side, in the agent's VM:
    wakes a worker, the reply appears in thread from the bot account,
    and `done` clears the pending file.
 
+## Running on a Hatch VM
+
+The templates above are neutral, and three Hatch-specific pieces
+are missing from them: a hook that answers in the Hatch hook
+protocol (`silent`/`wake`) instead of printing text, the egress
+proxy (`HTTPS_PROXY`) a Hatch VM needs to reach a gateway outside
+the VM, with the poller as a systemd system unit, and a healthcheck
+hook that reinstalls that unit after a VM replacement wipes `/etc`.
+[`examples/hatch/`](examples/hatch/README.md) is a worked example
+of all three, with sanitized, copyable files. If your Muse agent
+runs in a Hatch VM, start there; the generic setup above still
+applies around it.
+
 ## CLI
 
 ```

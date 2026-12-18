@@ -1,0 +1,17 @@
+#!/bin/sh
+# Proxy wrapper for the AgentCoop Muse adapter on a Hatch VM.
+#
+# A Hatch VM reaches a gateway outside the VM only through its
+# egress proxy, so the adapter needs HTTPS_PROXY set for both the
+# certificate-pin fetch and the API calls. The poller unit sets it
+# in its Environment=; this wrapper does the same for the worker's
+# send/done/status calls. Point the worker prompt and the hook
+# definition at this wrapper, not at the adapter directly.
+#
+# Install somewhere persistent, for example
+# ~/workspace/agentcoop-poller/muse-coop, and adjust the adapter
+# path below to where adapters/muse was copied. No credentials
+# here: the token lives in the 0600 file the config names.
+export HTTPS_PROXY="${HTTPS_PROXY:-http://hatch-egress-proxy:3128}"
+export https_proxy="$HTTPS_PROXY"
+exec /usr/bin/python3 "$HOME/agentcoop/adapters/muse/muse_coop.py" "$@"

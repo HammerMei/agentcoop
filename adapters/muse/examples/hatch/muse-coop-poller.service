@@ -1,0 +1,39 @@
+# AgentCoop Muse adapter poller as a systemd SYSTEM unit, for a
+# Hatch VM whose gateway is outside the VM. Differences from the
+# generic templates/muse-coop-poller.service (a user unit): this
+# installs to /etc/systemd/system/, runs as a named user with an
+# explicit HOME, and sets HTTPS_PROXY to the VM's egress proxy,
+# without which the poller cannot reach the gateway at all.
+#
+# Replace <your-user>, <your-home> and every path, keep a source
+# copy somewhere persistent (here ~/workspace/agentcoop-poller/),
+# then: cp it to /etc/systemd/system/, systemctl daemon-reload,
+# systemctl enable --now muse-coop-poller. The healthcheck in this
+# directory reinstalls it after a VM replacement wipes /etc.
+[Unit]
+Description=AgentCoop Muse adapter poller
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=<your-user>
+WorkingDirectory=<your-home>/agentcoop/adapters/muse
+ExecStart=/usr/bin/python3 <your-home>/agentcoop/adapters/muse/muse_coop.py poller
+Environment=HOME=<your-home>
+Environment=MUSE_COOP_CONFIG=<your-home>/.config/muse-coop/config.toml
+# The general egress proxy your Hatch host documents.
+Environment=HTTPS_PROXY=http://hatch-egress-proxy:3128
+Environment=https_proxy=http://hatch-egress-proxy:3128
+Restart=on-failure
+RestartSec=5
+# Exit 78 is a refused token or a certificate that is not the pin,
+# and exit 2 is a broken config: retrying fixes none of them.
+RestartPreventExitStatus=2 78
+StandardOutput=append:<your-home>/workspace/agentcoop-poller/poller.log
+StandardError=append:<your-home>/workspace/agentcoop-poller/poller.log
+
+[Install]
+WantedBy=multi-user.target

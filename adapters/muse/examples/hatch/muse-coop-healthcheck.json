@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "muse-coop-healthcheck",
+  "enabled": true,
+  "script_path": "~/hooks/scripts/muse-coop-healthcheck.sh",
+  "prompt": "The AgentCoop Muse poller (muse-coop-poller.service) is still not active after the healthcheck tried to recover it. Investigate: check systemctl status muse-coop-poller.service, the tail of ~/workspace/agentcoop-poller/poller.log and healthcheck.log, and ~/workspace/agentcoop-poller/muse-coop status. Fix what you can within existing authorization (restart the service, correct config paths). Never print the token. Report to your owner what happened and whether the poller is back; if exit 78 (refused token or certificate mismatch), say so plainly and do not restart-loop.",
+  "poll_interval_secs": 120,
+  "script_timeout_secs": 600,
+  "delivery": {
+    "surface": "main"
+  },
+  "presentation_locale": "en-US"
+}
