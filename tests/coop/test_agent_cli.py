@@ -176,6 +176,37 @@ async def test_the_connection_file_named_by_config_carries_the_whole_connection(
         assert capsys.readouterr().err.startswith(f"[ERROR] {tmp_path / 'missing.toml'}: ")
 
 
+def test_room_models_reads_the_rooms_tables_in_file_order_and_refuses_a_bad_one(tmp_path, capsys, monkeypatch):
+    from coop.agent.cli import AGENT_TOML, room_models
+    from coop.agent.run import model_for
+    monkeypatch.setattr("coop.agent.cli.AGENT_TOML", tmp_path / "no-default.toml")
+    assert room_models() == () and not (tmp_path / "no-default.toml").exists()  # no default file: no rules, no error
+    assert AGENT_TOML  # the real default is untouched by the test
+    path = tmp_path / "agent.toml"
+    path.write_text('[connection]\ngateway = "https://g:7474"\ntoken = "t"\n\n'
+                    '[rooms."mm:dev-*"]\nmodel = "opus"\n\n[rooms."*"]\nmodel = "sonnet"\n')
+    models = room_models(path)
+    assert [m for _, m in models] == ["opus", "sonnet"]
+    assert model_for(models, "mm:dev-coop") == "opus" and model_for(models, "mm:nest") == "sonnet"
+    path.write_text('[connection]\ngateway = "https://g:7474"\ntoken = "t"\n')
+    assert room_models(path) == ()  # a file without the table
+    with pytest.raises(SystemExit):  # a file the operator named must be there, COOP_* variables or not
+        room_models(tmp_path / "missing.toml")
+    assert capsys.readouterr().err.startswith(f"[ERROR] {tmp_path / 'missing.toml'}: ")
+    path.write_text('[rooms."mm:nest"\nmodel = "opus"\n')  # malformed: refused here, not read as "no rules"
+    with pytest.raises(SystemExit):
+        room_models(path)
+    assert capsys.readouterr().err.startswith(f"[ERROR] {path}: ")
+    path.write_text('[rooms."mm:nest"]\nmodel = 3\n')
+    with pytest.raises(SystemExit):
+        room_models(path)
+    assert 'needs model = "<id>"' in capsys.readouterr().err
+    path.write_text('[rooms."mm:[nest"]\nmodel = "opus"\n')
+    with pytest.raises(SystemExit):
+        room_models(path)
+    assert capsys.readouterr().err.startswith(f'[ERROR] {path}: [rooms."mm:[nest"]: ')
+
+
 async def test_read_by_room_prints_the_posts_after_the_cursor(sb, coop, capsys):
     await sb.human("news")
     assert await coop("read", "--room", "team") == 0

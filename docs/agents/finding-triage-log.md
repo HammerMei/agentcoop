@@ -2841,3 +2841,26 @@ no chain. Gated `cheap`.
 Clean: "Didn't find any major issues", Reviewed commit = head.
 
 Cost: two rounds, ~25 min of waiting, one finding (a test), fixed before it was read.
+## PR #291 — a model per room for the agent CLI
+
+### Codex round 1 (`6bcae6d`)
+
+One inline finding, P2; the security review did not start (credits). `chain-check.py`:
+no chain (first round). Gated `silent` + `cheap`; nothing scored, no blind rater.
+
+- C1 (`coop/agent/cli.py` `room_models`) a malformed or missing `--config` file was read
+  as "no rules" on the assumption that `defaults()` had already exited on it — but
+  `defaults()` does not open the file when the four `COOP_*` variables cover the
+  connection, so the agent would run on the CLI's default model with no word said.
+  True (read `defaults()`: the early return is the first branch); silent; the fix is the
+  same two `except` arms `defaults()` has. My rank agrees with P2: a misconfiguration
+  that fails quietly, on a path an operator can reach by setting the variables and
+  naming a file. **FIX**: `room_models` reports a malformed file and a named file that is
+  missing, as `defaults()` does; a missing default file is still no rules. Test pins
+  all three.
+
+### Codex round 2 (`c4db222`)
+
+Clean: "Didn't find any major issues", Reviewed commit = head, no inline threads.
+
+Cost: two rounds, ~35 min of waiting, one finding, fixed.

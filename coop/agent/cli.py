@@ -40,7 +40,7 @@ import tomllib
 from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn
 from urllib.parse import urlsplit
 
 import httpx
@@ -60,6 +60,9 @@ from ..room.platform import RefusedAttachment, RefusedPost
 from ..room.prompt import one_line, render_hint
 from .adapters import ADAPTERS
 from .client import HttpDoorbell
+
+if TYPE_CHECKING:
+    from .run import RoomModels
 
 PROG = "coop"
 
@@ -102,6 +105,44 @@ def defaults(config: Path | None = None) -> dict[str, str]:
         if key not in found and isinstance(section.get(key), (str, int, float)):
             found[key] = str(section[key])
     return found
+
+
+def room_models(config: Path | None = None) -> RoomModels:
+    """``[rooms."<pattern>"] model = "<id>"`` tables of the connection file, in file order:
+    which model the CLI runs in which room (``coop agent run`` and ``once``). Patterns
+    are the gateway's room patterns, matched against the room handle, first match wins,
+    so one rule per naming convention (``"mm:dev-*"``) serves rooms made after the agent
+    started. A file without the table, or no file, means the CLI's own default everywhere."""
+    from ..room_pattern import InvalidRoomPattern, RoomPattern
+
+    path = AGENT_TOML if config is None else config
+    # errors are handled here, not left to ``defaults``: that does not open the file when
+    # the four COOP_* variables cover the connection (Codex r1 on #291)
+    try:
+        table = tomllib.loads(path.read_text()).get("rooms", {})
+    except OSError as exc:
+        if config is not None:  # a file the operator named must be there
+            print(f"[ERROR] {path}: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
+        return ()  # no default file: no rules
+    except tomllib.TOMLDecodeError as exc:
+        print(f"[ERROR] {path}: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    if not isinstance(table, dict):
+        print(f"[ERROR] {path}: [rooms] must be a table of tables", file=sys.stderr)
+        raise SystemExit(1)
+    rules = []
+    for pattern, entry in table.items():
+        model = entry.get("model") if isinstance(entry, dict) else None
+        if not isinstance(model, str) or not model:
+            print(f"[ERROR] {path}: [rooms.\"{pattern}\"] needs model = \"<id>\"", file=sys.stderr)
+            raise SystemExit(1)
+        try:
+            rules.append((RoomPattern(pattern), model))
+        except InvalidRoomPattern as exc:
+            print(f"[ERROR] {path}: [rooms.\"{pattern}\"]: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
+    return tuple(rules)
 
 
 def config_flag(argv: list[str] | None) -> Path | None:
@@ -415,9 +456,10 @@ async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
     state = args.state or default_state(args.kind, args.gateway, args.token)
     # absolute: the command runs in ``--workdir``, and the rules path is passed to it
     state, workdir = state.expanduser().resolve(), args.workdir.expanduser().resolve()
+    models = room_models(args.config)
     loop = asyncio.get_running_loop()
     if args.what == "once":
-        once = Once(doorbell, adapter, state, workdir, env)
+        once = Once(doorbell, adapter, state, workdir, env, models=models)
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, once.stop)
         return await once.run(args.room, args.text, history=args.history, timeout=args.timeout)
@@ -426,10 +468,11 @@ async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, bio.stop)
         return await bio.run(timeout=args.timeout)
-    runner = Runner(doorbell, adapter, state, workdir, env)
+    runner = Runner(doorbell, adapter, state, workdir, env, models=models)
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, runner.stop)
-    print(f"coop agent run: {adapter.kind} ({adapter.program}) in {runner.workdir}, state in {runner.state_dir}",
+    rules = f", {len(models)} room model rule{'s' if len(models) != 1 else ''}" if models else ""
+    print(f"coop agent run: {adapter.kind} ({adapter.program}) in {runner.workdir}, state in {runner.state_dir}{rules}",
           file=sys.stderr)
     if plain_http_off_loopback(args.gateway):
         print(f"[WARNING] {args.gateway} is plain http off loopback: the token travels in clear on the wire. "

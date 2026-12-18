@@ -38,6 +38,7 @@ import httpx
 
 from ..errors import DoorbellError
 from ..room.model import Post, Wake
+from ..room_pattern import RoomPattern
 from .adapters import Adapter, Turn
 from .client import HttpDoorbell
 
@@ -62,6 +63,9 @@ class Runner:
     # What the child needs: the connection as ``COOP_*`` and a directory with ``coop``
     # on ``PATH``, so the bare ``coop read --wake …`` the wake text names works.
     env: dict[str, str] = field(default_factory=dict)
+    # ``[rooms."<pattern>"] model`` from the connection file, in file order: the first
+    # pattern matching the wake's room names the model; none, the CLI's own default
+    models: RoomModels = ()
     rules_version: int = -1
     sessions: dict[str, str] = field(default_factory=dict)
     stopping: bool = False
@@ -283,7 +287,7 @@ class Runner:
             await self._done(wake, STOPPED)
             return
         session, first = self._session_for(wake)
-        turn = Turn(wake_text(wake), self.rules, session, first)
+        turn = Turn(wake_text(wake), self.rules, session, first, model_for(self.models, wake.room))
         try:
             command = self.adapter.command(turn)
         except OSError as exc:
@@ -410,6 +414,7 @@ class Once:
     state_dir: Path
     workdir: Path
     env: dict[str, str] = field(default_factory=dict)
+    models: RoomModels = ()  # as on :class:`Runner`; the bio command, in no room, never uses them
     _process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _fetch: asyncio.Task | None = field(default=None, repr=False)
     _stopped: bool = field(default=False, repr=False)
@@ -423,7 +428,7 @@ class Once:
         try:
             posts = await self._fetched(self._context(room, history, rules))
             session = None if self.adapter.new_session is None else self.adapter.new_session()
-            process = await self._started(Turn(task_text(room, task, posts), rules, session, True))
+            process = await self._started(Turn(task_text(room, task, posts), rules, session, True, model_for(self.models, room)))
             output, timed_out = await _output(process, timeout)
             self._process = None
             return self._verdict(process, output, timed_out, timeout)
@@ -491,6 +496,19 @@ class Once:
             self._fetch.cancel()
         if self._process is not None:
             asyncio.ensure_future(_end_group(self._process))
+
+
+RoomModels = tuple[tuple["RoomPattern", str], ...]
+
+
+def model_for(models: RoomModels, room: str) -> str | None:
+    """The model the first matching ``[rooms."<pattern>"]`` rule names for ``room`` (a
+    handle, as ``coop rooms`` shows it), or ``None`` for the CLI's own default. First
+    match wins, as the gateway's room rules do."""
+    for pattern, model in models:
+        if pattern.matches(room):
+            return model
+    return None
 
 
 def task_text(room: str, task: str, posts: list[Post]) -> str:

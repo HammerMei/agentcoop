@@ -45,6 +45,29 @@ def test_claude_names_its_session_on_the_first_turn_and_resumes_it_after(tmp_pat
     assert claude.session_in("not json") is None and claude.session_in(json.dumps({"result": "x"})) is None
 
 
+def test_a_rooms_model_goes_on_the_command_line_of_every_cli_and_none_means_the_clis_own_default(tmp_path):
+    rules = tmp_path / "rules.md"
+    rules.write_text("be brief")
+    claude, opencode, codex = (ADAPTERS[k](k) for k in ("claude", "opencode", "codex"))
+    assert claude.command(Turn("hi", rules, "s1", True, model="opus"))[-3:] == ["--model", "opus", "hi"]
+    assert opencode.command(Turn("hi", rules, None, True, model="anthropic/claude-opus-4"))[:6] == \
+        ["opencode", "run", "--standalone", "--model", "anthropic/claude-opus-4", "--format"]
+    first = codex.command(Turn("hi", rules, None, True, model="gpt-5"))
+    later = codex.command(Turn("again", rules, "t1", False, model="gpt-5"))
+    assert first[-3:] == ["--model", "gpt-5", first[-1]] and later[:3] == ["codex", "exec", "resume"] and "--model" in later
+    for adapter in (claude, opencode, codex):
+        assert "--model" not in adapter.command(Turn("hi", rules, "s1", True))  # no rule: the CLI's own default
+
+
+def test_the_first_matching_room_rule_names_the_model_and_no_match_is_none():
+    from coop.agent.run import model_for
+    from coop.room_pattern import RoomPattern
+    models = ((RoomPattern("mm:dev-*"), "opus"), (RoomPattern("mm:dm:*"), "haiku"), (RoomPattern("*"), "sonnet"))
+    assert model_for(models, "mm:dev-coop") == "opus" and model_for(models, "mm:dm:hammer.mei:glin") == "haiku"
+    assert model_for(models, "mm:nest") == "sonnet" and model_for(models[:2], "mm:nest") is None
+    assert model_for((), "mm:dev-coop") is None
+
+
 def test_opencode_lets_the_cli_name_the_session_and_resumes_it_with_the_rules_in_the_message(tmp_path):
     rules = tmp_path / "rules.md"
     rules.write_text("the rules")
@@ -593,6 +616,25 @@ async def test_once_runs_the_task_with_the_rooms_newest_posts_in_a_fresh_session
     assert not (tmp_path / "state" / "sessions.json").exists()  # nothing kept: the next task is fresh too
     out, err = capsys.readouterr()
     assert json.loads(out)["result"] == "ran" and "[ERROR]" not in err
+
+
+async def test_run_and_once_pass_the_rooms_model_to_the_command_by_the_first_matching_rule(served, tmp_path):
+    from coop.agent.run import RoomModels
+    from coop.room_pattern import RoomPattern
+    sb, doorbell, url = served
+    models: RoomModels = ((RoomPattern("te*"), "opus"), (RoomPattern("*"), "sonnet"))
+    once = once_for(doorbell, url, tmp_path, "echo")
+    once.models = models
+    assert await once.run("team", "say hello", history=0) == 0
+    argv = json.loads((tmp_path / "echo" / "argv.json").read_text())
+    assert argv[argv.index("--model") + 1] == "opus"
+    once.models = models[1:]  # "te*" gone: the catch-all names sonnet
+    assert await once.run("team", "say hello", history=0) == 0
+    argv = json.loads((tmp_path / "echo" / "argv.json").read_text())
+    assert argv[argv.index("--model") + 1] == "sonnet"
+    once.models = ()  # no rule at all: the CLI's own default
+    assert await once.run("team", "say hello", history=0) == 0
+    assert "--model" not in json.loads((tmp_path / "echo" / "argv.json").read_text())
 
 
 async def test_once_with_no_history_reads_nothing_and_says_so_in_the_prompt(served, tmp_path):

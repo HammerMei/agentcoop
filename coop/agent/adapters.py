@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -24,6 +24,7 @@ class Turn:
     rules: Path  # the room-rules document, written by the utility
     session: str | None  # the room's session or thread id (``None``: the CLI names it on this first turn)
     first: bool  # no turn has run in this session yet
+    model: str | None = None  # the model the room's rule names (``[rooms."…"] model``); None: the CLI's own default
 
 
 @dataclass(frozen=True)
@@ -45,8 +46,14 @@ class Adapter:
 
     def command(self, turn: Turn) -> list[str]:
         if self.rules_in_text:
-            turn = Turn(f"{turn.rules.read_text()}\n\n---\n\n{turn.text}", turn.rules, turn.session, turn.first)
+            turn = replace(turn, text=f"{turn.rules.read_text()}\n\n---\n\n{turn.text}")
         return self.argv(self.program, turn)
+
+
+def _model(turn: Turn) -> list[str]:
+    """``--model <id>`` when the room's rule names one: the spelling all three CLIs take
+    (``claude --model``, ``opencode run --model``, ``codex exec --model``)."""
+    return ["--model", turn.model] if turn.model else []
 
 
 def _claude_argv(program: str, turn: Turn) -> list[str]:
@@ -58,7 +65,7 @@ def _claude_argv(program: str, turn: Turn) -> list[str]:
     # [help] ``--dangerously-skip-permissions`` is bypass mode (design §3.4).
     session = ["--session-id", str(turn.session)] if turn.first else ["-r", str(turn.session)]
     return [program, "-p", "--output-format", "json", "--append-system-prompt-file", str(turn.rules),
-            "--system-prompt-snapshot", "off", "--dangerously-skip-permissions", *session, turn.text]
+            "--system-prompt-snapshot", "off", "--dangerously-skip-permissions", *session, *_model(turn), turn.text]
 
 
 def _claude_session_in(stdout: str) -> str | None:
@@ -82,7 +89,7 @@ def _opencode_argv(program: str, turn: Turn) -> list[str]:
     # ``--auto``: bypass mode. The rules travel in the message: an agent entry with the
     # rules as its ``system`` is not verified for ``run`` (design §3.4).
     session = [] if turn.first else ["--session", str(turn.session)]
-    return [program, "run", "--standalone", *session, "--format", "json", "--auto", turn.text]
+    return [program, "run", "--standalone", *session, *_model(turn), "--format", "json", "--auto", turn.text]
 
 
 def _opencode_session_in(stdout: str) -> str | None:
@@ -104,7 +111,7 @@ def _codex_argv(program: str, turn: Turn) -> list[str]:
     # writes nothing into the working directory (an ``AGENTS.md`` there is the owner's).
     # [help] ``--dangerously-bypass-approvals-and-sandbox`` is bypass mode;
     # ``--skip-git-repo-check`` lets a working directory outside a repository run.
-    flags = ["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"]
+    flags = ["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", *_model(turn)]
     if turn.first:
         return [program, "exec", *flags, turn.text]
     return [program, "exec", "resume", *flags, str(turn.session), turn.text]
