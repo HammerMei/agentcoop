@@ -109,6 +109,8 @@ class ControlServer:
             return _hold(service, cmd, request)
         if cmd == "posts":
             return await _posts(service, request)
+        if cmd == "classify":
+            return await _classify(service, request)
         if cmd == "reload":
             try:
                 notes = await service.reload(load(self.config_path))
@@ -137,6 +139,17 @@ async def _posts(service: Service, request: dict) -> dict:
     room, ids = str(request.get("room", "")), [str(i) for i in request.get("ids") or []]
     try:
         return _ok(await service.post_texts(room, ids))
+    except KeyError as exc:
+        return _error(str(exc.args[0]))
+
+
+async def _classify(service: Service, request: dict) -> dict:
+    """``coop debug classify``: the classifier's view of one post, and Jev's scores."""
+    try:
+        return _ok(await service.classify_post(
+            str(request.get("room", "")), str(request.get("post", "")),
+            model=str(request["model"]) if request.get("model") else None,
+            ask_addressed=bool(request.get("ask_addressed", True)), dry_run=bool(request.get("dry_run", False))))
     except KeyError as exc:
         return _error(str(exc.args[0]))
 

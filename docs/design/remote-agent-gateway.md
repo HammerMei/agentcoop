@@ -270,6 +270,12 @@ per-watcher notification does. This covers the one transport in this increment.
 A push transport (MCP Events, A2A) gives the gateway no periodic request, so
 liveness for those is decided with them.
 
+Asking the classifier again: `coop debug classify <handle> <post-id> [--model ID] [--no-addressed] [--dry-run]`
+rebuilds the request a live decision builds for a post the room still holds (the thread before
+the post; the bios and the people as they are now), prints the state Jev sees and its
+probability for every bot — the addressed ones too, which a live decision never asks about —
+and what the room's threshold would add. The room's own decision on the post stands.
+
 Reading what happened: `coop debug conversation <handle> <from> <to> [--by post|turn|time] [--json]`
 prints one room's window — each post with its text, the classifier's decision on
 it (who it added, each bot's reason, the turn each added bot got), each turn from

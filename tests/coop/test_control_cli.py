@@ -15,8 +15,10 @@ import yaml
 from coop import cli, paths
 from coop.config import load
 from coop.control import ControlServer, send_command
+from coop.room.classifier_jev import JevClassifier
 from coop.room.gateway import AgentState
 
+from .helpers import JevStub
 from .test_service import CONFIG, connector, service, settle
 
 
@@ -302,3 +304,94 @@ def test_config_add_agent_takes_a_password_file_in_place_of_a_token(tmp_path, ca
     for argv in (head, head + ["--bot-token-file", "t", "--bot-password-file", "p"]):  # neither, both: usage errors
         with pytest.raises(SystemExit):
             cli.main(argv)
+
+
+JEV_CONFIG = CONFIG + """
+classifier:
+  kind: jev
+  api_key_file: jev.key
+"""
+
+
+@pytest.fixture
+async def jev_daemon(tmp_path, monkeypatch):
+    """The daemon with a Jev classifier configured and the Jev calls answered by a stub."""
+    fc = connector()
+    (tmp_path / "jev.key").write_text("jev-key\n")
+    svc = service(tmp_path, fc, JEV_CONFIG)
+    stub = JevStub({"a_bot": 0.93, "b_bot": 0.57, "x_bot": 0.12})
+    calls = []
+
+    def jev(config, room, model, ask_addressed):
+        calls.append((room, model, ask_addressed))
+        return JevClassifier("jev-key", room, model=model or config.classifier.model, threshold=config.classifier.threshold,
+                             transport=stub.transport, ask_addressed=ask_addressed)
+
+    svc._jev_factory = jev
+    (tmp_path / "config.yaml").write_text(JEV_CONFIG)
+    await svc.start(listen=False)
+    socket = short_socket()
+    control = ControlServer(svc, socket, tmp_path / "config.yaml", lambda: None)
+    await control.start()
+    monkeypatch.setattr(paths, "SOCKET_FILE", socket)
+    yield svc, fc, control, stub, calls
+    await control.stop()
+    await svc.stop()
+    shutil.rmtree(socket.parent, ignore_errors=True)
+
+
+async def test_classify_rebuilds_the_request_for_a_held_post_and_scores_the_addressed_bot_too(jev_daemon):
+    svc, fc, control, stub, calls = jev_daemon
+    root = await fc.human("c1", "H", "earlier in the thread")
+    post = await fc.human("c1", "H", "@a_bot what is the plan?", thread=root.id)
+    later = await fc.human("c1", "G", "a later reply the classifier never saw", thread=root.id)
+    await settle()
+    answer = await send_command(control.socket_path, {"cmd": "classify", "room": "fake:team", "post": post.id})
+    assert answer["ok"], answer
+    data = answer["data"]
+    assert data["post"] == post.id and data["author"] == "H" and data["addressed"] == ["a_bot"]
+    assert "@a_bot what is the plan?" in data["state"] and "earlier in the thread" in data["state"]
+    assert later.text not in data["state"]  # the thread as it stood before the post, not as it stands now
+    assert data["probabilities"] == {"a_bot": 0.93, "b_bot": 0.57, "x_bot": 0.12} and data["served"] == "jev-1.14.0"
+    assert data["would_add"] == ["b_bot"]  # a_bot is addressed: it replies anyway, whatever its score
+    assert calls == [("fake:team", None, True)] and set(stub.requests[-1]["questions"]) == {"speak_a_bot", "speak_b_bot", "speak_x_bot"}
+    again = await send_command(control.socket_path, {"cmd": "classify", "room": "fake:team", "post": post.id,
+                                                      "model": "jev-1.16.0", "ask_addressed": False})
+    assert again["data"]["model"] == "jev-1.16.0" and "a_bot" not in again["data"]["probabilities"]
+    assert calls[-1] == ("fake:team", "jev-1.16.0", False)
+
+
+async def test_classify_dry_run_sends_nothing_and_a_post_the_room_no_longer_holds_is_refused(jev_daemon):
+    svc, fc, control, stub, calls = jev_daemon
+    post = await fc.human("c1", "H", "hello bots")
+    await settle()
+    dry = await send_command(control.socket_path, {"cmd": "classify", "room": "fake:team", "post": post.id, "dry_run": True})
+    assert dry["ok"] and "hello bots" in dry["data"]["state"] and "probabilities" not in dry["data"] and calls == []
+    gone = await send_command(control.socket_path, {"cmd": "classify", "room": "fake:team", "post": "m-gone"})
+    assert not gone["ok"] and "no longer holds post 'm-gone'" in gone["error"]
+    refused = await send_command(control.socket_path, {"cmd": "classify", "room": "fake:zzz", "post": post.id})
+    assert not refused["ok"] and "no hosted room" in refused["error"]
+
+
+async def test_classify_on_a_gateway_without_jev_is_refused_after_the_state(daemon):
+    svc, fc, control, _, _ = daemon
+    post = await fc.human("c1", "H", "hello bots")
+    await settle()
+    answer = await send_command(control.socket_path, {"cmd": "classify", "room": "fake:team", "post": post.id})
+    assert not answer["ok"] and "kind 'cli'" in answer["error"]
+    dry = await send_command(control.socket_path, {"cmd": "classify", "room": "fake:team", "post": post.id, "dry_run": True})
+    assert dry["ok"] and "hello bots" in dry["data"]["state"]
+
+
+async def test_the_cli_prints_the_state_then_every_bot_scored_highest_first(jev_daemon, capsys):
+    svc, fc, control, stub, calls = jev_daemon
+    post = await fc.human("c1", "H", "@a_bot what is the plan?")
+    await settle()
+    assert await asyncio.to_thread(cli.main, ["debug", "classify", "fake:team", post.id]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == f"# the state the classifier sees for post {post.id} by H in thread {post.id}"
+    assert any(line.startswith("New post:") for line in out)
+    assert out[-3:] == ["  a_bot            0.93  addressed: replies anyway",
+                        "  b_bot            0.57  add",
+                        "  x_bot            0.12  -"]
+    assert "model jev-latest (served jev-1.14.0)  threshold 0.5" in out

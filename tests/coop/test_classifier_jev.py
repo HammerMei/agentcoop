@@ -20,6 +20,14 @@ def request(addressed=(), author="H"):
                               people=(Person(Member("H", "owner", "Hank"), ("a",)),))
 
 
+async def test_ask_addressed_puts_the_addressed_bots_in_the_questions_too_for_the_debug_command():
+    stub = JevStub({"a": 0.95, "b": 0.4})
+    classifier = JevClassifier("key-1", "team", transport=stub.transport, ask_addressed=True)
+    probabilities, served, error = await classifier.probabilities(request(addressed=("a",)))
+    assert error is None and served == "jev-1.14.0" and probabilities == {"a": 0.95, "b": 0.4, "c": 0.0}
+    assert set(stub.requests[0]["questions"]) == {"speak_a", "speak_b", "speak_c"}
+
+
 async def test_one_yes_no_question_per_unaddressed_bot_with_the_state_and_the_model_and_the_key_in_the_header():
     stub = JevStub({"b": 0.91, "c": 0.12})
     classifier = JevClassifier("key-1", "team", model="jev-1.14.0", threshold=0.6, transport=stub.transport)

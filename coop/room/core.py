@@ -756,6 +756,12 @@ class RoomCore:
     def _all_addressed(self, post: Post) -> tuple[str, ...]:
         return tuple(b for b in self._bots_in_room() if post.addresses(b) and b != post.author)
 
+    def classifier_request(self, post: Post) -> ClassifierRequest:
+        """What the classifier is asked about ``post``, built as a live decision builds
+        it (``coop debug classify``): the thread as it stood before the post, the bots
+        and the people as the room holds them now."""
+        return self._request(post, self._all_addressed(post))
+
     def _request(self, post: Post, addressed: tuple[str, ...]) -> ClassifierRequest:
         history = self.platform.thread_posts(post.thread, newest_first=True)
         history = [p for p in history if p.position < post.position]  # on replay the room already holds newer posts
