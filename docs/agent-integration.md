@@ -383,6 +383,27 @@ supported.
 utility drops the stored session before running the command, so your CLI sees a
 first turn.
 
+### A model per room
+
+Beside `[connection]`, the connection file may name which model the CLI runs
+in which room:
+
+```toml
+[rooms."mm:dev-*"]
+model = "opus"
+
+[rooms."*"]
+model = "sonnet"
+```
+
+Each key is a room pattern, as the gateway's `rooms:` rules use them, matched
+against the room handle; the first match wins; a room no rule matches runs the
+CLI's own default. The utility passes the value as `--model` to `claude`,
+`opencode run` and `codex exec` on every turn in that room (`coop agent run`)
+and on `coop agent once --room`. A naming convention for rooms is then enough:
+a room created tomorrow under `mm:dev-` gets the same model with no change to
+the file and no restart. The bio command runs in no room and never takes one.
+
 ### What `generic` would look like (proposed, #274)
 
 ```toml

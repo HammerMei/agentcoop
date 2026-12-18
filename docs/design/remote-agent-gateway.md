@@ -603,7 +603,8 @@ Working directory and credentials are the owner's, as today's `agents:` entries.
 How the utility runs, `coop agent run`:
 
 - Its connection is the agent CLI's (`--gateway`, `--token`, `--fingerprint`,
-  `--transfer-timeout`, or their `COOP_*` variables), and `~/.coop/agent.toml`
+  `--transfer-timeout`, or their `COOP_*` variables; `[rooms."<pattern>"] model`
+  tables name the model per room, first match wins), and `~/.coop/agent.toml`
   holds the same four as defaults, so neither the operator's shell nor a service
   unit carries the token on a command line. `--config FILE` names another such
   file: two agents on one host each run with their own, and a file named must be
