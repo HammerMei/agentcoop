@@ -322,7 +322,11 @@ def _end(fields: dict) -> str:
     """The outcome and the post count; the error when the turn failed."""
     out = f"{fields.get('outcome')}  posts={fields.get('posts')}"
     out += f"  error={fields['error']!r}" if "error" in fields else ""
-    return out + (f"  misrouted={fields['misrouted']!r}" if "misrouted" in fields else "")
+    if "misrouted" in fields:
+        out += f"  misrouted={fields['misrouted']!r}"
+    if "misrouted_ignored" in fields:
+        out += f"  misrouted_ignored={fields['misrouted_ignored']}"
+    return out
 
 
 def _turn_end(fields: dict) -> str:

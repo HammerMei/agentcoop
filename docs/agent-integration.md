@@ -75,7 +75,10 @@ Whatever way in you choose, each wake is the same sequence:
    or by you in an earlier turn), or if the classifier picked you for it and it
    needed nothing from you: then say why in `misrouted`, one line, and post
    nothing. The gateway records it on the turn's trace for the operator who
-   tunes the classifier, and judges nothing by it. Otherwise the gateway refuses
+   tunes the classifier, and judges nothing by it; on a wake that was not a
+   classifier pick (an @mention, the catch-up) it drops the verdict and notes
+   that on the trace, since that wake is not the classifier's to answer for.
+   Otherwise the gateway refuses
    the `done` where the room enforces, names the thread, and the turn stays open.
 
 Everything above must finish before `lease_expires_at`: the room's

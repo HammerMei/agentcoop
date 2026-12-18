@@ -1294,7 +1294,9 @@ class RoomCore:
         :class:`RefusedDone` where the room enforces and a must-reply thread has no reply
         and is not in ``answered``: the turn stays open for a ``done`` that covers it.
         ``misrouted`` is the agent's own verdict that the wake needed nothing from it, in
-        its words: recorded on the normal ``turn_end`` and judged by nothing here."""
+        its words: recorded on the normal ``turn_end`` of a ``picked`` wake and judged by
+        nothing here. On any other wake it is dropped and the trace says so: a wake an
+        @mention or the catch-up issued is not the classifier's to answer for."""
         async with self._lock:
             return await self._done(bot, wake_id, answered, failed, misrouted)
 
@@ -1333,7 +1335,11 @@ class RoomCore:
             return True
         self._commit(run, covered)
         self._count_turn_rules(run)
-        verdict = {"misrouted": misrouted} if misrouted else {}
+        verdict: dict = {}
+        if misrouted and run.wake.source == "picked":
+            verdict["misrouted"] = misrouted
+        elif misrouted:
+            verdict["misrouted_ignored"] = run.wake.source  # the agent's verdict on a wake that was not a pick
         self._finish(run, "normal", answered=sorted(covered), **verdict)
         return True
 

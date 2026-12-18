@@ -159,6 +159,16 @@ def test_a_cut_short_line_is_skipped_and_counted_a_zoned_time_refused_and_the_lo
         parse_when("2026-12-11T19:27+02:00", date(2026, 12, 12))
 
 
+def test_a_dropped_misrouted_verdict_shows_as_ignored_on_the_end_line(tmp_path):
+    path = tmp_path / "coop.log"
+    path.write_text("\n".join([
+        f"{stamp('19:00:00,000')} INFO coop.trace: turn_start gateway='coop' bot='a' source='addressed' thread='t' exempt=True delivered=['t'] wake='w-mm-lab:product-1'",
+        f"{stamp('19:00:00,200')} INFO coop.trace: turn_end gateway='coop' bot='a' wake='w-mm-lab:product-1' outcome='normal' posts=0 attachments=0 fetched=0 refused_dones=0 answered=['t'] misrouted_ignored='addressed'",
+    ]) + "\n")
+    window = read_window(path, HANDLE, at("19:00"), at("19:01"))
+    assert timeline(HANDLE, at("19:00"), at("19:01"), window, {}, {}).splitlines()[-1].endswith("  misrouted_ignored=addressed")
+
+
 def test_a_turns_misrouted_verdict_shows_on_its_end_line_in_every_form(tmp_path):
     path = tmp_path / "coop.log"
     end = TraceEvent(0.2, 1, "turn_end", {"gateway": "coop", "bot": "a", "wake": "w-mm-lab:product-1", "outcome": "normal",

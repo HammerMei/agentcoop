@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 
 import pytest
 
 from coop.agent.cli import run
 from coop.room.clock import AsyncioClock
+from coop.room.model import Decision
 
-from .helpers import FAST, Doorbell, Sandbox, timeless
+from .helpers import FAST, Doorbell, Sandbox, ScriptedClassifier, timeless
 
 TOKENS = {"tok-a": "a", "tok-b": "b"}
 
@@ -88,14 +90,29 @@ def test_two_must_reply_threads_get_one_send_each_and_one_done_line_and_the_reci
 
 async def test_done_misrouted_closes_a_picked_thread_with_the_reason_on_the_trace(sb, coop, capsys):
     """``--answered`` covers the thread, ``--misrouted`` says why nothing was posted."""
-    await sb.human("@a hello", "t1")
+    sb.gw.classifier = ScriptedClassifier(default=Decision(add=("a",)), latency=0)  # a pick, not an @mention
+    await sb.human("could someone look?", "t1")
+    await asyncio.sleep(0.05)  # the real clock: the decision lands on the loop
     w = await wake_id(sb)
+    assert sb.trace.last("turn_start", bot="a").source == "picked"
     await coop("read", "--wake", w)
     capsys.readouterr()
     assert await coop("done", "--wake", w, "--answered", "t1", "--misrouted", "said to b, nothing of mine in it") == 0
     assert capsys.readouterr().err == ""
     end = sb.trace.last("turn_end", bot="a")
     assert (end.outcome, end.posts, end.misrouted) == ("normal", 0, "said to b, nothing of mine in it")
+
+
+async def test_done_misrouted_on_an_addressed_wake_is_dropped_and_the_trace_says_so(sb, coop, capsys):
+    """An @mention is not the classifier's to answer for: the verdict is not recorded as
+    misrouted, so the operator's count of wrong picks stays the classifier's alone."""
+    await sb.human("@a thanks!", "t1")
+    w = await wake_id(sb)
+    await coop("read", "--wake", w)
+    capsys.readouterr()
+    assert await coop("done", "--wake", w, "--answered", "t1", "--misrouted", "only an acknowledgement") == 0
+    end = sb.trace.last("turn_end", bot="a")
+    assert end.outcome == "normal" and end.misrouted_ignored == "addressed" and not hasattr(end, "misrouted")
 
 
 async def test_a_turn_repaired_by_a_send_after_the_refusal_and_never_closed_is_not_an_invalid_turn(sb, coop, capsys):
