@@ -57,6 +57,7 @@ from .room.core import RoomCore
 from .room.gateway import RULES_VERSION, Gateway
 from .room.model import Position, Post
 from .room.platform import PlatformError
+from .room.prompt import render_classifier_state
 from .room.store import FORMAT, dump_agents, dump_room, load_agents, load_room
 from .room.trace import Trace
 
@@ -97,6 +98,17 @@ def default_classifier(config: Config, room: str) -> Classifier:
         return JevClassifier(classifier_key(config), room, model=c.model, threshold=c.threshold, base_url=c.base_url)
     cwd = c.working_directory
     return SubprocessClassifier(c.command, room, None if cwd is None else str(cwd))
+
+
+def jev_classifier(config: Config, room: str, model: str | None = None, ask_addressed: bool = False) -> JevClassifier:
+    """A Jev classifier for one ``coop debug classify`` call: the configured key, threshold
+    and base URL, the model overridden when asked, the addressed bots asked when asked."""
+    c = config.classifier
+    return JevClassifier(classifier_key(config), room, model=model or c.model, threshold=c.threshold,
+                         base_url=c.base_url, ask_addressed=ask_addressed)
+
+
+JevFactory = Callable[[Config, str, str | None, bool], JevClassifier]
 
 
 def classifier_key(config: Config) -> str:
@@ -150,11 +162,13 @@ class Service:
         trace: Trace | None = None,
         wake_seed: int | None = None,
         rules_version: int = RULES_VERSION,
+        jev: JevFactory = jev_classifier,
     ) -> None:
         self.config = config
         self.state_dir = state_dir
         self._connector_factory = connectors
         self._classifier_factory = classifiers
+        self._jev_factory = jev
         self.clock = clock or AsyncioClock()
         self.trace = trace or Trace()
         self.wake_seed = int(time.time() * 1000) if wake_seed is None else wake_seed
@@ -806,6 +820,41 @@ class Service:
     def hosted_agents(self, run: RoomRun) -> list[str]:
         """The agents hosted in ``run``, in the core's order."""
         return [a for a in (self.gateway.agent_of(run.handle, u) for u in list(run.core.hosted)) if a is not None]
+
+    async def classify_post(self, handle: str, post_id: str, model: str | None = None, ask_addressed: bool = True,
+                            dry_run: bool = False) -> dict:
+        """``coop debug classify``: the state the classifier sees for one post the room
+        still holds, and — unless ``dry_run`` — Jev's probability for every bot, the
+        addressed ones included when ``ask_addressed``. Nothing is decided or traced:
+        the room's own decision on the post stands. ``KeyError`` names what is missing
+        (the room, the post, a Jev configuration)."""
+        run = self.room(handle)
+        post = run.log.by_id(post_id)
+        if post is None:
+            raise KeyError(f"{handle} no longer holds post {post_id!r}; the room keeps recent posts only")
+        request = run.core.classifier_request(post)
+        c = self.config.classifier
+        out = {"post": post.id, "thread": post.thread, "author": post.author, "addressed": list(request.addressed),
+               "state": render_classifier_state(request, handle), "model": model or c.model, "threshold": c.threshold,
+               "ask_addressed": ask_addressed}
+        if dry_run:
+            return out
+        if c.kind != "jev":
+            raise KeyError(f"debug classify asks Jev, and this gateway's classifier is kind {c.kind!r}")
+        jev = self._jev_factory(self.config, handle, model, ask_addressed)
+        timeout = run.core.params.classifier_timeout_seconds  # the bound a live decision has (Codex r1 on #284)
+        try:
+            probabilities, served, error = await asyncio.wait_for(jev.probabilities(request), timeout or None)
+        except asyncio.TimeoutError:
+            probabilities, served, error = None, None, f"jev: no answer in {timeout}s (the room's classifier_timeout_seconds)"
+        if error is not None:
+            out["error"] = error
+        elif probabilities is None:
+            out["probabilities"], out["served"] = {}, None  # nobody to ask: the author was the only bot
+        else:
+            out["probabilities"], out["served"] = probabilities, served
+            out["would_add"] = [b for b, p in probabilities.items() if p >= c.threshold and b not in request.addressed]
+        return out
 
     async def post_texts(self, handle: str, ids: list[str]) -> dict:
         """Each post's text as the platform has it now, read by the room's first hosted

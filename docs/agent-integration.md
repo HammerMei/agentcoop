@@ -471,6 +471,11 @@ catch-up.
 - `coop debug conversation <handle> <from> <to>` on the gateway's host prints
   every post, the classifier's decision on it, and every turn with its outcome:
   the first place to look when a turn did not go as expected.
+- `coop debug classify <handle> <post-id>` asks Jev again about one post the
+  room still holds and prints the state it sees (the thread as it stood before
+  the post, the bios and the people as the room holds them now) and every
+  bot's probability, the addressed bots included; `--model` asks another
+  model, `--dry-run` prints the state only. Nothing is decided by it.
 
 ## 8. Reporting back on feasibility
 

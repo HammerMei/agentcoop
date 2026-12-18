@@ -78,6 +78,15 @@ def parser() -> argparse.ArgumentParser:
     conv.add_argument("--json", action="store_true", help="one JSON object per line, in time order (not with --by post|turn)")
     conv.add_argument("--log", type=Path, default=paths.LOG_FILE, help="the daemon's log (default: the runtime directory's coop.log)")
     conv.set_defaults(run=cmd_debug_conversation)
+    cls = dsub.add_parser("classify", help="ask Jev again about one post, as the room holds it: the state it sees and "
+                                           "every bot's probability, the addressed bots included")
+    cls.add_argument("room", metavar="handle", help="the room handle, as `coop list` shows it")
+    cls.add_argument("post", metavar="post-id", help="the post's id, as `coop debug conversation` shows it")
+    cls.add_argument("--model", metavar="ID", help="ask this model instead of the configured one (jev-1.14.0, jev-1.16.0)")
+    cls.add_argument("--no-addressed", dest="ask_addressed", action="store_false",
+                     help="leave the addressed bots out, as a live decision does")
+    cls.add_argument("--dry-run", action="store_true", help="print the state only; nothing is sent")
+    cls.set_defaults(run=cmd_debug_classify)
 
     config = sub.add_parser("config", help="edit the configuration file")
     config.add_argument("--config", type=Path, default=paths.CONFIG_FILE)
@@ -258,6 +267,30 @@ def cmd_debug_conversation(args) -> int:
     out = _rendered(args, start, end, window, texts, errors)
     if out:
         print(out)
+    return 0
+
+
+def cmd_debug_classify(args) -> int:
+    data = _ask({"cmd": "classify", "room": args.room, "post": args.post, "model": args.model,
+                 "ask_addressed": args.ask_addressed, "dry_run": args.dry_run}, 120)
+    if data is None:
+        return 1
+    addressed = set(data["addressed"])
+    print(f"# the state the classifier sees for post {data['post']} by {data['author']} in thread {data['thread']}")
+    print("# (the thread as it stood before the post; the bots' bios and the people as the room holds them now)")
+    print(data["state"])
+    if args.dry_run:
+        return 0
+    if "error" in data:
+        print(f"[ERROR] {data['error']}", file=sys.stderr)
+        return 1
+    served = f" (served {data['served']})" if data.get("served") and data["served"] != data["model"] else ""
+    print(f"\nmodel {data['model']}{served}  threshold {data['threshold']}")
+    for bot, p in sorted(data["probabilities"].items(), key=lambda kv: -kv[1]):
+        verdict = "addressed: replies anyway" if bot in addressed else ("add" if bot in data["would_add"] else "-")
+        print(f"  {bot:<16} {p:.2f}  {verdict}")
+    if not data["probabilities"]:
+        print("  (nobody to ask)")
     return 0
 
 

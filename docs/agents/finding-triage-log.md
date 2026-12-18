@@ -2783,3 +2783,22 @@ the first run; both macOS jobs failed on `tests/coop/test_agent_run.py` subproce
 (`PermissionError: Operation not permitted`, a runner condition this change does not
 touch — the known flake) and are rerun by the ledger push. No blind second rater —
 nothing to rate. Cost: one round, ~25 min of waiting, no findings.
+
+## PR #284 — `coop debug classify`: ask Jev again about one post
+
+### Codex round 1 (`ae11a84`)
+
+One inline finding, P2; the security review did not start (credits). `chain-check.py`:
+no chain (first round). Gated `cheap`; nothing scored, no blind rater.
+
+- C1 (`coop/service.py` `classify_post`) the debug call awaits Jev with no bound: the
+  HTTP client's timeout is `None` and the path skips the `asyncio.wait_for` a live
+  decision has, so a Jev that accepts the connection and goes quiet leaves the daemon
+  holding the call after the CLI gives up at 120 s, one more per retry. True (read the
+  factory and the handler: nothing cancels dispatch when the client drops); reachable
+  only when Jev hangs; a leak, not a wrong answer. My rank: a real P2 — the live path
+  already names the bound to reuse. **FIX**: the room's `classifier_timeout_seconds`
+  bounds the call, as it bounds a live decision, and the expiry is an `error` line the
+  CLI prints; a hanging-transport test pins it.
+
+Cost: one round, ~20 min of waiting, one finding, fixed.

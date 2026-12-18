@@ -48,13 +48,17 @@ QUESTION = ("Does bot {username} ({profile}) have something to add or revise on 
 class JevClassifier:
     def __init__(self, api_key: str, room: str = "", model: str = DEFAULT_MODEL,
                  threshold: float = DEFAULT_THRESHOLD, base_url: str = DEFAULT_BASE_URL,
-                 transport: httpx.AsyncBaseTransport | None = None, timeout: float | None = None) -> None:
+                 transport: httpx.AsyncBaseTransport | None = None, timeout: float | None = None,
+                 ask_addressed: bool = False) -> None:
         self._api_key = api_key
         self.room = room
         self.model = model
         self.threshold = threshold
         self.base_url = base_url
         self._transport = transport
+        # ``coop debug classify`` asks about the addressed bots too, to see their score next
+        # to the others'; production never does (they speak anyway)
+        self.ask_addressed = ask_addressed
         # no bound of its own: the room's ``classifier_timeout_seconds`` cancels the call,
         # and 0 there means unbounded, as for ``kind: cli``
         self.timeout = timeout
@@ -66,21 +70,35 @@ class JevClassifier:
         questions = {
             f"speak_{m.username}": {"type": "noul",
                                     "instructions": QUESTION.format(username=m.username, profile=m.profile or "no profile")}
-            for m in request.agents if m.username not in request.addressed and m.username != request.post.author
+            for m in request.agents
+            if (self.ask_addressed or m.username not in request.addressed) and m.username != request.post.author
         }
         return {"state": render_classifier_state(request, self.room), "model": self.model, "questions": questions}
 
     async def classify(self, request: ClassifierRequest) -> ClassifierResult:
+        probabilities, served, error = await self.probabilities(request)
+        if error is not None:
+            return ClassifierResult(error=error)
+        if probabilities is None:
+            return ClassifierResult(decision=Decision())  # nobody to ask: no call
+        # ``latency`` stays 0: the wall-clock time has passed, and the core delays the
+        # result by what is reported (a scripted classifier's simulated seconds)
+        decision = decision_from_probabilities(probabilities, self.threshold)
+        return ClassifierResult(decision=replace(decision, model=served) if isinstance(served, str) else decision)
+
+    async def probabilities(self, request: ClassifierRequest) -> tuple[dict[str, float] | None, str | None, str | None]:
+        """One call: ``(probabilities by bot, the model id served, None)``; ``(None, None, None)``
+        when there was nobody to ask; ``(None, None, error)`` when the call failed."""
         body = self.request_body(request)
         if not body["questions"]:
-            return ClassifierResult(decision=Decision())  # nobody to ask: no call
+            return None, None, None
         started = time.monotonic()
         try:
             async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout, transport=self._transport,
                                          headers={"Authorization": f"Bearer {self._api_key}"}) as client:
                 response = await client.post("/v1/systemone", json=body)
         except httpx.HTTPError as exc:
-            return ClassifierResult(error=f"jev: {type(exc).__name__}: {self._redacted(str(exc))}")
+            return None, None, f"jev: {type(exc).__name__}: {self._redacted(str(exc))}"
         if response.status_code in (401, 403):
             # said once at WARNING, then at DEBUG: a refused key would otherwise read as a
             # quiet room, the fallback taking every post
@@ -88,22 +106,19 @@ class JevClassifier:
                        "%s: jev refused the API key (HTTP %s); the classifier falls back on every post until it is "
                        "fixed", self.room, response.status_code)
             self._refusal_said = True
-            return ClassifierResult(error=f"jev: HTTP {response.status_code}: the API key was refused")
+            return None, None, f"jev: HTTP {response.status_code}: the API key was refused"
         if response.status_code != 200:  # the body is not reported: unverified, and a proxy may echo headers
             phrase = self._redacted(response.reason_phrase)  # off the wire too
-            return ClassifierResult(error=f"jev: HTTP {response.status_code} {phrase}".rstrip())
+            return None, None, f"jev: HTTP {response.status_code} {phrase}".rstrip()
         try:
             document = response.json()
             answers = document["answers"]
             probabilities = {name[len("speak_"):]: _probability(answers[name]["noul"]) for name in body["questions"]}
         except (ValueError, KeyError, TypeError) as exc:
-            return ClassifierResult(error=f"jev: unparseable answer: {type(exc).__name__}: {self._redacted(str(exc))}")
+            return None, None, f"jev: unparseable answer: {type(exc).__name__}: {self._redacted(str(exc))}"
         logger.debug("%s: jev answered in %.1fs", self.room, time.monotonic() - started)
         served = document.get("model")  # the versioned id behind an alias such as jev-latest, for the trace
-        # ``latency`` stays 0: the wall-clock time has passed, and the core delays the
-        # result by what is reported (a scripted classifier's simulated seconds)
-        decision = decision_from_probabilities(probabilities, self.threshold)
-        return ClassifierResult(decision=replace(decision, model=served) if isinstance(served, str) else decision)
+        return probabilities, served if isinstance(served, str) else None, None
 
     def _redacted(self, text: str) -> str:
         """An error's text with the key cut out, before it reaches a trace or a log."""
