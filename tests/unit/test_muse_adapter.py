@@ -375,7 +375,6 @@ def test_missing_token_file_and_malformed_toml_are_config_errors(tmp_path, capsy
     assert "Traceback" not in capsys.readouterr().err
 
 
-
 # --- certificate pinning through a proxy ---------------------------------
 # The pinned-certificate fetch must take the same route as the API calls:
 # urllib honors the proxy environment for those, so a gateway reachable
@@ -591,3 +590,166 @@ def test_main_exits_2_on_a_lazily_found_proxy_config_error(
     err = capsys.readouterr().err
     assert code == 2
     assert "HTTPS_PROXY" in err and "Traceback" not in err
+
+
+# ---------------------------------------------------------------------------
+# Boot-scoped claim markers: a VM restart mid-turn must not leave the
+# turn claimed by a dead worker until the lease expires.
+
+BOOT_A = "11111111-2222-3333-4444-555555555555"
+BOOT_B = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+HOOK = ADAPTER.parent / "templates" / "hook-detect.sh"
+
+
+def _run_hook(tmp_path, boot_id=BOOT_A, boot_time=1_000_000):
+    """One hook poll against a state dir under tmp_path. The boot id
+    and boot time come from fixture files, so a restart is simulated
+    by polling again with a different boot id. boot_id=None points
+    the script at a missing file (the unreadable-boot-id fallback)."""
+    import os
+    import subprocess
+
+    boot_id_file = tmp_path / "boot_id"
+    if boot_id is not None:
+        boot_id_file.write_text(boot_id + "\n")
+    proc_stat = tmp_path / "proc_stat"
+    proc_stat.write_text(f"cpu  1 2 3\nbtime {boot_time}\n")
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith("MUSE_COOP_")
+    }
+    env.update({
+        "HOME": str(tmp_path),
+        "MUSE_COOP_STATE_DIR": str(tmp_path / "state"),
+        "MUSE_COOP_BOOT_ID_FILE": str(boot_id_file),
+        "MUSE_COOP_PROC_STAT_FILE": str(proc_stat),
+    })
+    result = subprocess.run(
+        ["sh", str(HOOK)], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def _pending_turn(tmp_path, wake_id="w-1"):
+    pending = tmp_path / "state" / "pending"
+    pending.mkdir(parents=True, exist_ok=True)
+    (pending / f"{wake_id}.json").write_text("{}")
+    claimed = tmp_path / "state" / "claimed"
+    claimed.mkdir(parents=True, exist_ok=True)
+    return claimed
+
+
+def test_the_hook_claims_once_per_boot_and_rewakes_after_a_restart(tmp_path):
+    claimed = _pending_turn(tmp_path)
+    assert "wake w-1" in _run_hook(tmp_path, boot_id=BOOT_A)
+    assert (claimed / f"w-1.{BOOT_A}").is_file()
+    # Same boot, worker presumably still running: no second wake, no
+    # matter how long the turn takes. There is no claim TTL.
+    assert _run_hook(tmp_path, boot_id=BOOT_A) == ""
+    # The VM restarted mid-turn: the worker that held the claim is
+    # dead, so the first poll of the new boot re-wakes the turn
+    # instead of leaving it claimed until the lease expires.
+    assert "wake w-1" in _run_hook(tmp_path, boot_id=BOOT_B)
+    assert (claimed / f"w-1.{BOOT_B}").is_file()
+    assert _run_hook(tmp_path, boot_id=BOOT_B) == ""
+
+
+def test_a_pre_upgrade_claim_from_this_boot_still_blocks(tmp_path):
+    # Upgrading the hook script mid-turn: the old script's unscoped
+    # claim was made during this boot, so its worker may be alive.
+    import os
+
+    claimed = _pending_turn(tmp_path)
+    legacy = claimed / "w-1"
+    legacy.write_text("")
+    os.utime(legacy, (1_000_100, 1_000_100))  # after btime 1_000_000
+    assert _run_hook(tmp_path, boot_id=BOOT_A) == ""
+    assert not (claimed / f"w-1.{BOOT_A}").exists()
+
+
+def test_a_pre_upgrade_claim_from_before_the_boot_is_stale(tmp_path):
+    # The old script claimed the turn, then the VM restarted: the
+    # claim predates the boot, its worker is dead, re-wake.
+    import os
+
+    claimed = _pending_turn(tmp_path)
+    legacy = claimed / "w-1"
+    legacy.write_text("")
+    os.utime(legacy, (999_900, 999_900))  # before btime 1_000_000
+    assert "wake w-1" in _run_hook(tmp_path, boot_id=BOOT_A)
+    assert (claimed / f"w-1.{BOOT_A}").is_file()
+
+
+def test_the_legacy_claim_mtime_falls_back_to_bsd_stat(tmp_path, monkeypatch):
+    # On macOS there is no GNU `stat -c %Y`; the hook must fall back
+    # to BSD `stat -f %m`, or a stale pre-upgrade claim would block
+    # the re-wake forever (an unreadable mtime errs on blocking).
+    # Simulate BSD stat with a stub that rejects -c.
+    import os
+    import stat as stat_module
+
+    claimed = _pending_turn(tmp_path)
+    legacy = claimed / "w-1"
+    legacy.write_text("")
+    os.utime(legacy, (999_900, 999_900))  # before btime 1_000_000
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    stub = stub_dir / "stat"
+    stub.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"-f\" ] && [ \"$2\" = \"%m\" ]; then\n"
+        "    exec python3 -c 'import os,sys;"
+        " print(int(os.stat(sys.argv[1]).st_mtime))' \"$3\"\n"
+        "fi\n"
+        "exit 1\n")
+    stub.chmod(stub.stat().st_mode | stat_module.S_IXUSR)
+    monkeypatch.setenv(
+        "PATH", f"{stub_dir}:{os.environ['PATH']}")
+    assert "wake w-1" in _run_hook(tmp_path, boot_id=BOOT_A)
+    assert (claimed / f"w-1.{BOOT_A}").is_file()
+
+
+def test_without_a_boot_id_the_hook_keeps_the_unscoped_claim(tmp_path):
+    claimed = _pending_turn(tmp_path)
+    assert "wake w-1" in _run_hook(tmp_path, boot_id=None)
+    assert (claimed / "w-1").is_file()
+    assert _run_hook(tmp_path, boot_id=None) == ""
+
+
+def test_without_a_boot_id_a_scoped_claim_still_blocks(tmp_path):
+    # The boot id was readable when the turn was claimed, then stops
+    # being readable: the fallback must not create the unscoped
+    # marker and wake a second worker for the same turn. Another
+    # turn's claim does not block.
+    claimed = _pending_turn(tmp_path)
+    (claimed / f"w-2.{BOOT_A}").write_text("")
+    assert "wake w-1" in _run_hook(tmp_path, boot_id=None)
+    (claimed / "w-1").unlink()
+    (claimed / f"w-1.{BOOT_A}").write_text("")
+    assert _run_hook(tmp_path, boot_id=None) == ""
+    assert not (claimed / "w-1").exists()
+
+
+def test_clearing_a_turn_removes_every_boot_claim_and_no_other(config):
+    state = muse_coop.State(config.state_dir)
+    state.write_turn({"wake": WAKE, "posts": [POST]})
+    state.claimed_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("w-1", f"w-1.{BOOT_A}", f"w-1.{BOOT_B}",
+                 f"w-2.{BOOT_A}", "w-1.not-a-boot-id"):
+        (state.claimed_dir / name).write_text("")
+    state.clear_turn("w-1")
+    assert state.pending() == []
+    # This turn's markers from both boots and the legacy form are
+    # gone; another turn's claim, and a suffix that is not a boot
+    # id, are not this turn's to clear.
+    assert sorted(p.name for p in state.claimed_dir.iterdir()) == [
+        "w-1.not-a-boot-id", f"w-2.{BOOT_A}"]
+
+
+def test_expiring_a_turn_removes_its_boot_claims(config):
+    state = muse_coop.State(config.state_dir)
+    path = state.write_turn({"wake": WAKE, "posts": [POST]})
+    state.claimed_dir.mkdir(parents=True, exist_ok=True)
+    (state.claimed_dir / f"w-1.{BOOT_A}").write_text("")
+    state.expire_turn(path)
+    assert list(state.claimed_dir.iterdir()) == []

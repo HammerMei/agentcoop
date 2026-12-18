@@ -17,6 +17,12 @@ the inbox file; everything below must finish before then.
    enforces, because the gateway can refuse a reply for it.
 3. `muse-coop read --wake <wake_id>` reprints the turn if you need it
    rendered. The poller already recorded the read on the lease.
+4. A turn can be re-woken after a restart that interrupted the
+   previous worker, possibly after it already sent its reply but
+   before it ran `done`. Before sending, check the room
+   (`muse-coop read --room <room>`) for your own reply to the thread:
+   if it is already there, do not send it again; close the turn with
+   `done --answered <thread>` instead.
 
 ## Who is who
 
