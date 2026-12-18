@@ -116,12 +116,18 @@ def room_models(config: Path | None = None) -> RoomModels:
     from ..room_pattern import InvalidRoomPattern, RoomPattern
 
     path = AGENT_TOML if config is None else config
+    # errors are handled here, not left to ``defaults``: that does not open the file when
+    # the four COOP_* variables cover the connection (Codex r1 on #291)
     try:
         table = tomllib.loads(path.read_text()).get("rooms", {})
-    except OSError:
-        return ()  # no file: ``defaults`` already said so when the file was named
-    except tomllib.TOMLDecodeError:
-        return ()  # a malformed file: ``defaults`` already exited on it
+    except OSError as exc:
+        if config is not None:  # a file the operator named must be there
+            print(f"[ERROR] {path}: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
+        return ()  # no default file: no rules
+    except tomllib.TOMLDecodeError as exc:
+        print(f"[ERROR] {path}: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
     if not isinstance(table, dict):
         print(f"[ERROR] {path}: [rooms] must be a table of tables", file=sys.stderr)
         raise SystemExit(1)
