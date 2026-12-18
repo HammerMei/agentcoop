@@ -55,8 +55,11 @@ A Hatch VM reaches the public internet through an egress proxy, so
 a gateway outside the VM is reachable only with `HTTPS_PROXY` set,
 for the API calls and for the certificate-pin fetch alike. Without
 it the poller cannot reach the gateway at all, which looks like a
-gateway outage. Two places need it, because the poller and the
-worker are different processes:
+gateway outage. This example needs an adapter version that fetches
+the pinned certificate through `HTTPS_PROXY`; an older version
+fetches it directly and the pin check fails behind the proxy. Two
+places need it, because the poller and the worker are different
+processes:
 
 - `muse-coop`: a wrapper the worker calls for `send`, `done`,
   `status` and the rest. It sets `HTTPS_PROXY` (here
@@ -95,7 +98,13 @@ woken. Two files close that hole:
   run as root (or with passwordless sudo), because copying into
   `/etc/systemd/system/` and starting a system unit need it, and
   run as a plain user it fails silently with the failure only in
-  the log; and before the start it runs `systemctl reset-failed`,
+  the log. One exit it does not recover from: if the poller exited
+  2 (broken config) or 78 (refused token or wrong pin), it logs and
+  leaves the unit down for an operator fix, because
+  `RestartPreventExitStatus` stops systemd restarting it but not a
+  manual start, and starting it every poll would recreate the
+  restart loop; the hook below still wakes the agent. Otherwise,
+  before the start it runs `systemctl reset-failed`,
   because the unit's `StartLimitBurst=5` can leave it in
   start-limit-hit after repeated failures in the start-limit
   window (for example at boot, before the network is up), where a

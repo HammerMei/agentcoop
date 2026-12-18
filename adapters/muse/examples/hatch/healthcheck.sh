@@ -23,6 +23,21 @@ if systemctl is-active --quiet muse-coop-poller.service 2>/dev/null; then
   exit 0
 fi
 
+# A poller that exited 2 (broken config) or 78 (refused token or a
+# certificate that is not the pin) is waiting for an operator fix:
+# the unit's RestartPreventExitStatus stops systemd restarting it,
+# but that does not stop this script's manual start, which would
+# recreate the restart loop every poll. Log and leave it down; the
+# healthcheck hook still sees it inactive and wakes the agent. Once
+# the operator fixes the cause, a manual systemctl start (or
+# reset-failed) clears the status and recovery resumes.
+exec_status=$(systemctl show -p ExecMainStatus --value \
+  muse-coop-poller.service 2>/dev/null) || exec_status=""
+if [[ "$exec_status" == "2" || "$exec_status" == "78" ]]; then
+  echo "$(date -Iseconds) poller exited $exec_status (config, token or pin); not restarting, waiting for an operator fix" >> "$LOG"
+  exit 0
+fi
+
 {
   echo "$(date -Iseconds) poller not active, recovering"
   cp "$UNIT_SRC" "$UNIT_DST"
