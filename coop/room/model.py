@@ -284,3 +284,7 @@ class Decision:
     reasons: dict[str, str] = field(default_factory=dict)
     fallback: str | None = None
     model: str | None = None  # the model id the backend says answered (Jev's ``model``); None where it reports none
+    # p(the answering bots should take turns rather than answer at once), from a backend
+    # that was asked (Jev); recorded on the trace, not acted on: a shadow field for the
+    # parallel-vs-sequential wake question (issue #262)
+    take_turns: float | None = None

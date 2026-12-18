@@ -23,9 +23,28 @@ def request(addressed=(), author="H"):
 async def test_ask_addressed_puts_the_addressed_bots_in_the_questions_too_for_the_debug_command():
     stub = JevStub({"a": 0.95, "b": 0.4})
     classifier = JevClassifier("key-1", "team", transport=stub.transport, ask_addressed=True)
-    probabilities, served, error = await classifier.probabilities(request(addressed=("a",)))
-    assert error is None and served == "jev-1.14.0" and probabilities == {"a": 0.95, "b": 0.4, "c": 0.0}
-    assert set(stub.requests[0]["questions"]) == {"speak_a", "speak_b", "speak_c"}
+    answer = await classifier.probabilities(request(addressed=("a",)))
+    assert answer.error is None and answer.served == "jev-1.14.0" and answer.probabilities == {"a": 0.95, "b": 0.4, "c": 0.0}
+    assert set(stub.requests[0]["questions"]) == {"speak_a", "speak_b", "speak_c", "take_turns"}
+
+
+async def test_the_take_turns_question_rides_the_same_call_and_lands_on_the_decision_and_the_trace():
+    """A shadow field: asked once per post on the same state, recorded, never acted on."""
+    stub = JevStub({"b": 0.9}, take_turns=0.97)
+    classifier = JevClassifier("key-1", "team", transport=stub.transport)
+    result = await classifier.classify(request(addressed=("a",)))
+    body = stub.requests[0]
+    assert body["questions"]["take_turns"]["type"] == "noul" and "take turns" in body["questions"]["take_turns"]["instructions"]
+    assert result.decision.add == ("b",) and result.decision.take_turns == 0.97
+    assert "take_turns" not in result.decision.reasons  # not a bot: it is not a reason line
+    sb = Sandbox(classifier=classifier)
+    first = await sb.human("@a hello")
+    await sb.run(1)
+    assert sb.trace.last("classifier_decision", post=first.id).take_turns == 0.97
+    stub.take_turns = 0.123456  # the trace keeps two decimals, as the reasons do
+    second = await sb.human("@a again")
+    await sb.run(1)
+    assert sb.trace.last("classifier_decision", post=second.id).take_turns == 0.12
 
 
 async def test_one_yes_no_question_per_unaddressed_bot_with_the_state_and_the_model_and_the_key_in_the_header():
@@ -33,9 +52,9 @@ async def test_one_yes_no_question_per_unaddressed_bot_with_the_state_and_the_mo
     classifier = JevClassifier("key-1", "team", model="jev-1.14.0", threshold=0.6, transport=stub.transport)
     result = await classifier.classify(request(addressed=("a",)))
     assert result.decision == Decision(add=("b",), reasons={"b": "p(add or revise)=0.91", "c": "p(add or revise)=0.12"},
-                                       model="jev-1.14.0") and result.latency == 0  # the served id, not the alias asked for
+                                       model="jev-1.14.0", take_turns=0.5) and result.latency == 0  # the served id, not the alias asked for
     [body] = stub.requests
-    assert set(body["questions"]) == {"speak_b", "speak_c"} and body["model"] == "jev-1.14.0"
+    assert set(body["questions"]) == {"speak_b", "speak_c", "take_turns"} and body["model"] == "jev-1.14.0"
     assert body["questions"]["speak_b"]["type"] == "noul" and "b profile" in body["questions"]["speak_b"]["instructions"]
     assert body["state"].startswith("You choose which bots should answer a new post in chat room #team")
     assert "People in the room:\n- H (display name 'Hank'): owner of a\n" in body["state"]  # the people leave with the state
@@ -47,8 +66,8 @@ async def test_the_posts_author_is_not_asked_about_and_nobody_to_ask_means_no_ca
     stub = JevStub({"a": 0.99, "b": 0.99})
     classifier = JevClassifier("k", transport=stub.transport)
     result = await classifier.classify(request(author="a", addressed=("b",)))
-    assert result.decision == Decision(reasons={"c": "p(add or revise)=0.00"}, model="jev-1.14.0")  # c answered 0: asked, not added
-    assert set(stub.requests[0]["questions"]) == {"speak_c"}
+    assert result.decision == Decision(reasons={"c": "p(add or revise)=0.00"}, model="jev-1.14.0", take_turns=0.5)  # c answered 0: asked, not added
+    assert set(stub.requests[0]["questions"]) == {"speak_c", "take_turns"}
     result = await classifier.classify(request(author="a", addressed=("b", "c")))
     assert result.decision == Decision() and len(stub.requests) == 1
 
@@ -117,4 +136,4 @@ async def test_the_core_wakes_the_bots_jev_picks_and_the_trace_carries_the_proba
     reasons = sb.trace.last("classifier_decision", post="p1").reasons
     assert reasons["b"] == "p(add or revise)=0.80" and set(reasons) == {"a", "b", "c"}  # the ones not added say why too
     assert sb.trace.last("turn_start", bot="b") is not None
-    assert set(stub.requests[0]["questions"]) == {"speak_a", "speak_b", "speak_c"}
+    assert set(stub.requests[0]["questions"]) == {"speak_a", "speak_b", "speak_c", "take_turns"}

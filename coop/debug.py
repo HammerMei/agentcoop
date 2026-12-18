@@ -299,6 +299,8 @@ def _classifier(fields: dict) -> str:
         out += f"  fallback={fields['fallback']}"
     if fields.get("model"):
         out += f"  model={fields['model']}"
+    if fields.get("take_turns") is not None:
+        out += f"  take_turns={float(fields['take_turns']):.2f}"
     return out
 
 

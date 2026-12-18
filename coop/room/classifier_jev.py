@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import httpx
 
@@ -43,6 +43,31 @@ QUESTION = ("Does bot {username} ({profile}) have something to add or revise on 
             "everyone\") is answered by at least one bot: yes if this bot fits the room. No for an "
             "acknowledgement (\"ok\", \"thanks\") and for a greeting to a named person; and no if nothing in "
             "its role or knowledge bears on the topic.")
+# Asked once per post, recorded on the decision and never acted on yet (a shadow field):
+# whether the bots that answer should take turns or answer at once. Probed on 24 posts
+# before it went in: the parallel cases came back at p 0.01-0.03, the sequential ones at
+# 0.86-0.99, in English and in Chinese.
+TAKE_TURNS = ("Should the bots answering this post take turns rather than answer at once? Yes (take turns) "
+              "when any one of them could answer the whole post, so their answers would largely repeat each "
+              "other and the later ones should only add what the first missed (\"how is the market today?\", "
+              "\"why did the market fall?\"), or when the post orders the work (\"@a commit it, then @b review "
+              "it\"). No (at once) when the post asks each bot for something only it can give — its own action, "
+              "its own status, its own vote or preference — or gives each bot a different task of its own, or "
+              "asks for independent answers on purpose (\"restart your own servers\", \"which option do you "
+              "vote for?\", \"did you reboot?\", \"each of you tell me independently why the market fell\").")
+TAKE_TURNS_KEY = "take_turns"
+
+
+@dataclass(frozen=True)
+class JevAnswer:
+    """One ``/v1/systemone`` call: ``probabilities`` by bot (``None`` when there was nobody
+    to ask, so no call was made), the model id served, the take-turns probability, or
+    ``error`` when the call failed."""
+
+    probabilities: dict[str, float] | None = None
+    served: str | None = None
+    take_turns: float | None = None
+    error: str | None = None
 
 
 class JevClassifier:
@@ -66,39 +91,41 @@ class JevClassifier:
 
     def request_body(self, request: ClassifierRequest) -> dict:
         """One ``noul`` per bot that is not addressed and did not write the post: the
-        addressed ones speak anyway (5.1), so a question about them buys nothing."""
+        addressed ones speak anyway (5.1), so a question about them buys nothing. Plus the
+        take-turns question, on the same state, when there is anyone to ask at all."""
         questions = {
             f"speak_{m.username}": {"type": "noul",
                                     "instructions": QUESTION.format(username=m.username, profile=m.profile or "no profile")}
             for m in request.agents
             if (self.ask_addressed or m.username not in request.addressed) and m.username != request.post.author
         }
+        if questions:
+            questions[TAKE_TURNS_KEY] = {"type": "noul", "instructions": TAKE_TURNS}
         return {"state": render_classifier_state(request, self.room), "model": self.model, "questions": questions}
 
     async def classify(self, request: ClassifierRequest) -> ClassifierResult:
-        probabilities, served, error = await self.probabilities(request)
-        if error is not None:
-            return ClassifierResult(error=error)
-        if probabilities is None:
+        answer = await self.probabilities(request)
+        if answer.error is not None:
+            return ClassifierResult(error=answer.error)
+        if answer.probabilities is None:
             return ClassifierResult(decision=Decision())  # nobody to ask: no call
         # ``latency`` stays 0: the wall-clock time has passed, and the core delays the
         # result by what is reported (a scripted classifier's simulated seconds)
-        decision = decision_from_probabilities(probabilities, self.threshold)
-        return ClassifierResult(decision=replace(decision, model=served) if isinstance(served, str) else decision)
+        decision = decision_from_probabilities(answer.probabilities, self.threshold)
+        return ClassifierResult(decision=replace(decision, model=answer.served, take_turns=answer.take_turns))
 
-    async def probabilities(self, request: ClassifierRequest) -> tuple[dict[str, float] | None, str | None, str | None]:
-        """One call: ``(probabilities by bot, the model id served, None)``; ``(None, None, None)``
-        when there was nobody to ask; ``(None, None, error)`` when the call failed."""
+    async def probabilities(self, request: ClassifierRequest) -> JevAnswer:
+        """One call, as a :class:`JevAnswer`."""
         body = self.request_body(request)
         if not body["questions"]:
-            return None, None, None
+            return JevAnswer()
         started = time.monotonic()
         try:
             async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout, transport=self._transport,
                                          headers={"Authorization": f"Bearer {self._api_key}"}) as client:
                 response = await client.post("/v1/systemone", json=body)
         except httpx.HTTPError as exc:
-            return None, None, f"jev: {type(exc).__name__}: {self._redacted(str(exc))}"
+            return JevAnswer(error=f"jev: {type(exc).__name__}: {self._redacted(str(exc))}")
         if response.status_code in (401, 403):
             # said once at WARNING, then at DEBUG: a refused key would otherwise read as a
             # quiet room, the fallback taking every post
@@ -106,19 +133,21 @@ class JevClassifier:
                        "%s: jev refused the API key (HTTP %s); the classifier falls back on every post until it is "
                        "fixed", self.room, response.status_code)
             self._refusal_said = True
-            return None, None, f"jev: HTTP {response.status_code}: the API key was refused"
+            return JevAnswer(error=f"jev: HTTP {response.status_code}: the API key was refused")
         if response.status_code != 200:  # the body is not reported: unverified, and a proxy may echo headers
             phrase = self._redacted(response.reason_phrase)  # off the wire too
-            return None, None, f"jev: HTTP {response.status_code} {phrase}".rstrip()
+            return JevAnswer(error=f"jev: HTTP {response.status_code} {phrase}".rstrip())
         try:
             document = response.json()
             answers = document["answers"]
-            probabilities = {name[len("speak_"):]: _probability(answers[name]["noul"]) for name in body["questions"]}
+            probabilities = {name[len("speak_"):]: _probability(answers[name]["noul"])
+                             for name in body["questions"] if name.startswith("speak_")}
+            take_turns = _probability(answers[TAKE_TURNS_KEY]["noul"]) if TAKE_TURNS_KEY in answers else None
         except (ValueError, KeyError, TypeError) as exc:
-            return None, None, f"jev: unparseable answer: {type(exc).__name__}: {self._redacted(str(exc))}"
+            return JevAnswer(error=f"jev: unparseable answer: {type(exc).__name__}: {self._redacted(str(exc))}")
         logger.debug("%s: jev answered in %.1fs", self.room, time.monotonic() - started)
         served = document.get("model")  # the versioned id behind an alias such as jev-latest, for the trace
-        return probabilities, served if isinstance(served, str) else None, None
+        return JevAnswer(probabilities, served if isinstance(served, str) else None, take_turns)
 
     def _redacted(self, text: str) -> str:
         """An error's text with the key cut out, before it reaches a trace or a log."""

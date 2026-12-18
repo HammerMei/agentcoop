@@ -291,6 +291,8 @@ def cmd_debug_classify(args) -> int:
         print(f"  {bot:<16} {p:.2f}  {verdict}")
     if not data["probabilities"]:
         print("  (nobody to ask)")
+    elif data.get("take_turns") is not None:
+        print(f"take turns rather than answer at once: p={data['take_turns']:.2f}  (recorded, not acted on)")
     return 0
 
 

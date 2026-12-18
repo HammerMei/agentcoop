@@ -51,7 +51,7 @@ from .doorbell.tls import server_context
 from .fingerprint import fingerprint_of_file
 from .room.classifier import Classifier
 from .room.classifier_cli import SubprocessClassifier
-from .room.classifier_jev import JevClassifier
+from .room.classifier_jev import JevAnswer, JevClassifier
 from .room.clock import AsyncioClock, Clock
 from .room.core import RoomCore
 from .room.gateway import RULES_VERSION, Gateway
@@ -844,16 +844,16 @@ class Service:
         jev = self._jev_factory(self.config, handle, model, ask_addressed)
         timeout = run.core.params.classifier_timeout_seconds  # the bound a live decision has (Codex r1 on #284)
         try:
-            probabilities, served, error = await asyncio.wait_for(jev.probabilities(request), timeout or None)
+            answer = await asyncio.wait_for(jev.probabilities(request), timeout or None)
         except asyncio.TimeoutError:
-            probabilities, served, error = None, None, f"jev: no answer in {timeout}s (the room's classifier_timeout_seconds)"
-        if error is not None:
-            out["error"] = error
-        elif probabilities is None:
+            answer = JevAnswer(error=f"jev: no answer in {timeout}s (the room's classifier_timeout_seconds)")
+        if answer.error is not None:
+            out["error"] = answer.error
+        elif answer.probabilities is None:
             out["probabilities"], out["served"] = {}, None  # nobody to ask: the author was the only bot
         else:
-            out["probabilities"], out["served"] = probabilities, served
-            out["would_add"] = [b for b, p in probabilities.items() if p >= c.threshold and b not in request.addressed]
+            out["probabilities"], out["served"], out["take_turns"] = answer.probabilities, answer.served, answer.take_turns
+            out["would_add"] = [b for b, p in answer.probabilities.items() if p >= c.threshold and b not in request.addressed]
         return out
 
     async def post_texts(self, handle: str, ids: list[str]) -> dict:
