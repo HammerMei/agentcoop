@@ -2822,3 +2822,22 @@ security review did not start (credits). Nothing to triage. (macOS 3.13 job was 
 by the runner, not failed; it reruns on this push.)
 
 Cost: one round, ~20 min of waiting.
+
+## PR #292 — `done --misrouted` recorded only on a picked wake
+
+### Codex round 1 (`2f6e8db`)
+
+One inline finding, P2; the security review did not start (credits). `chain-check.py`:
+no chain. Gated `cheap`.
+
+- C1 (`tests/coop/test_doorbell_api.py`) the API normalisation test still closed an
+  @mentioned wake with `misrouted` and read the field back, so it fails under the new
+  rule. True — and already fixed in `da580e8`, which the full local suite had forced
+  before the review arrived (the first push ran only the three nearest suites; the
+  lesson from #281's "run the full suite before push" stands). **FIX** (done).
+
+### Codex round 2 (`da580e8`)
+
+Clean: "Didn't find any major issues", Reviewed commit = head.
+
+Cost: two rounds, ~25 min of waiting, one finding (a test), fixed before it was read.
