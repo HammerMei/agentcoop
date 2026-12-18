@@ -2802,3 +2802,13 @@ no chain (first round). Gated `cheap`; nothing scored, no blind rater.
   CLI prints; a hanging-transport test pins it.
 
 Cost: one round, ~20 min of waiting, one finding, fixed.
+
+## PR #286 — the room's failure notice says timeout for an expired lease
+
+### Codex round 1 (`5dc6dae`)
+
+Clean: "Didn't find any major issues", Reviewed commit = head, no inline threads; the
+security review did not start (credits). `chain-check.py` not run (nothing to chain).
+Nothing to triage.
+
+Cost: one round, ~15 min of waiting.
