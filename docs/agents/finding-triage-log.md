@@ -2859,4 +2859,8 @@ no chain (first round). Gated `silent` + `cheap`; nothing scored, no blind rater
   missing, as `defaults()` does; a missing default file is still no rules. Test pins
   all three.
 
-Cost: one round, ~15 min of waiting, one finding, fixed.
+### Codex round 2 (`c4db222`)
+
+Clean: "Didn't find any major issues", Reviewed commit = head, no inline threads.
+
+Cost: two rounds, ~35 min of waiting, one finding, fixed.
