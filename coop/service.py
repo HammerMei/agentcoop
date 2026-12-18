@@ -841,7 +841,12 @@ class Service:
             return out
         if c.kind != "jev":
             raise KeyError(f"debug classify asks Jev, and this gateway's classifier is kind {c.kind!r}")
-        probabilities, served, error = await self._jev_factory(self.config, handle, model, ask_addressed).probabilities(request)
+        jev = self._jev_factory(self.config, handle, model, ask_addressed)
+        timeout = run.core.params.classifier_timeout_seconds  # the bound a live decision has (Codex r1 on #284)
+        try:
+            probabilities, served, error = await asyncio.wait_for(jev.probabilities(request), timeout or None)
+        except asyncio.TimeoutError:
+            probabilities, served, error = None, None, f"jev: no answer in {timeout}s (the room's classifier_timeout_seconds)"
         if error is not None:
             out["error"] = error
         elif probabilities is None:

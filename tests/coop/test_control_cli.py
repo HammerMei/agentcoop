@@ -373,6 +373,37 @@ async def test_classify_dry_run_sends_nothing_and_a_post_the_room_no_longer_hold
     assert not refused["ok"] and "no hosted room" in refused["error"]
 
 
+async def test_classify_gives_up_on_a_silent_jev_at_the_rooms_classifier_timeout(tmp_path, monkeypatch):
+    """Codex r1: the CLI gives up at 120 s but the daemon kept the call; now the room's
+    ``classifier_timeout_seconds`` bounds it, as a live decision is bounded."""
+    import httpx
+
+    class Silent(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            await asyncio.sleep(30)
+            return httpx.Response(200, json={})
+
+    fc = connector()
+    (tmp_path / "jev.key").write_text("jev-key\n")
+    svc = service(tmp_path, fc, JEV_CONFIG.replace("lease_seconds: 60", "lease_seconds: 60, classifier_timeout_seconds: 0.05"))
+    svc._jev_factory = lambda config, room, model, ask: JevClassifier("jev-key", room, transport=Silent(), ask_addressed=ask)
+    (tmp_path / "config.yaml").write_text(JEV_CONFIG)
+    await svc.start(listen=False)
+    socket = short_socket()
+    control = ControlServer(svc, socket, tmp_path / "config.yaml", lambda: None)
+    await control.start()
+    try:
+        post = await fc.human("c1", "H", "hello bots")
+        await settle()
+        answer = await asyncio.wait_for(send_command(socket, {"cmd": "classify", "room": "fake:team", "post": post.id}), 5)
+        assert answer["ok"] and answer["data"]["error"] == "jev: no answer in 0.05s (the room's classifier_timeout_seconds)"
+        assert "probabilities" not in answer["data"] and "hello bots" in answer["data"]["state"]
+    finally:
+        await control.stop()
+        await svc.stop()
+        shutil.rmtree(socket.parent, ignore_errors=True)
+
+
 async def test_classify_on_a_gateway_without_jev_is_refused_after_the_state(daemon):
     svc, fc, control, _, _ = daemon
     post = await fc.human("c1", "H", "hello bots")
