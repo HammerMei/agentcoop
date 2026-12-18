@@ -2864,3 +2864,54 @@ no chain (first round). Gated `silent` + `cheap`; nothing scored, no blind rater
 Clean: "Didn't find any major issues", Reviewed commit = head, no inline threads.
 
 Cost: two rounds, ~35 min of waiting, one finding, fixed.
+
+## PR #289 — `examples/hatch`: the Muse adapter on a Hatch VM, as a worked example
+
+### Codex round 1 (`206a351`)
+
+Three inline findings; the security review did not start (credits).
+
+- C1 (`examples/hatch/muse-coop`, P1) the certificate-pin fetch opened a
+  direct socket and ignored the proxy, so the wrapper and the system unit
+  failed before the first API request behind Hatch's egress proxy. True;
+  the fix belongs to the adapter, not this example. **Addressed by #287**
+  (the pin fetch goes through the `HTTPS_PROXY` CONNECT tunnel), which
+  merges before this PR; the example README also states the prerequisite.
+- C2 (`examples/hatch/healthcheck.sh`, P2) recovery manually started a
+  poller that had exited 2 or 78, bypassing `RestartPreventExitStatus`
+  and recreating the restart loop every 120-second poll. True and in
+  scope. **FIX** in `27a8a7b`: the healthcheck reads `ExecMainStatus`
+  first and leaves an exit 2/78 unit down for an operator fix.
+- C3 (`examples/hatch/agentcoop-inbox.sh`, P2) boot-scoped claim markers
+  were never unlinked when a turn closed, an unbounded inode leak. True;
+  the cleanup belongs to the adapter's turn lifecycle. **Addressed by
+  #290** (`State._clear_claims`), which merges before this PR.
+
+### Codex round 2 (`27a8a7b`)
+
+The fix commit reviewed again, as the rule requires. Two new inline
+findings, both P2; `chain-check.py`: no chain. The security review did
+not start (credits). Both gated `cheap`; no blind second rater.
+
+- C1 (`examples/hatch/muse-coop-healthcheck.sh`, P2) the README's
+  passwordless-sudo alternative never elevated anything: the hook invoked
+  recovery as a plain user and the recovery block used bare `cp` and
+  `systemctl`, so after a VM replacement the unit could not be restored
+  into `/etc/systemd/system` and the documented non-root path silently
+  never recovered. True (read the head files: no `sudo` anywhere). My
+  rank: a real P2 — silent, and it defeats the piece's whole purpose.
+  **FIX** in `a9b9142`: the recovery block elevates itself with
+  `sudo -n` when it is not already root; the README and the script header
+  say so. Verified with stub `systemctl`/`sudo` as a non-root user: every
+  privileged call went through `sudo -n`, the read-only checks stayed
+  direct.
+- C2 (`examples/hatch/README.md`, P2) the checklist pushed the bio in
+  step 1 through the generic launcher, which sets no proxy, while the
+  proxy wrapper arrived only in step 4; on a fresh VM the upload could
+  not reach an external gateway and the agent entered the classifier
+  with no profile. True. My rank: P2 leaning P3 — `coop status` shows
+  the bio as never pushed, so it is visible. **FIX** in `a9b9142`: the
+  wrapper installs in step 2 and the bio push (Muse step 7) happens
+  through it, with step 1 holding step 7 back explicitly.
+
+The ledger commit after this is docs only.
