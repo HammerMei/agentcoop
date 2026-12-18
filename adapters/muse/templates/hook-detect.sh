@@ -27,8 +27,10 @@
 # was created during this boot (its mtime is at or after the boot
 # time), so upgrading the script mid-turn cannot wake a second
 # worker; one that predates the boot is stale and ignored. If the
-# boot id cannot be read, the script falls back to the unscoped claim
-# and the old behaviour.
+# boot id cannot be read, any claim for the turn (scoped or not)
+# blocks: the script cannot tell which boot claimed it, and waking a
+# second worker is the worse failure. Only a turn with no claim at
+# all gets the unscoped marker in that case.
 #
 # Replace the two paths below with where you installed the adapter.
 STATE_DIR="${MUSE_COOP_STATE_DIR:-$HOME/.muse-coop}"
@@ -88,6 +90,13 @@ for turn in "$pending_dir"/*.json; do
         fi
         claim="$claimed_dir/$wake_id.$boot_id"
     else
+        # No boot id: a scoped claim from an earlier poll (when the
+        # boot id was readable) must still block, or this poll would
+        # create the unscoped marker and wake a second worker.
+        for existing in "$claimed_dir/$wake_id" \
+                "$claimed_dir/$wake_id".*; do
+            [ -e "$existing" ] && continue 2
+        done
         claim="$claimed_dir/$wake_id"
     fi
     # Atomic claim: noclobber create fails if another poll claimed it.

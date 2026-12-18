@@ -716,6 +716,20 @@ def test_without_a_boot_id_the_hook_keeps_the_unscoped_claim(tmp_path):
     assert _run_hook(tmp_path, boot_id=None) == ""
 
 
+def test_without_a_boot_id_a_scoped_claim_still_blocks(tmp_path):
+    # The boot id was readable when the turn was claimed, then stops
+    # being readable: the fallback must not create the unscoped
+    # marker and wake a second worker for the same turn. Another
+    # turn's claim does not block.
+    claimed = _pending_turn(tmp_path)
+    (claimed / f"w-2.{BOOT_A}").write_text("")
+    assert "wake w-1" in _run_hook(tmp_path, boot_id=None)
+    (claimed / "w-1").unlink()
+    (claimed / f"w-1.{BOOT_A}").write_text("")
+    assert _run_hook(tmp_path, boot_id=None) == ""
+    assert not (claimed / "w-1").exists()
+
+
 def test_clearing_a_turn_removes_every_boot_claim_and_no_other(config):
     state = muse_coop.State(config.state_dir)
     state.write_turn({"wake": WAKE, "posts": [POST]})
