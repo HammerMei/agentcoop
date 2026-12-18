@@ -12,8 +12,9 @@ import httpx
 import pytest
 
 from coop.room.clock import AsyncioClock
+from coop.room.model import Decision
 
-from .helpers import FAST, Doorbell, Sandbox
+from .helpers import FAST, Doorbell, Sandbox, ScriptedClassifier
 
 TOKENS = {"tok-a": "a", "tok-b": "b", "tok-z": "z"}  # z holds a token but no room lists it
 
@@ -466,8 +467,11 @@ async def test_done_closes_the_wake_once(api, sb):
 
 async def test_a_misrouted_reason_rides_the_normal_turn_end_as_one_capped_line(api, sb):
     """The agent's verdict is recorded, not judged: a long, multi-line reason becomes
-    one trace field, and a done without one leaves no field behind."""
-    await sb.human("@a hello", "t1")
+    one trace field, and a done without one leaves no field behind. Recorded on a pick:
+    on an @mention the gateway drops it (``misrouted_ignored``; test_agent_cli)."""
+    sb.gw.classifier = ScriptedClassifier(default=Decision(add=("a",)), latency=0)
+    await sb.human("could someone look?", "t1")
+    await asyncio.sleep(0.05)  # the real clock: the decision lands on the loop
     wake = await wake_for(api, "a")
     await api.get("/v1/agents/me/posts", params={"wake": wake["wake_id"]}, headers=as_("a"))
     reason = "對 mallet 說的, it's   theirs\n  not mine " + "x" * 300
