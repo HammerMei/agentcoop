@@ -33,6 +33,7 @@ import http.client
 import json
 import mimetypes
 import os
+import re
 import secrets
 import socket
 import ssl
@@ -608,7 +609,13 @@ def _multipart(boundary: str, body: dict, blobs: list[tuple[str, str, bytes]]) -
 # State directory: the inbox the poller writes and the worker drains
 #
 #   <state>/pending/<wake_id>.json   one outstanding turn, hook-visible
-#   <state>/claimed/<wake_id>        hook claim marker (one worker per turn)
+#   <state>/claimed/<wake_id>.<boot_id>
+#                                    hook claim marker, scoped to the boot
+#                                    that claimed it (one worker per turn;
+#                                    a claim from before a VM restart does
+#                                    not block re-waking the turn). The
+#                                    unscoped claimed/<wake_id> is the
+#                                    pre-upgrade form of the same marker.
 #   <state>/failed/<wake_id>.json    a turn whose lease expired unfinished
 #   <state>/rules.md                 the rules document, as last fetched
 #   <state>/rules-version            its version
@@ -618,6 +625,13 @@ def _multipart(boundary: str, body: dict, blobs: list[tuple[str, str, bytes]]) -
 # not yet running. That is the pacing the integration document describes
 # for an agent that serves one turn at a time, and it matches a Muse
 # worker that handles one wake per invocation.
+
+
+# The shape of /proc/sys/kernel/random/boot_id, the suffix the hook
+# scopes its claim markers with.
+_BOOT_ID = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -653,15 +667,33 @@ class State:
         _atomic_write(path, json.dumps(turn, indent=2, ensure_ascii=False))
         return path
 
+    def _clear_claims(self, wake_id: str) -> None:
+        """Remove every claim marker for a turn: the boot-scoped form
+        the hook writes now (one per boot that claimed it, so a turn
+        re-woken after a restart carries the dead boot's marker too)
+        and the unscoped pre-upgrade form. The suffix must look like a
+        boot id, so clearing one turn never removes another turn's
+        claim whose wake id merely starts with this one."""
+        try:
+            entries = list(self.claimed_dir.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name == wake_id or (
+                entry.name.startswith(wake_id + ".")
+                and _BOOT_ID.fullmatch(entry.name[len(wake_id) + 1:])
+            ):
+                entry.unlink(missing_ok=True)
+
     def clear_turn(self, wake_id: str) -> None:
         (self.pending_dir / f"{wake_id}.json").unlink(missing_ok=True)
-        (self.claimed_dir / wake_id).unlink(missing_ok=True)
+        self._clear_claims(wake_id)
 
     def expire_turn(self, path: Path) -> Path:
         self.failed_dir.mkdir(parents=True, exist_ok=True)
         target = self.failed_dir / path.name
         path.replace(target)
-        (self.claimed_dir / path.stem).unlink(missing_ok=True)
+        self._clear_claims(path.stem)
         return target
 
     def rules_version(self) -> int | None:

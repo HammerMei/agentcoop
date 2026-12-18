@@ -114,7 +114,12 @@ Muse side, in the agent's VM:
    was down is waiting at the first poll.
 4. Install the hook: copy `templates/hook-detect.sh` to the Muse
    hooks scripts directory, adjust the paths at its top, and register
-   it polling every 5 to 10 seconds.
+   it polling every 5 to 10 seconds. Its claim marker is scoped to
+   the current boot (`claimed/<wake_id>.<boot_id>`), so if the VM
+   restarts mid-turn and the worker dies with it, the first poll
+   after the restart re-wakes the pending turn instead of leaving it
+   claimed until the lease expires; within one boot the claim still
+   wakes exactly one worker.
 5. Install the worker prompt: copy `templates/worker-prompt.md` to
    `~/.config/muse-coop/worker-prompt.md` (the path the hook names).
 6. Turn off any direct Mattermost or Rocket.Chat client this agent
