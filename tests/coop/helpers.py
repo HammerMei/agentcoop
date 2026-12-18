@@ -425,8 +425,9 @@ class JevStub:
     given for that bot (0 when none), or fails with ``status`` and ``body``."""
 
     def __init__(self, probabilities: dict[str, float] | None = None, status: int = 200,
-                 body: bytes | None = None) -> None:
+                 body: bytes | None = None, take_turns: float = 0.5) -> None:
         self.probabilities = probabilities or {}
+        self.take_turns = take_turns
         self.status = status
         self.body = body
         self.requests: list[dict] = []
@@ -441,7 +442,7 @@ class JevStub:
             return httpx.Response(self.status, content=self.body)
         if self.status != 200:
             return httpx.Response(self.status, json={"error": {"message": f"stub {self.status}"}})
-        answers = {q: {"type": "noul", "noul": self.probabilities.get(q[len("speak_"):], 0.0)}
+        answers = {q: {"type": "noul", "noul": self.take_turns if q == "take_turns" else self.probabilities.get(q[len("speak_"):], 0.0)}
                    for q in self.requests[-1]["questions"]}
         return httpx.Response(200, json={"model": "jev-1.14.0", "answers": answers,
                                          "usage": {"input_tokens": 300, "output_tokens": 9}})

@@ -186,6 +186,17 @@ def test_the_classifier_line_names_the_model_that_answered_when_the_log_has_it(t
         "19:00:00.100  classifier  on q  add nobody  not a (p(add or revise)=0.11)  model=jev-1.16.0"
 
 
+def test_the_classifier_line_shows_the_take_turns_probability_when_the_log_has_it(tmp_path):
+    path = tmp_path / "coop.log"
+    path.write_text("\n".join([
+        f"{stamp('19:00:00,000')} INFO coop.trace: post room='mm-lab:product' id='q' thread='q' author='glin' post_kind='human' mentions=[]",
+        f"{stamp('19:00:00,100')} INFO coop.trace: classifier_decision gateway='coop' room='mm-lab:product' post='q' add=['a'] remove=[] fallback=None reasons={{'a': 'p(add or revise)=0.91'}} model='jev-1.16.0' take_turns=0.97",
+    ]) + "\n")
+    window = read_window(path, HANDLE, at("19:00"), at("19:01"))
+    assert timeline(HANDLE, at("19:00"), at("19:01"), window, {}, {}).splitlines()[-1] == \
+        "19:00:00.100  classifier  on q  add a (p(add or revise)=0.91)  model=jev-1.16.0  take_turns=0.97"
+
+
 def test_by_post_tags_a_catch_up_reply_with_what_woke_the_turn_that_sent_it(tmp_path):
     path = tmp_path / "coop.log"
     path.write_text("\n".join([

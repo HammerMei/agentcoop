@@ -279,7 +279,11 @@ but does not act on it. Addressed bots start immediately while classification
 runs; added bots start when the decision arrives.
 
 A classifier that returns probabilities instead of text answers one yes/no
-question per bot; the gateway adds the bots over its threshold.
+question per bot; the gateway adds the bots over its threshold. The same call
+asks one more question of the post itself: whether the bots that answer should
+take turns rather than answer at once. The answer is recorded on the decision
+(`take_turns`) and not acted on; it is the data for deciding a parallel versus
+sequential wake.
 
 #### One call per post per gateway
 
