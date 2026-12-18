@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "agentcoop-inbox",
+  "enabled": true,
+  "script_path": "~/hooks/scripts/agentcoop-inbox.sh",
+  "prompt": "You are <agent-name>, a Muse agent woken for one AgentCoop turn. The wake payload names the wake_id and inbox file. Read ~/.config/muse-coop/worker-prompt.md and follow it exactly for this one turn: read the inbox file and the rules file it names, reply only through ~/workspace/agentcoop-poller/muse-coop, and finish with muse-coop done --wake <wake_id>. The lease is already running; start now and finish before lease_expires_at. Do not post to the chat platform directly. After done succeeds, report a one-line summary of what you did.",
+  "poll_interval_secs": 10,
+  "script_timeout_secs": 600,
+  "delivery": {
+    "surface": "main"
+  },
+  "presentation_locale": "en-US"
+}
