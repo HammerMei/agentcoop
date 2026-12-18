@@ -95,12 +95,16 @@ woken. Two files close that hole:
   nothing, when the poller is healthy. Because a successful
   recovery is silent on stdout, judge it by the log's last
   recovery timestamp, not by output. Two prerequisites: it must
-  run as root (or with passwordless sudo), because copying into
-  `/etc/systemd/system/` and starting a system unit need it, and
-  run as a plain user it fails silently with the failure only in
-  the log. One exit it does not recover from: if the poller exited
-  2 (broken config) or 78 (refused token or wrong pin), it logs and
-  leaves the unit down for an operator fix, because
+  run as root, or as a plain user with passwordless sudo for the
+  `cp` and `systemctl` calls, because copying into
+  `/etc/systemd/system/` and starting a system unit need it;
+  passwordless sudo only permits an explicit privileged
+  invocation, so the recovery elevates itself with `sudo -n` when
+  it is not already root, and with neither it fails silently with
+  the failure only in the log. One exit it does not recover from:
+  if the poller exited 2 (broken config) or 78 (refused token or
+  wrong pin), it logs and leaves the unit down for an operator
+  fix, because
   `RestartPreventExitStatus` stops systemd restarting it but not a
   manual start, and starting it every poll would recreate the
   restart loop; the hook below still wakes the agent. Otherwise,
@@ -120,15 +124,21 @@ woken. Two files close that hole:
 
 ## Putting it together
 
-1. Follow `../../README.md`: operator steps, then Muse steps 1, 2
-   and 5 to 7 (copy the adapter, write the config and token,
-   install the worker prompt, turn off any direct platform
-   client, push the bio).
-2. In place of Muse step 3, install the system unit from piece 2,
-   keeping a source copy in the persistent poller directory.
-3. In place of Muse step 4, install the inbox hook from piece 1.
-4. Install the wrapper from piece 2 and name it in the worker
+1. Follow `../../README.md`: operator steps, then Muse steps 1, 2,
+   5 and 6 (copy the adapter, write the config and token, install
+   the worker prompt, turn off any direct platform client). Hold
+   Muse step 7, the bio push, for step 2 below: the generic
+   launcher Muse step 1 puts on PATH sets no proxy, so on a fresh
+   VM it cannot reach an external gateway, and the agent would
+   enter the classifier with no profile (`coop status` shows the
+   bio as never pushed).
+2. Install the wrapper from piece 2 and name it in the worker
    prompt and the hook definition wherever they say `muse-coop`.
+   Then do Muse step 7 through the wrapper: push the bio with the
+   proxy set, not through the generic launcher.
+3. In place of Muse step 3, install the system unit from piece 2,
+   keeping a source copy in the persistent poller directory.
+4. In place of Muse step 4, install the inbox hook from piece 1.
 5. Install the healthcheck hook from piece 3.
 6. Verify as in Muse step 8: `muse-coop status` through the
    wrapper lists the rooms, the gateway shows the agent online,
