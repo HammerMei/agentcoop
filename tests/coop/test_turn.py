@@ -12,7 +12,7 @@ from coop.client import InProcessDoorbell
 from coop.errors import InvalidReply, NoLiveLease, RefusedDone, RefusedSend
 from coop.room.model import Decision, Member, Reply
 from tests.coop.helpers import FAST, Sandbox, Script, ScriptedClassifier, item, replies, reply
-from tools.fakeagent.agent import Behaviour
+from tools.fakeagent.agent import Behaviour, fail
 
 # ── the wake and its lease ───────────────────────────────────────────────────
 
@@ -117,7 +117,23 @@ async def test_a_lease_that_expires_is_a_backend_failure_and_two_in_a_row_double
     assert sb.trace.last("backoff", bot="a").until == 25.0 and sb.gw.status()["bots"]["a"]["cursor"] is None
     await sb.run(25)  # the retry at 25 expires at 30: the backoff doubles
     assert sb.trace.last("backoff", bot="a").until == 70.0
-    assert sb.trace.count("notice", bot="a", cause="backend failure") == 1
+    assert sb.trace.count("notice", bot="a", cause="timeout (no `done` within 5 s)") == 1
+
+
+async def test_the_rooms_notice_says_timeout_for_an_expired_lease_and_backend_failure_for_a_reported_one():
+    """Both end the turn as ``backend_failure`` with the same backoff (design §5.10); the
+    line the room reads tells them apart, because a human cannot: an agent that read its
+    wake and went quiet for the whole lease is a different story from one that said so."""
+    params = replace(FAST, lease_seconds=5, failure_backoff_seconds=20)
+    sb = Sandbox(params=params, bots=("a", "b"),
+                 script=Script().on(Behaviour(replies=[], skip_done=True), bot="a").on(fail("boom"), bot="b"))
+    await sb.human("@a @b hello")
+    await sb.run(5)
+    assert sb.trace.last("turn_end", bot="a").error == "lease expired"
+    assert sb.trace.last("turn_end", bot="b").error == "boom"
+    notices = {p.author: p.text for p in sb.room.posts if p.kind == "notice"}
+    assert notices == {"a": "SYSTEM ERROR: turn failed: timeout (no `done` within 5 s)",
+                       "b": "SYSTEM ERROR: turn failed: backend failure"}
 
 
 async def test_a_lease_that_runs_out_after_a_refused_done_is_the_same_invalid_turn():

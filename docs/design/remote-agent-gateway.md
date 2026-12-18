@@ -255,7 +255,10 @@ sweep after `done` picks it up. This is the simulator's `ONE_TURN` and the wake
 coalescing the live Muse agent built.
 
 Busy and dead: a lease that expires without `done` is a backend failure. Two
-expiries in a row trip the backoff like two failed turns.
+expiries in a row trip the backoff like two failed turns. The notice the room
+reads says `timeout (no \`done\` within N s)` for an expiry and `backend failure`
+for a failure the agent reported: the outcome is the same, what the gateway saw
+is not, and a person reading the room cannot tell them apart otherwise.
 
 Liveness: the long-poll is the heartbeat. A live client always has one wake
 request open, so the gateway receives a request from each agent at least once per

@@ -76,6 +76,7 @@ SLOW_POST_SECONDS = 30.0
 TYPING_RENEW_SECONDS = 3.0
 
 NOTICE_PREFIX = "SYSTEM ERROR: turn failed:"
+LEASE_EXPIRED = "lease expired"  # the turn_end error when no `done` came within the lease
 HINTED_THREAD = "hinted_thread"  # a wake's send outside its hint: counted, never refused (design §3.1, 5.9 row)
 
 
@@ -1338,7 +1339,7 @@ class RoomCore:
         async with self._lock:
             if self.volatile.get(bot) is not None and self.volatile[bot].turn is run and run.leased:
                 left = [t for t in run.done_refused if t not in run.ledger and not self.platform.is_archived(t)]
-                await self._gave_up(run, "lease expired", left)
+                await self._gave_up(run, LEASE_EXPIRED, left)
 
     async def _gave_up(self, run: TurnRun, failed: str, left: list[str]) -> None:
         """The turn ends with ``failed`` (``--failed`` from the agent or the utility, lease
@@ -1434,7 +1435,11 @@ class RoomCore:
             self.clock.at(wait, self._requested_sweep, bot, "backoff ended")
         if not state.backoff_notice_sent:
             state.backoff_notice_sent = True
-            await self._notice(bot, run.wake.starting_thread, "backend failure")
+            # the room reads what the gateway saw: an agent that reported a failure, or
+            # one that read its wake and never closed it (the cause is not known here)
+            cause = (f"timeout (no `done` within {self.params.lease_seconds:g} s)" if error == LEASE_EXPIRED
+                     else "backend failure")
+            await self._notice(bot, run.wake.starting_thread, cause)
         if run.items_seen:
             self._count_turn_rules(run)  # the sends before the failure happened (5.10, design §3.4)
         self._finish(run, "backend_failure", error=error)
