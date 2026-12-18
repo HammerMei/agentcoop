@@ -27,6 +27,7 @@ See README.md in this directory for setup and the turn rules.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import http.client
 import json
@@ -254,11 +255,89 @@ def _plain_fingerprint(text: str) -> str:
     return "".join(text.split()).replace(":", "").upper()
 
 
+def _fetch_cert_pem(host: str, port: int, timeout: float) -> str:
+    """The PEM certificate ``host:port`` presents. Honors the standard
+    ``HTTPS_PROXY``/``https_proxy`` environment (CONNECT tunnel), the same
+    proxy ``urllib`` uses for the API calls themselves, so a gateway
+    reachable only through a proxy (for example a tailnet address behind
+    a tunnel proxy) can still be pinned. ``NO_PROXY`` hosts go direct.
+    The proxy choice is ``urllib``'s own (``getproxies`` /
+    ``proxy_bypass``), not a reimplementation, so the certificate fetch
+    and the API calls can never disagree about the route: lowercase
+    variables win, an empty lowercase value means no proxy, and
+    ``NO_PROXY`` matching is exactly what the API calls get."""
+    proxy = urllib.request.getproxies().get("https") or ""
+    if not proxy or urllib.request.proxy_bypass(host):
+        return ssl.get_server_certificate((host, port), timeout=timeout)
+    parts = urllib.parse.urlsplit(proxy)
+    try:
+        proxy_port = parts.port
+    except ValueError:
+        # urlsplit defers port validation to this access; a non-numeric
+        # or out-of-range port is the same broken config as a missing
+        # one, not a traceback.
+        raise ConfigError(
+            "HTTPS_PROXY is set but its proxy URL has an invalid port; "
+            "use the form http://host:port"
+        ) from None
+    if not parts.hostname or proxy_port is None:
+        # Silently going direct would hide a broken proxy setting behind
+        # a confusing direct-connection failure (or worse, succeed around
+        # a proxy the operator meant to require). Name the fix instead;
+        # the value itself is not echoed, it may carry credentials. A
+        # missing port is not guessed either: the conventional 8080
+        # may not be what urllib uses for the API calls, and guessing
+        # wrong would fetch the certificate by a different route.
+        raise ConfigError(
+            "HTTPS_PROXY is set but is not a proxy URL with a scheme, "
+            "host and port; use the form http://host:port"
+        )
+    sock = socket.create_connection((parts.hostname, proxy_port), timeout=timeout)
+    try:
+        authority = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        lines = [f"CONNECT {authority} HTTP/1.1", f"Host: {authority}"]
+        if parts.username:
+            credentials = f"{urllib.parse.unquote(parts.username)}:{urllib.parse.unquote(parts.password or '')}"
+            lines.append(
+                "Proxy-Authorization: Basic "
+                + base64.b64encode(credentials.encode()).decode()
+            )
+        sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        response = b""
+        while b"\r\n\r\n" not in response:
+            chunk = sock.recv(4096)
+            if not chunk:
+                # A proxy that closes or refuses the tunnel is a
+                # transient network failure, not a certificate problem:
+                # ConnectionError (an OSError) so the poller backs off
+                # and retries instead of dying with EXIT_FATAL. Only a
+                # fingerprint mismatch is fatal.
+                raise ConnectionError("the proxy closed the CONNECT tunnel")
+            response += chunk
+            if len(response) > 65536:
+                raise ConnectionError("the proxy CONNECT response is too large")
+        status = response.split(b"\r\n", 1)[0].decode(errors="replace")
+        if " 200 " not in f" {status} ":
+            raise ConnectionError(f"the proxy refused the CONNECT tunnel: {status}")
+        context = ssl._create_unverified_context()
+        # Unverified is not anonymous: send SNI for the gateway host, as
+        # ssl.get_server_certificate and urllib do on their routes, so a
+        # frontend that picks a certificate by SNI presents the pinned
+        # one instead of its default. An IP-literal host sends no SNI.
+        with context.wrap_socket(sock, server_hostname=host) as tls:
+            der = tls.getpeercert(binary_form=True)
+        if not der:
+            raise ConnectionError("the gateway presented no certificate")
+        return ssl.DER_cert_to_PEM_cert(der)
+    finally:
+        sock.close()
+
+
 def pinned_context(address: str, expected: str, timeout: float = REQUEST_TIMEOUT) -> ssl.SSLContext:
     """A context trusting only the certificate ``address`` presents, after
     checking its fingerprint against ``expected``. Refuses on mismatch."""
     parts = urllib.parse.urlsplit(address)
-    pem = ssl.get_server_certificate((parts.hostname or "", parts.port or 443), timeout=timeout)
+    pem = _fetch_cert_pem(parts.hostname or "", parts.port or 443, timeout)
     presented = cert_fingerprint(pem)
     if _plain_fingerprint(presented) != _plain_fingerprint(expected):
         raise CertificateMismatch(
@@ -887,14 +966,23 @@ def main(argv: list[str] | None = None) -> int:
     state = State(config.state_dir)
     try:
         return _dispatch(args, client, state)
-    except (CertificateMismatch, LostResponse, LocalRefusal, CoopError,
-            ProtocolError, OSError, http.client.HTTPException) as exc:
+    except (ConfigError, CertificateMismatch, LostResponse, LocalRefusal,
+            CoopError, ProtocolError, OSError,
+            http.client.HTTPException) as exc:
+        # ConfigError is not only a construction-time failure: a broken
+        # HTTPS_PROXY is found lazily, when the pinned certificate is
+        # fetched on the first request. It must still exit 2 here, or
+        # the poller's systemd unit (RestartPreventExitStatus=2 78)
+        # restart-loops on a config only the operator can fix.
         return _report_error(exc)
 
 
 def _report_error(exc: Exception) -> int:
     """One actionable line (plus a refusal's reasons), never a traceback,
     and the exit status that says what kind of failure it was."""
+    if isinstance(exc, ConfigError):
+        print(f"muse-coop: {exc}", file=sys.stderr)
+        return 2
     if isinstance(exc, CertificateMismatch):
         print(f"muse-coop: {exc}", file=sys.stderr)
         return EXIT_FATAL

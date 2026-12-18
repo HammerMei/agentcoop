@@ -373,3 +373,221 @@ def test_missing_token_file_and_malformed_toml_are_config_errors(tmp_path, capsy
         muse_coop.Config(config_file=str(config_file), env={})
     assert muse_coop.main(["--config", str(config_file), "poller"]) == 2
     assert "Traceback" not in capsys.readouterr().err
+
+
+
+# --- certificate pinning through a proxy ---------------------------------
+# The pinned-certificate fetch must take the same route as the API calls:
+# urllib honors the proxy environment for those, so a gateway reachable
+# only through a proxy needs its certificate fetched through a CONNECT
+# tunnel too. The route choice is urllib's own (getproxies/proxy_bypass),
+# never a reimplementation that could disagree with the API calls. A
+# proxy that refuses or drops the tunnel is a transient network failure
+# (ConnectionError, poller backs off), never a certificate mismatch.
+
+
+def _serve_once(reply):
+    import socket
+    import threading
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    seen = {}
+
+    def run():
+        conn, _ = server.accept()
+        seen["request"] = conn.recv(4096).decode()
+        if reply is not None:
+            conn.sendall(reply)
+        conn.close()
+        server.close()
+
+    threading.Thread(target=run, daemon=True).start()
+    return server.getsockname()[1], seen
+
+
+def _proxy_env(monkeypatch, proxy=None, no_proxy=None):
+    for name in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    if proxy is not None:
+        monkeypatch.setenv("https_proxy", proxy)
+    if no_proxy is not None:
+        monkeypatch.setenv("no_proxy", no_proxy)
+
+
+def test_cert_fetch_through_a_refusing_proxy_is_transient(monkeypatch):
+    port, seen = _serve_once(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+    _proxy_env(monkeypatch, proxy=f"http://127.0.0.1:{port}")
+    with pytest.raises(ConnectionError, match="refused the CONNECT tunnel"):
+        muse_coop._fetch_cert_pem("gw.example", 7474, 5)
+    assert seen["request"].splitlines()[0] == "CONNECT gw.example:7474 HTTP/1.1"
+
+
+def test_cert_fetch_through_a_closing_proxy_is_transient(monkeypatch):
+    port, _seen = _serve_once(None)
+    _proxy_env(monkeypatch, proxy=f"http://127.0.0.1:{port}")
+    with pytest.raises(ConnectionError, match="closed the CONNECT tunnel"):
+        muse_coop._fetch_cert_pem("gw.example", 7474, 5)
+
+
+def test_cert_fetch_sends_proxy_authorization(monkeypatch):
+    import base64
+
+    port, seen = _serve_once(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+    _proxy_env(monkeypatch, proxy=f"http://user:secret@127.0.0.1:{port}")
+    with pytest.raises(ConnectionError, match="refused the CONNECT tunnel"):
+        muse_coop._fetch_cert_pem("gw.example", 7474, 5)
+    expected = base64.b64encode(b"user:secret").decode()
+    assert f"Proxy-Authorization: Basic {expected}" in seen["request"]
+
+
+def test_cert_fetch_ipv6_host_is_bracketed_in_connect(monkeypatch):
+    port, seen = _serve_once(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+    _proxy_env(monkeypatch, proxy=f"http://127.0.0.1:{port}")
+    with pytest.raises(ConnectionError, match="refused the CONNECT tunnel"):
+        muse_coop._fetch_cert_pem("::1", 7474, 5)
+    assert seen["request"].splitlines()[0] == "CONNECT [::1]:7474 HTTP/1.1"
+
+
+def test_cert_fetch_oversized_proxy_response_is_transient(monkeypatch):
+    port, _seen = _serve_once(b"HTTP/1.1 200 OK\r\nX-Pad: " + b"a" * 70000)
+    _proxy_env(monkeypatch, proxy=f"http://127.0.0.1:{port}")
+    with pytest.raises(ConnectionError, match="too large"):
+        muse_coop._fetch_cert_pem("gw.example", 7474, 5)
+
+
+def test_cert_fetch_through_a_proxy_returns_the_certificate(monkeypatch, tmp_path):
+    import shutil
+    import socket
+    import ssl
+    import subprocess
+    import threading
+
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl generates the test certificate")
+    cert_file = tmp_path / "cert.pem"
+    key_file = tmp_path / "key.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+         "-days", "2", "-subj", "/CN=gw.example",
+         "-keyout", str(key_file), "-out", str(cert_file)],
+        check=True, capture_output=True,
+    )
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    errors = []
+    sni_names = []
+
+    def run():
+        try:
+            conn, _ = server.accept()
+            conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert_file, key_file)
+            context.sni_callback = (
+                lambda _sock, server_name, _ctx: sni_names.append(server_name)
+            )
+            with context.wrap_socket(conn, server_side=True):
+                pass
+        except Exception as exc:  # surfaced below, not swallowed
+            errors.append(exc)
+        finally:
+            server.close()
+
+    threading.Thread(target=run, daemon=True).start()
+    _proxy_env(monkeypatch, proxy=f"http://127.0.0.1:{server.getsockname()[1]}")
+    pem = muse_coop._fetch_cert_pem("gw.example", 7474, 5)
+    assert errors == []
+    assert pem.strip() == cert_file.read_text().strip()
+    # The fetch is unverified but must still send SNI for the gateway
+    # host: a frontend that picks a certificate by SNI would otherwise
+    # present its default certificate and the pin would refuse it.
+    assert sni_names == ["gw.example"]
+
+
+def test_cert_fetch_no_proxy_host_goes_direct(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        muse_coop.ssl, "get_server_certificate",
+        lambda addr, timeout=None: calls.append(addr) or "PEM",
+    )
+    _proxy_env(monkeypatch, proxy="http://127.0.0.1:3128", no_proxy="gw.example")
+    assert muse_coop._fetch_cert_pem("gw.example", 7474, 5) == "PEM"
+    assert calls == [("gw.example", 7474)]
+
+
+def test_cert_fetch_route_choice_is_urllibs(monkeypatch):
+    # urllib does not treat "*.example.com" as a NO_PROXY wildcard, so
+    # the certificate fetch must not either: same route as the API calls.
+    port, seen = _serve_once(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+    _proxy_env(
+        monkeypatch,
+        proxy=f"http://127.0.0.1:{port}",
+        no_proxy="*.example.com",
+    )
+    with pytest.raises(ConnectionError, match="refused the CONNECT tunnel"):
+        muse_coop._fetch_cert_pem("sub.example.com", 7474, 5)
+    assert seen["request"].splitlines()[0].startswith("CONNECT sub.example.com:7474")
+
+
+def test_cert_fetch_empty_lowercase_proxy_means_no_proxy(monkeypatch):
+    # urllib: an empty https_proxy overrides HTTPS_PROXY and disables
+    # proxying; the certificate fetch follows.
+    calls = []
+    monkeypatch.setattr(
+        muse_coop.ssl, "get_server_certificate",
+        lambda addr, timeout=None: calls.append(addr) or "PEM",
+    )
+    _proxy_env(monkeypatch, proxy="")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+    assert muse_coop._fetch_cert_pem("gw.example", 7474, 5) == "PEM"
+    assert calls == [("gw.example", 7474)]
+
+
+def test_cert_fetch_proxy_url_without_scheme_is_a_config_error(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        muse_coop.ssl, "get_server_certificate",
+        lambda addr, timeout=None: calls.append(addr) or "PEM",
+    )
+    _proxy_env(monkeypatch, proxy="127.0.0.1:3128")
+    with pytest.raises(muse_coop.ConfigError, match="not a proxy URL"):
+        muse_coop._fetch_cert_pem("gw.example", 7474, 5)
+    assert calls == []  # never silently falls back to a direct fetch
+
+
+def test_cert_fetch_proxy_url_without_a_port_is_a_config_error(monkeypatch):
+    # No port is not guessed: the conventional 8080 may not be what
+    # urllib uses for the API calls, so guessing could take a
+    # different route than they do.
+    _proxy_env(monkeypatch, proxy="http://127.0.0.1")
+    with pytest.raises(muse_coop.ConfigError, match="not a proxy URL"):
+        muse_coop._fetch_cert_pem("gw.example", 7474, 5)
+
+
+def test_cert_fetch_proxy_url_with_a_bad_port_is_a_config_error(monkeypatch):
+    # urlsplit raises ValueError for a non-numeric port only when .port
+    # is read; that is a broken config, not a traceback.
+    _proxy_env(monkeypatch, proxy="http://127.0.0.1:notaport")
+    with pytest.raises(muse_coop.ConfigError, match="invalid port"):
+        muse_coop._fetch_cert_pem("gw.example", 7474, 5)
+
+
+def test_main_exits_2_on_a_lazily_found_proxy_config_error(
+        tmp_path, capsys, monkeypatch):
+    # A broken HTTPS_PROXY surfaces only when the pinned certificate is
+    # fetched on the first request, after Config construction. main
+    # must still exit 2 (the status the poller's unit refuses to
+    # restart on), never traceback into a restart loop.
+    _proxy_env(monkeypatch, proxy="http://127.0.0.1")
+    code = muse_coop.main([
+        "--gateway", "https://gw.example:7474", "--token", "t",
+        "--fingerprint", "AA:BB", "--state-dir", str(tmp_path / "state"),
+        "status",
+    ])
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "HTTPS_PROXY" in err and "Traceback" not in err
