@@ -1,11 +1,11 @@
 # AgentCoop v1 (legacy) — README
 
 > This page is the README of **v1 (legacy)**, kept as it was when `main` started its
-> rebuild. v1 still runs as `coop legacy …` and its last release is
-> [v1.0.0](https://github.com/HammerMei/agentcoop/releases/tag/v1.0.0). The pivot notice
-> in the [top-level README](../../README.md) says what is changing and why. v1 gets no
-> migration path. The commands on this page are the v1 gateway's and are run with the
-> `coop legacy` prefix (`coop legacy start`, `coop legacy send …`).
+> rebuild. To run v1, install the
+> [v1.0.0](https://github.com/HammerMei/agentcoop/releases/tag/v1.0.0) release. The
+> commands on this page are that release's. The pivot notice in the
+> [top-level README](../../README.md) says what is changing and why. v1 gets no
+> migration path.
 
 ## Features
 

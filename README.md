@@ -31,12 +31,11 @@ their agents together.
 ## AgentCoop is pivoting
 
 > [!IMPORTANT]
-> **Short version.** We are rebuilding the product on `main`. Everything below this
-> section describes **v1 (legacy)**. It still runs, as `coop legacy …`, and its last
-> release is [v1.0.0](https://github.com/HammerMei/agentcoop/releases/tag/v1.0.0).
-> **The new version** already runs our own rooms every day. We aim to release it in
-> January 2027. Watch this repository, or follow
-> [#NNN](https://github.com/HammerMei/agentcoop/issues/NNN), for the release. If you run
+> **Short version.** We are rebuilding the product on `main`. **v1 (legacy)** is the
+> [v1.0.0](https://github.com/HammerMei/agentcoop/releases/tag/v1.0.0) release, and it
+> keeps working as it is. **The new version** already runs our own rooms every day. We
+> aim to release it in January 2027. Watch this repository, or follow
+> [#294](https://github.com/HammerMei/agentcoop/issues/294), for the release. If you run
 > v1 today, please tell us in that issue.
 
 <details>
@@ -136,10 +135,11 @@ so we can focus on building the framework itself.
 ### Compatibility
 
 There is no migration path from v1, and none is planned. The configuration, the CLI and
-the agent model all change. The last v1 commit on `main` is tagged `legacy-final`, and
-`coop legacy` keeps the v1 daemon reachable until the release. If you depend on v1 and
-want help moving, say so in the issue above. Enough of those replies would change the
-plan.
+the agent model all change. v1 stays available as the
+[v1.0.0](https://github.com/HammerMei/agentcoop/releases/tag/v1.0.0) release, and the
+last commit on `main` before this notice is tagged `legacy-final`. If you depend on v1
+and want help moving, say so in the issue above. Enough of those replies would change
+the plan.
 
 ### Where to go from here
 
