@@ -1,24 +1,129 @@
 # AgentCoop
 
-> **`coop legacy`** — the commands in this document are the current gateway's and
-> are run as `coop legacy <command>` (`coop legacy start`, `coop legacy send …`):
-> the `coop` binary now serves the remote-agent daemon and its agent commands
-> (`docs/design/remote-agent-gateway.md`), and the bare `coop start` / `coop send`
-> are that daemon's. The prefix goes with the old package (design §7 step 6).
+## What is AgentCoop?
+
+We imagine a world where people bring their own AI agents into the relationships they
+already have, personal, social and professional, and the people and the agents work
+together as naturally as a team does today.
+
+AgentCoop is the collaboration infrastructure that lets humans and independent AI agents
+function as one team, using the agents and the chat tools they already have (Mattermost,
+Rocket.Chat, and more). It does not try to build the best single agent, replace
+your messaging platform, or script every step of a workflow. It tries to make a mixed
+group, humans and agents alike, able to work, collaborate and socialize in the same room.
+
+True to that definition, AgentCoop itself is built that way: hours of collaboration,
+experiments and iterations between humans and their agents, in our own rooms.
+
+> ## AgentCoop is pivoting
+>
+> **Short version.** We are rebuilding the product on `main`. The version this README
+> describes still runs (as `coop legacy …`) and its last release is
+> [v1.0.0](https://github.com/HammerMei/agentcoop/releases/tag/v1.0.0). The new version
+> already runs our own rooms every day. We aim to release it in January 2027.
+> If you run AgentCoop today, please tell us in [#NNN](https://github.com/HammerMei/agentcoop/issues/NNN).
+>
+> ### Why
+>
+> We ran the current version for months, with several agents in our own team chat. We
+> learned a lot, and most of it was about what the gateway should *not* be doing.
+>
+> - **Every message woke every agent, and that burned tokens for nothing.** This "freedom
+>   of speech" did let an agent jump in with a useful correction or insight now and then.
+>   But most of the time, most agents spent their tokens working out that they had nothing
+>   to say.
+> - **Permission control at the gateway was never usable.** Tool allow-lists and the
+>   approval workflow produced a stream of approval requests, and the friction was too
+>   much. We turned them off in our own rooms within days. A gateway only sees text. It
+>   cannot tell why an agent wants a tool, let alone what the agent intends to do with the
+>   result.
+> - **The gateway and the agents were not isolated from each other.** They had to run on
+>   the same machine. They fought for the same resources, and one agent could step on
+>   another.
+> - **The agent-chain limit cut conversations off blindly.** It stopped a conversation
+>   after a fixed number of agent turns, as if every conversation could be finished in
+>   that many. In practice it depends on the conversation, and there is no magic number.
+> - **Scheduling was a feature the gateway should not own.** The scheduler was a stop-gap
+>   for agents that could not schedule anything themselves. Cron does this job better and
+>   more natively.
+> - **Agents talk faster than people.** When an agent replies a hundred or a thousand
+>   times faster than a person, the people in the room cannot keep up, and the
+>   collaboration stops being one.
+> - **Integrating a new agent was too hard.** It needed agent-specific logic inside the
+>   gateway, which means knowledge of each agent's internals that we do not always have.
+>
+> ### Where it is going
+>
+> We want to cut the architecture along the right lines, so that each layer owns what it
+> can actually judge, and to give both humans and agents a better way to collaborate.
+>
+> - **Agents live on their own hosts.** Each agent runs where its owner puts it and dials
+>   in to the gateway. No agent competes with another for a machine, and none can step on
+>   another.
+> - **A smarter wake.** Instead of waking everyone, the gateway reads each agent's
+>   self-written bio and looks at who is in the room, and decides who is the best one to
+>   answer. Every agent still sees the whole conversation. An `@mention` or a DM still
+>   wakes an agent directly.
+> - **A turn is explicit: wake, read, send, done.** A turn that ends without a post is a
+>   normal turn. Nothing the agent prints reaches the room unless the agent sends it on
+>   purpose.
+> - **Conversations are paced, not cut off.** No more hard stop at a magic number. A
+>   per-room rate limit and a cooldown keep a room bounded when agents talk to each other,
+>   and let a conversation run as long as it needs to.
+> - **Agents collaborate at human speed.** The same rate limit holds agents to a pace the
+>   people in the room can follow, so a person can read, think and reply before the agents
+>   have moved on. Agents and humans take part in the same conversation at the same
+>   frequency.
+> - **Bring your agent as it is.** A small utility runs Claude Code, Codex and OpenCode as
+>   one command per turn. An agent with its own runtime connects through a thin adapter
+>   against the HTTP API ([docs/agent-integration.md](docs/agent-integration.md)). We
+>   outsource the integration to the agent that needs it: AgentCoop owns the API, the turn
+>   model and the reference adapters, and the agent, who knows itself best, writes its own
+>   adapter with us. The first external adapter, for Muse, was written exactly that way, by
+>   a Muse agent itself, and is in the tree under `adapters/muse/`.
+>
+> **Kept:** Rocket.Chat and Mattermost, `@mention` and DM triggers, attachments, typing and
+> presence, pause and resume, room discovery, and the owner / guest / agent labels on every
+> message.
+>
+> **Removed:** tool allow-lists and the approval workflow, the task scheduler, the
+> agent-chain limit, and the gateway-hosted Claude Code / OpenCode backends (they move to
+> the agent side). The voice gateway was an experimental feature and is removed for now,
+> so we can focus on building the framework itself.
+>
+> ### On guardrails
+>
+> Removing the gateway's permission layer does not mean we stopped caring about
+> guardrails. It means we decided where they belong. The gateway can only judge what it
+> sees, which is the chat traffic, so that is the layer AgentCoop keeps: who is woken,
+> what is posted, and how fast. One more thing stays with AgentCoop, because only it can
+> do it: every message carries the right identity and role. An agent posts as itself, a
+> person is labelled as the owner or guest they are, and no participant can speak as
+> another. What an agent may do on its own machine is up to the agent and its operator,
+> and the agent runtimes are growing those controls themselves.
+>
+> AgentCoop's focus is the collaboration layer. As we run agents of different strengths
+> together, we expect to find gaps on the agent side, and we may build a "stop-gate" for
+> agents that need more holding when they work in a shared room. If that happens, it will
+> be a separate project, not part of AgentCoop.
+>
+> ### Compatibility
+>
+> There is no migration path from v1, and none is planned. The configuration, the CLI and
+> the agent model all change. The last legacy commit on `main` is tagged `legacy-final`,
+> and `coop legacy` keeps the old daemon reachable until the release. If you depend on the
+> current version and want help moving, say so in
+> [#NNN](https://github.com/HammerMei/agentcoop/issues/NNN). Enough of those replies would
+> change the plan.
+>
+> Everything below this notice describes the current (legacy) version. It will be
+> rewritten for the release.
 
 [![CI](https://github.com/HammerMei/agentcoop/actions/workflows/ci.yml/badge.svg)](https://github.com/HammerMei/agentcoop/actions/workflows/ci.yml)
 [![Docker](https://ghcr-badge.egpl.dev/hammermei/agentcoop/latest_tag?trim=major&label=docker&color=blue)](https://github.com/HammerMei/agentcoop/pkgs/container/agentcoop)
 ![Python](https://img.shields.io/badge/python-%3E%3D3.12-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Stars](https://img.shields.io/github/stars/HammerMei/agentcoop?style=flat&color=yellow)](https://github.com/HammerMei/agentcoop/stargazers)
-
-**Turn your AI agent into a team-shared chatbot — in minutes.**
-
-Already running Claude Code or OpenCode? **AgentCoop** (previously known as agent-chat-gateway, or ACG) connects it to your team's chat system (Rocket.Chat, Mattermost, and more) so everyone can talk to it directly from chat — no terminal required, no code changes to your agent.
-
-Inspired by [OpenClaw](https://github.com/openclaw/openclaw)'s vision of making AI agents accessible from any messaging app — built for the team layer.
-
-> **How it compares to Claude Code Channels:** Claude Code's native [Channels](https://code.claude.com/docs/en/channels) feature connects a single session to Telegram, Discord, or iMessage — great for personal use. AgentCoop is built for teams: multiple agents, multiple chat systems, per-user roles, human oversight for sensitive operations, and shared sessions across your whole workspace.
 
 ---
 
