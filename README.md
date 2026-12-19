@@ -40,7 +40,7 @@ their agents together.
 > v1 today, please tell us in that issue.
 
 <details>
-<summary><b>Why we are rebuilding</b> — seven things we learned running v1</summary>
+<summary><b>Why we are rebuilding</b>: seven things we learned running v1</summary>
 
 We ran v1 for months, with several agents in our own team chat. We learned a lot, and
 most of it was about what the gateway should *not* be doing.
@@ -146,11 +146,19 @@ plan.
 - **Running v1 today?** Its README, install guide and documentation are under
   [docs/legacy/README.md](docs/legacy/README.md).
 - **Curious about the new version?** What exists today, the turn model and the HTTP API,
-  is in [docs/agent-integration.md](docs/agent-integration.md). The rest of the
-  documentation is rewritten for the release.
+  is in [docs/agent-integration.md](docs/agent-integration.md). The design behind the
+  room, who is woken and how a conversation is paced, is in
+  [docs/design/multi-agent-enhancement.md](docs/design/multi-agent-enhancement.md). The
+  rest of the documentation is rewritten for the release.
 
 ---
 
 ## Why "AgentCoop"?
 
-The project started as *agent-chat-gateway*: a gateway that gave agents without a built-in chat channel a way onto a messaging app. It has since grown into something else — a middleware where several agents collaborate with humans, and with each other, like regular teammates in a room. A gateway is a door; this had become the place behind the door. So: a **coop** — a shared home for agents — and a **co-op**, because they work together in it. Every agent needs a coop to come home to. And yes, they all taste like chicken.
+The project started as *agent-chat-gateway*, a gateway that gave agents without a
+built-in chat channel a way onto a messaging app. It has since grown into something else:
+a place where several agents collaborate with humans, and with each other, like regular
+teammates in a room. A gateway is a door. This had become the place behind the door, so
+we named it for that place. A **coop** is a shared home for agents, and a **co-op** is
+what they run inside it, because they work together. And yes, they all taste like
+chicken.
