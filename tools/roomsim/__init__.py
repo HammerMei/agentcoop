@@ -7,9 +7,10 @@ per gateway applies the mechanisms to the bots it hosts, and a
 :class:`~tools.roomsim.scenario.Simulation` drives both from scripted human
 events on a simulated clock. Bot turns go through a
 :class:`~tools.roomsim.bots.BotRunner`: scripted envelopes for mechanism tests
-and replays, or the gateway's ``AgentBackend`` adapters for live runs.
+and replays, or a live :class:`~tools.roomsim.backend.Backend` (``claude -p``, built with
+the agent utility's adapter).
 
-The simulator reuses nothing else from the gateway, so the mechanism layer is
+The simulator reuses nothing else from the daemon, so the mechanism layer is
 written from the specification alone. Where the two disagree, one of them is
 wrong (section 8.1).
 """

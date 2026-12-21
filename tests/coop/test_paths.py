@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from coop.paths import runtime_dir_from_env
-from tests.helpers import COOP_HOME_SPELLINGS
+from tests.coop.helpers import COOP_HOME_SPELLINGS
 
 
 @pytest.mark.parametrize("value, ok", COOP_HOME_SPELLINGS)

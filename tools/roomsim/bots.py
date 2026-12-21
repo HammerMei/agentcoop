@@ -4,8 +4,8 @@ into raw text; the gateway parses and validates it. Three kinds:
 - :class:`ScriptedBot` answers from a handler, so mechanism tests are deterministic;
 - :class:`Recorder` / :class:`Replayer` fix a live run's outputs by turn hash and fail
   loudly when a replay's turn differs from the recorded one (section 8.1);
-- :class:`BackendBot` is the bridge to the gateway's ``AgentBackend`` adapters: one
-  persistent session per bot per room, permission broker off. A live turn's wall-clock
+- :class:`BackendBot` is the bridge to a live :class:`~tools.roomsim.backend.Backend`: one
+  persistent session per bot per room, permissions bypassed. A live turn's wall-clock
   duration becomes its simulated duration.
 """
 
@@ -22,7 +22,7 @@ from .model import BotOutput, Member, TurnInput
 from .prompt import render_intro, render_prompt
 
 if TYPE_CHECKING:
-    from gateway.agents import AgentBackend
+    from .backend import Backend
 
 
 class BotRunner(Protocol):
@@ -134,12 +134,12 @@ class Mixed:
 
 
 class BackendBot:
-    """One ``AgentBackend`` session per bot per room. ``members`` and ``room`` feed the
+    """One backend session per bot per room. ``members`` and ``room`` feed the
     session's first message (who the bot is, who is in the room, the envelope contract)."""
 
     def __init__(
         self,
-        backend: AgentBackend,
+        backend: Backend,
         working_directory: str,
         timeout: int,
         room: str,
