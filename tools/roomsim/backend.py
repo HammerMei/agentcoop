@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,19 +72,22 @@ class ClaudeCli:
                     first=session_id not in self._sent, model=self.model)
         command = self.adapter.command(turn)
         command[1:1] = ["--agent", self.agent]  # an option, so it goes before the prompt, which is last
+        command.pop()  # the prompt goes through stdin: a long backlog would not fit in one argument
+        # CLAUDECODE marks a Claude Code session the simulator may itself run in; the bots are not its children.
+        full_env = {**{k: v for k, v in os.environ.items() if k != "CLAUDECODE"}, **(env or {})}
         process = await asyncio.create_subprocess_exec(
-            *command, cwd=working_directory, env={**os.environ, **(env or {})},
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            *command, cwd=working_directory, env=full_env, start_new_session=True,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         try:
-            out, err = await asyncio.wait_for(process.communicate(), timeout)
-        except BaseException:  # a timeout, or the run cancelled: the command must not outlive it
-            process.kill()
+            out, err = await asyncio.wait_for(process.communicate(prompt.encode()), timeout)
+        except BaseException:  # a timeout, or the run cancelled: the command and what it started must not outlive it
+            _kill_group(process)
             await process.wait()
             raise
-        if process.returncode == 0:  # the session exists now; a command that failed may not have made it
-            self._sent.add(session_id)
-        return parse_reply(out.decode(errors="replace"), process.returncode, err.decode(errors="replace"))
+        reply = parse_reply(out.decode(errors="replace"), process.returncode, err.decode(errors="replace"))
+        self._sent.add(session_id)  # a result came back, so the session exists, even if the result is an error
+        return reply
 
     def _rules_file(self) -> Path:
         if self._rules is None:  # not in the working directory: that is the operator's to choose
@@ -93,16 +97,30 @@ class ClaudeCli:
         return self._rules
 
 
+def _kill_group(process: asyncio.subprocess.Process) -> None:
+    """The command leads its own process group, so its children (tools, servers) go with it
+    and none keeps the output pipes open past the kill."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:  # it has already gone
+        pass
+
+
+class BackendError(RuntimeError):
+    """The command produced no result: it did not start, or it died before answering."""
+
+
 def parse_reply(stdout: str, returncode: int | None, stderr: str = "") -> Reply:
-    """The reply in ``--output-format json``'s one object, or an error carrying what the
-    command printed when it is not that."""
+    """The reply in ``--output-format json``'s one object. Output that is not that raises
+    :class:`BackendError` with what the command printed, as a timeout raises: the caller
+    handles one kind of failure, and a session whose first command died is dropped."""
     try:
         doc = json.loads(stdout)
     except ValueError:
         doc = None
     if not isinstance(doc, dict) or "result" not in doc:
         detail = (stderr or stdout).strip()[:500] or "no output"
-        return Reply(text=f"claude exited {returncode}: {detail}", is_error=True)
+        raise BackendError(f"claude exited {returncode}: {detail}")
     raw = doc.get("usage")
     usage = None
     if isinstance(raw, dict) and raw:
