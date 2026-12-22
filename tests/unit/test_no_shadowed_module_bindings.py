@@ -1,4 +1,4 @@
-"""No module in `gateway/` may define the same top-level name twice.
+"""No module in `coop/` may define the same top-level name twice.
 
 A duplicate module-level `def`, `class`, or annotated constant is silent: Python
 binds the later one and the earlier one becomes unreachable, with no error, no
@@ -27,16 +27,15 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-GATEWAY = Path(__file__).resolve().parents[2] / "gateway"
+COOP = Path(__file__).resolve().parents[2] / "coop"
 
 
 def _duplicate_top_level_names(source: str) -> dict[str, list[str]]:
     """Names bound more than once at module level, by kind.
 
     Plain `Assign` is deliberately NOT checked. Declaring a constant and populating
-    it further down is a legitimate idiom this package uses — `gateway/core/config.py`
-    declares `_BUILTIN_OWNER_TOOL_RULES: "list[ToolRule]" = []` before `ToolRule`
-    exists and fills it in afterwards. A name annotated *twice*, by contrast, is two
+    it further down is a legitimate idiom: a list declared with an annotation before
+    the class its items are built from exists, and filled in afterwards. A name annotated *twice*, by contrast, is two
     declarations of one thing, which is the shadowing this guards against.
     """
     tree = ast.parse(source)
@@ -57,15 +56,15 @@ def _duplicate_top_level_names(source: str) -> dict[str, list[str]]:
 
 
 class TestNoShadowedModuleBindings(unittest.TestCase):
-    def test_every_gateway_module_binds_each_top_level_name_once(self):
+    def test_every_coop_module_binds_each_top_level_name_once(self):
         offenders: dict[str, dict[str, list[str]]] = {}
         scanned = 0
-        for path in sorted(GATEWAY.rglob("*.py")):
+        for path in sorted(COOP.rglob("*.py")):
             scanned += 1
             dupes = _duplicate_top_level_names(path.read_text())
             if dupes:
-                offenders[str(path.relative_to(GATEWAY.parent))] = dupes
-        self.assertGreater(scanned, 50, "the sweep found almost no modules — bad root?")
+                offenders[str(path.relative_to(COOP.parent))] = dupes
+        self.assertGreater(scanned, 20, "the sweep found almost no modules — bad root?")
         self.assertEqual(
             offenders,
             {},
@@ -88,7 +87,7 @@ class TestNoShadowedModuleBindings(unittest.TestCase):
         )
 
     def test_declare_then_populate_is_not_flagged(self):
-        """The `gateway/core/config.py` forward-declaration idiom must stay legal."""
+        """The forward-declaration idiom must stay legal."""
         self.assertEqual(
             _duplicate_top_level_names('X: "list[int]" = []\nX = [1, 2]\n'),
             {},

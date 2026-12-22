@@ -25,10 +25,7 @@ Usage:
         --admin-user glin --admin-password '<pw>' \
         --user-b probe-dm-b --user-c probe-dm-c
 
-The two non-admin users must already exist; create them with the admin CLI:
-
-    uv run python -m gateway.admin <profile> create-user probe-dm-b probe-dm-b@example.invalid '<pw>'
-    uv run python -m gateway.admin <profile> create-user probe-dm-c probe-dm-c@example.invalid '<pw>'
+The two non-admin users must already exist; create them in the server's admin UI.
 """
 
 import argparse

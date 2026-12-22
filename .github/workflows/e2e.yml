@@ -1,21 +1,17 @@
-name: E2E Tests (Pinned)
+name: E2E Tests
 
-# Pinned agent versions — reproducible, stable gate.
-# Update CLAUDE_CODE_VERSION / OPENCODE_VERSION when intentionally upgrading agents.
-env:
-  CLAUDE_CODE_VERSION: "2.1.138"
-  OPENCODE_VERSION: "1.14.41"
-
+# The daemon under test runs in the pytest process (tests/e2e/test_coop_*.py), against
+# real Rocket.Chat and Mattermost servers started here. No agent and no API credit is
+# involved.
 on:
-  # Run manually from GitHub Actions UI only
-  # (E2E tests are slow and consume API credits — trigger deliberately)
+  # Run manually from GitHub Actions UI only: it boots both platforms (several minutes)
   workflow_dispatch:
 
 jobs:
   e2e:
-    name: E2E — RC + AgentCoop + Claude/OpenCode (pinned)
+    name: E2E — Rocket.Chat + Mattermost
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
@@ -32,63 +28,24 @@ jobs:
       - name: Install Python dependencies
         run: uv sync --group dev
 
-      - name: Start RC + MongoDB + Mattermost + Postgres (phase 1)
+      - name: Start RC + MongoDB + Mattermost + Postgres
         run: |
           docker compose -f tests/e2e/docker-compose.yml up -d \
             mongodb rocketchat postgres mattermost
 
-      # Both bootstraps must finish before AgentCoop starts: each connector logs in
-      # as acg_bot at startup, and `depends_on: service_healthy` orders
-      # containers, not accounts. A connector that starts before its account
-      # exists fails to authenticate, and on Mattermost an unresolvable team
-      # is fatal to the whole gateway — including the Rocket.Chat tests.
+      # Both bootstraps must finish before the tests run: `depends_on:
+      # service_healthy` orders containers, not accounts.
       - name: Create RC accounts (waits for RC health)
         run: uv run python tests/e2e/setup.py --rc-url http://localhost:3100
 
       - name: Create MM team + accounts (waits for MM health)
         run: uv run python tests/e2e/mm_setup.py --mm-url http://localhost:8065
 
-      - name: Build AgentCoop image from source (pinned agent versions)
-        run: |
-          docker compose -f tests/e2e/docker-compose.yml build \
-            --build-arg CLAUDE_CODE_VERSION=${{ env.CLAUDE_CODE_VERSION }} \
-            --build-arg OPENCODE_VERSION=${{ env.OPENCODE_VERSION }} \
-            acg
-
-      # Fail before the 40-minute version of this failure. Without credentials
-      # AgentCoop starts fine, both connectors log in fine, mm_connected passes — and
-      # then every agent test burns its full --timeout=180 and reports "No
-      # matching post", which reads as a delivery bug. `make e2e-test` has a
-      # container-side check for exactly this, and neither workflow calls it.
-      - name: Require Claude credentials before starting AgentCoop
-        env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: |
-          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN$ANTHROPIC_API_KEY" ]; then
-            echo "::error::Neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set."
-            echo "Set one as a repository secret. Compose bakes the value in at"
-            echo "container creation, so every agent test would otherwise fail as a"
-            echo "120s timeout that looks like a delivery or routing bug."
-            exit 1
-          fi
-
-      - name: Start AgentCoop (phase 2)
-        env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: |
-          docker compose -f tests/e2e/docker-compose.yml up -d acg
-
       - name: Run E2E tests
         env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           E2E_RC_URL: http://localhost:3100
           E2E_MM_URL: http://localhost:8065
-        run: |
-          uv run pytest tests/e2e/ -v -s --timeout=180 \
-            --ignore=tests/unit --ignore=tests/integration
+        run: uv run pytest tests/e2e/ -v -s --timeout=180
 
       - name: Collect container logs on failure
         if: failure()
@@ -97,28 +54,12 @@ jobs:
           # FULL logs to files — a tail is the wrong tool for the failures
           # that actually happen here, which are startup/subscription
           # problems whose cause is at the TOP of the log, not the bottom.
-          for c in acg-e2e acg-e2e-rocketchat acg-e2e-mongodb \
+          for c in acg-e2e-rocketchat acg-e2e-mongodb \
                    acg-e2e-mattermost acg-e2e-postgres; do
             docker logs "$c" > "e2e-logs/$c.log" 2>&1 || true
           done
           docker compose -f tests/e2e/docker-compose.yml ps > e2e-logs/ps.txt 2>&1 || true
           docker compose -f tests/e2e/docker-compose.yml config > e2e-logs/resolved-compose.yml 2>&1 || true
-          # The gateway's OWN log inside the container is where connector,
-          # watcher and agent detail lives — the container's stdout only
-          # carries entrypoint output plus whatever escapes the logger.
-          docker exec acg-e2e sh -c 'cat /root/.agentcoop/gateway.log' \
-            > e2e-logs/acg-gateway.log 2>&1 || true
-          # --all, because idle watchers are hidden by default and a plain
-          # list can say "No watchers" for a room that has one.
-          docker exec acg-e2e coop legacy list --all > e2e-logs/acg-list.txt 2>&1 || true
-          # Keep a short tail inline too, so an obvious failure is readable
-          # without downloading anything.
-          echo "=== AgentCoop (last 50) ==="
-          tail -50 e2e-logs/acg-e2e.log || true
-          echo "=== Rocket.Chat (last 30) ==="
-          tail -30 e2e-logs/acg-e2e-rocketchat.log || true
-          echo "=== Mattermost (last 30) ==="
-          tail -30 e2e-logs/acg-e2e-mattermost.log || true
 
       - name: Upload E2E logs
         if: failure()
@@ -127,7 +68,3 @@ jobs:
           name: e2e-logs-${{ github.job }}-${{ github.run_attempt }}
           path: e2e-logs/
           retention-days: 14
-
-      - name: Teardown
-        if: always()
-        run: docker compose -f tests/e2e/docker-compose.yml down -v

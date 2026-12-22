@@ -1,4 +1,4 @@
-"""``COOP_HOME`` spelling: the rule is ``gateway/paths.py``'s, checked at the source."""
+"""``COOP_HOME`` spelling: the rule is ``coop/paths.py``'s, checked at the source."""
 
 from pathlib import Path
 

@@ -1,11 +1,9 @@
 """Builders for the room-core tests.
 
 They live here and not in ``tests/helpers.py`` for the reason `CLAUDE.md` names as the
-only one that carries weight: the core imports nothing from the frozen ``gateway``
-package, and the gateway's shared helpers import half of it. One helper serving both
-layers would fuse two things that are independent. The simulator's builders
-(``tests/roomsim/helpers.py``) are the model for these; the simulator keeps its own
-until design §6.2's replay parity has been run.
+only one that carries weight: reuse must not fuse two independent layers. The
+simulator's builders (``tests/roomsim/helpers.py``) are the model for these; the
+simulator keeps its own until design §6.2's replay parity has been run.
 
 Every builder runs the real constructors (``RoomCore``, ``Gateway``, ``FakeAgent``).
 The simulated environment (clock, room, scripted classifier) is the fake agent's own
@@ -462,13 +460,12 @@ def timeless(line: str) -> str:
     return _LINE_TIME.sub(r"\1 ", line)
 
 
-# Every spelling of COOP_HOME the two validators — `gateway/paths.py` and
+# Every spelling of COOP_HOME the two validators — `coop/paths.py` and
 # install.sh's `coop_home_dir` — must agree on: (value, accepted). `~` is
 # expanded before the rule applies, so `~/coop` stands for `<HOME>/coop`. The
-# rule is one rule so that every writer downstream (the rc line, the keeper's
-# JSON permission files and their globs, install_meta.json, the skills' prose)
-# can embed the value verbatim; two review rounds each found a writer that
-# could not. Adding a spelling here runs it through both suites.
+# rule is one rule so that every writer downstream can embed the value verbatim;
+# two review rounds each found a writer that could not. Adding a spelling here
+# runs it through both suites.
 COOP_HOME_SPELLINGS = (
     ("/srv/coop", True),
     ("/srv/coop-2.0_x/home", True),
