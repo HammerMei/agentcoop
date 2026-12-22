@@ -1,14 +1,14 @@
 [project]
 name = "agentcoop"
 version = "1.0.0"
-description = "Daemon that bridges chat platforms (Rocket.Chat and more) to AI agent backends (Claude, OpenCode)"
+description = "Collaboration infrastructure for humans and independent AI agents in the chat rooms they already use"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
 authors = [
     { name = "HammerMei", url = "https://github.com/HammerMei" },
 ]
-keywords = ["ai", "agent", "chat", "rocketchat", "claude", "opencode", "gateway", "llm"]
+keywords = ["ai", "agent", "chat", "mattermost", "rocketchat", "claude", "opencode", "llm"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -23,12 +23,6 @@ dependencies = [
     "websockets>=14.0",
     "httpx>=0.28.0",
     "pyyaml>=6.0",
-    "rich>=13.0",
-    "python-dotenv>=1.0",
-    "tree-sitter>=0.23.0",
-    "tree-sitter-bash>=0.23.0",
-    "croniter>=2.0.0",
-    "textual>=8.2.0",
     "aiohttp>=3.14.5",
 ]
 
@@ -40,13 +34,9 @@ Changelog = "https://github.com/HammerMei/agentcoop/releases"
 
 [project.scripts]
 coop = "coop.entry:main"
-coop-provision = "gateway.admin.cli:main"
-gateway-tui = "gateway.tools.tui:main"
-# Not an alias: prints why the old name no longer works and exits 1 (#154).
-agent-chat-gateway = "gateway.tombstone:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["gateway", "coop"]
+packages = ["coop"]
 
 [build-system]
 requires = ["hatchling"]
@@ -55,7 +45,6 @@ build-backend = "hatchling.build"
 [dependency-groups]
 dev = [
     "coverage>=7.13.5",
-    "jsonschema>=4.23.0",
     "pytest>=9.0.2",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=7.1.0",
@@ -67,19 +56,11 @@ dev = [
 testpaths = ["tests"]
 asyncio_mode = "auto"
 markers = [
-    "integration: multi-component tests with real I/O or multiple subsystems",
-    "e2e: end-to-end tests requiring Docker + ANTHROPIC_API_KEY (run via make e2e-test)",
-    # Documented in tests/e2e/test_schedule_e2e.py's own module docstring as
-    # the way to skip the scheduler tests (`-m "not slow"`), which cannot cost
-    # less than a minute each because the scheduler ticks every 60s. It was
-    # never registered, so the documented switch emitted an
-    # PytestUnknownMarkWarning on every run and would fail outright under
-    # --strict-markers.
-    "slow: takes a minute or more by construction (e.g. waits on a scheduler tick)",
+    "e2e: end-to-end tests against real Mattermost and Rocket.Chat servers (run via make e2e-test)",
 ]
 
 [tool.coverage.run]
-source = ["gateway"]
+source = ["coop"]
 # Branch coverage, not just line coverage. A line-only number counts an `if`
 # whose false arm nothing exercises as fully covered, which is exactly the kind
 # of gap this project keeps finding one regression at a time.
@@ -89,11 +70,6 @@ branch = true
 exclude_also = [
     # Standard pragma
     "pragma: no cover",
-]
-omit = [
-    # TUI is a Rich/terminal interactive tool — not unit-testable without a
-    # real terminal.  Excluded from coverage to avoid skewing the numbers.
-    "gateway/tools/tui.py",
 ]
 
 [tool.ruff]

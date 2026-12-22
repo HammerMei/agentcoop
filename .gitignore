@@ -15,7 +15,6 @@ htmlcov/
 .env
 config.yaml
 admin-profiles.yaml
-coop-provision.log
 .config-backups/
 .DS_Store
 example-agents/**/node_modules/
@@ -33,6 +32,3 @@ e2e-logs/
 # editor swap files
 *.swp
 *.swo
-
-# The coop-keeper agent directory ships its Claude Code settings and skills.
-!agents/coop-keeper/.claude/

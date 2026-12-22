@@ -25,7 +25,7 @@ jobs:
         run: uv sync --dev
 
       - name: Lint (ruff)
-        run: uv run ruff check gateway/ coop/ tests/ tools/ adapters/
+        run: uv run ruff check coop/ tests/ tools/ adapters/
 
   test:
     runs-on: ${{ matrix.os }}

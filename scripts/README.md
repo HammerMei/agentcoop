@@ -24,7 +24,7 @@ posting.
 | `probe_group_dm_and_teams.py` | How does each platform represent a **group** DM, and does a Mattermost socket carry channels from a *second* team the account belongs to? Takes `mm` or `rc` as its first argument. |
 | `probe_rc_dm_immutability.py` | Can a Rocket.Chat 1:1 DM gain a member *in place*, keeping its room id? Decides whether the room-kind cache needs an invalidation path. Needs no websocket, and runs as the admin account on purpose — a route refused to admin on room-type grounds is refused to everyone. |
 
-They deliberately do **not** reuse the connectors in `gateway/connectors/`:
+They deliberately do **not** reuse the connectors in `coop/connectors/`:
 the point is to observe the wire frame before any of our own parsing can
 transform or drop fields.
 
@@ -32,13 +32,11 @@ transform or drop fields.
 
 Needs two accounts on the target server — a probe account whose socket is
 observed, and a higher-privileged one to generate traffic and provision
-fixtures. Fixtures can be created with the admin CLI:
+fixtures. Create them in the platform's own admin UI (or take `tests/e2e/setup.py` and
+`tests/e2e/mm_setup.py`, which build exactly such a set on the E2E stack):
 
-```bash
-uv run python -m gateway.admin <profile> create-user probe-bot probe-bot@example.com '<pw>'
-uv run python -m gateway.admin <profile> add-to-channel probe-bot sandbox
-uv run python -m gateway.admin <profile> create-channel probe-outside   # probe-bot NOT added
-```
+- a probe account (`probe-bot`) that is a member of one channel (`sandbox`);
+- a second channel (`probe-outside`) that the probe account has **not** joined.
 
 The `probe-outside` channel must be **public and not joined** by the probe
 account — that is the case which distinguishes membership from readability,

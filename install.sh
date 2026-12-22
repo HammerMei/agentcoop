@@ -3,13 +3,12 @@
 # Usage:  bash install.sh [--force]
 # Or:     curl -fsSL https://raw.githubusercontent.com/HammerMei/agentcoop/main/install.sh | bash
 #
-# Installs files and nothing else: uv/Python, the `coop` and `coop-provision`
-# commands, the example context files, install_meta.json and the coop-keeper
-# agent directory. Configuration is done afterwards by running coop-keeper
-# with your own coding CLI — the script ends by printing the command.
+# Installs files and nothing else: uv/Python and the `coop` command. The
+# configuration is written afterwards (`coop config --help`); the script ends by
+# saying where to start.
 #
 # Everything goes under $COOP_HOME, default ~/.agentcoop — the repo clone,
-# config.yaml, state, logs, coop-keeper. If that directory is taken or unusable,
+# config, state and logs. If that directory is taken or unusable,
 # set the variable before the FIRST install:
 #   COOP_HOME=/srv/coop bash install.sh
 # The script then ends by printing the line to add to your shell startup file
@@ -40,7 +39,7 @@ error()   { printf '\033[0;31m[AgentCoop] Error:\033[0m %s\n' "$*" >&2; exit 1; 
 
 # ---------------------------------------------------------------------------
 # Runtime directory — $COOP_HOME, default ~/.agentcoop (#182). The same rule as
-# gateway/paths.py (COOP_HOME_RULE there): `~` expanded; then absolute,
+# coop/paths.py (COOP_HOME_RULE there): `~` expanded; then absolute,
 # canonical, and spelled only with letters, digits, `.`, `_`, `-` and `/` —
 # the value is embedded verbatim by every writer that follows.
 # ---------------------------------------------------------------------------
@@ -104,7 +103,7 @@ runtime_dir_is_ours() {
 RUNTIME_DIR=$(coop_home_dir) || exit 1
 runtime_dir_is_ours "$RUNTIME_DIR" || exit 1
 # Only a COOP_HOME the operator set is exported (expanded) to the Python steps
-# below: the default is not validated as an explicit value by gateway/paths.py,
+# below: the default is not validated as an explicit value by coop/paths.py,
 # and a $HOME the explicit-value rule would refuse must keep installing.
 if [ -n "${COOP_HOME:-}" ]; then
   export COOP_HOME="$RUNTIME_DIR"
@@ -200,7 +199,7 @@ fi
 # `<some repo>/.venv/bin/coop` — from THIS repo or an earlier install elsewhere,
 # dangling or not (a moved or deleted repo leaves exactly that, and re-running
 # the installer is how it gets repaired). Anything else at that path belongs to
-# something else. gateway/upgrade.py applies the same test.
+# something else.
 # ---------------------------------------------------------------------------
 is_ours_console_script() {
   # $1 = a path. 0 = a symlink shaped like AgentCoop's console script.
@@ -257,9 +256,6 @@ uv sync --project "$REPO_DIR"
 #   already exactly this link -> nothing to do. Compares the readlink TEXT, so a
 #                                relative or differently-spelled link to the same
 #                                file counts as "not ours" and gets rewritten.
-#                                (upgrade.py compares resolve() instead and would
-#                                leave it alone — same end state, one extra
-#                                rewrite here.)
 #   any other symlink        -> removed and its old target reported. Nothing is
 #                               preserved by keeping it: the file it pointed at is
 #                               untouched, and a .bak symlink would accumulate on
@@ -271,10 +267,9 @@ uv sync --project "$REPO_DIR"
 #                               `*.bak.*`.
 #
 #   Backing up rather than refusing is deliberate. Refusing sounds safer but
-#   leaves a worse state: install_meta.json is written unconditionally further
-#   down, so `coop legacy upgrade` would manage $REPO_DIR while PATH ran
-#   whatever occupied the destination — a repo whose code never executes.
-#   Backing up keeps the managed command working AND loses nothing.
+#   leaves a worse state: PATH would run whatever occupied the destination, not
+#   the repo this script just installed. Backing up keeps the installed command
+#   working AND loses nothing.
 #
 #   `mv` on a symlink moves the link itself, it does not follow it, so the file
 #   a foreign symlink pointed at is never touched.
@@ -288,7 +283,7 @@ uv sync --project "$REPO_DIR"
 #   Returns 0 if <link> now points at <target>, 1 otherwise. Every step is
 #   tested inside an `if` because of `set -e`: run bare, a failing mv or ln
 #   would abort the installer outright, and only the CALLER knows whether that
-#   is warranted (fatal for the entrypoint, survivable for coop-provision).
+#   is warranted.
 # ---------------------------------------------------------------------------
 link_console_script() {
   local target="$1" link="$2" bak="" n ts oldtarget=""
@@ -341,8 +336,8 @@ link_console_script() {
   # Roll back. Getting here means the destination was cleared but the new link
   # could not be made (no inodes, a filesystem without symlinks, a race), so
   # without this the user is left with LESS than they started with — their
-  # working command moved into a .bak, and for the entrypoint the caller then
-  # aborts the install outright. A failure must never cost them the command.
+  # working command moved into a .bak, and the caller then aborts the install
+  # outright. A failure must never cost them the command.
   warn "Could not create $link"
   if [ -n "$bak" ]; then
     if mv "$bak" "$link"; then
@@ -370,28 +365,6 @@ if ! link_console_script "$VENV_BIN" "$COOP_LINK"; then
   error "Could not install ~/.local/bin/coop"
 fi
 
-# coop-provision (RC/MM account & channel provisioning). A first-class command, not
-# an optional extra: it is linked here and kept current by `coop
-# upgrade`, and INSTALL.md documents both links together.
-#
-# Deliberately a WARNING rather than error() if absent, which is about INSTALL
-# CRITICALITY and not about the command being dispensable: the gateway daemon can
-# start and serve without it, so a missing or unlinkable provisioning CLI must not
-# throw away an install that otherwise succeeded. A missing ENTRYPOINT is fatal
-# because nothing works without that one.
-PROVISION_BIN="$REPO_DIR/.venv/bin/coop-provision"
-PROVISION_LINK="$HOME/.local/bin/coop-provision"
-PROVISION_LINKED=false
-if [ ! -f "$PROVISION_BIN" ]; then
-  warn "coop-provision not found at $PROVISION_BIN — skipping its symlink."
-elif link_console_script "$PROVISION_BIN" "$PROVISION_LINK"; then
-  PROVISION_LINKED=true
-else
-  # NOT fatal, unlike the entrypoint above — see the criticality note at the top
-  # of this block. The command still exists; only its PATH entry is missing.
-  warn "  Run it directly at $PROVISION_BIN, or link it manually later."
-fi
-
 # ---------------------------------------------------------------------------
 # PATH setup — add ~/.local/bin if missing
 # ---------------------------------------------------------------------------
@@ -416,58 +389,11 @@ case ":$PATH:" in
 esac
 
 # ---------------------------------------------------------------------------
-# Ensure runtime dir exists (needed by both context copy and install_meta.json)
+# Ensure the runtime dir exists
 # ---------------------------------------------------------------------------
 mkdir -p "$RUNTIME_DIR"
 if [ "$RUNTIME_DIR" != "$HOME/.agentcoop" ]; then
   info "Runtime directory: $RUNTIME_DIR (COOP_HOME)"
-fi
-
-# ---------------------------------------------------------------------------
-# Copy user-facing example context files to runtime dir.
-# Built-in system files (rc-gateway-context.md, scheduling-context.md) are
-# bundled inside the gateway Python package and auto-injected at runtime —
-# they no longer need to be copied here.
-# Only user-editable examples (e.g. rc-room-profiles.example.md) are copied.
-# ---------------------------------------------------------------------------
-if [ -d "$REPO_DIR/contexts" ] && [ -n "$(ls "$REPO_DIR/contexts/" 2>/dev/null)" ]; then
-    mkdir -p "$RUNTIME_DIR/contexts"
-    cp "$REPO_DIR/contexts/"* "$RUNTIME_DIR/contexts/"
-    success "Copied example context files to $RUNTIME_DIR/contexts/"
-fi
-
-# ---------------------------------------------------------------------------
-# Write install_meta.json — required by `coop legacy upgrade` to locate the repo.
-# ---------------------------------------------------------------------------
-COOP_VERSION=$(grep '^version' "$REPO_DIR/pyproject.toml" | sed 's/version = "\(.*\)"/\1/')
-cat > "$RUNTIME_DIR/install_meta.json" << EOF
-{
-  "method": "git",
-  "repo_path": "$REPO_DIR",
-  "version": "$COOP_VERSION"
-}
-EOF
-success "Wrote install_meta.json (version=$COOP_VERSION, repo=$REPO_DIR)"
-
-# ---------------------------------------------------------------------------
-# Install the coop-keeper agent directory.
-# Same code path as `coop legacy upgrade`: the paths agents/coop-keeper/manifest.yaml
-# lists are written, anything else already in the directory is left alone —
-# so re-running the installer over an existing install keeps the operator's
-# files there. On a first install the directory is absent and this is a copy.
-# ---------------------------------------------------------------------------
-install_keeper_dir() {
-  # $1 = repo dir, $2 = runtime dir. Exit 0 = installed, 2 = nothing shipped, 1 = failed.
-  local src="$1/agents/coop-keeper"
-  [ -d "$src" ] || return 2
-  (cd "$1" && "$1/.venv/bin/python" -c 'import pathlib, sys, gateway.upgrade as u; u.sync_keeper_dir(pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]))' "$1" "$2")
-}
-if install_keeper_dir "$REPO_DIR" "$RUNTIME_DIR"; then
-  success "Installed coop-keeper to $RUNTIME_DIR/agents/builtin/coop-keeper/"
-elif [ $? -eq 2 ]; then
-  info "No coop-keeper directory in this checkout — skipped"
-else
-  error "coop-keeper could not be installed (see above). install_meta.json is written, so 'coop legacy upgrade' can retry it once the cause is fixed."
 fi
 
 # ---------------------------------------------------------------------------
@@ -487,13 +413,6 @@ success "Installation complete!"
 printf '\n'
 printf '  Repository cloned to:    %s\n' "$REPO_DIR"
 printf '  Executable installed at: ~/.local/bin/coop\n'
-if [ "$PROVISION_LINKED" = true ]; then
-  printf '  Provisioning CLI:        ~/.local/bin/coop-provision\n'
-elif [ -f "$PROVISION_BIN" ]; then
-  # Built but not linked (destination occupied) — point at the real binary so
-  # the command is still discoverable.
-  printf '  Provisioning CLI:        %s\n' "$PROVISION_BIN"
-fi
 printf '\n'
 printf '  To use AgentCoop in your current shell, run:\n'
 printf '    source %s\n' "$SHELL_RC"
@@ -505,9 +424,6 @@ if [ "$RUNTIME_DIR" != "$HOME/.agentcoop" ]; then
   printf '    %s\n' "$(coop_home_hint "$RUNTIME_DIR")"
 fi
 printf '\n'
-printf '  Set up your first bot with coop-keeper, using either CLI:\n'
-printf '    cd %s/agents/builtin/coop-keeper && opencode\n' "$RUNTIME_DIR"
-printf '    cd %s/agents/builtin/coop-keeper && claude\n' "$RUNTIME_DIR"
-printf '\n'
-printf '  Then:  coop legacy status          tail -f %s/gateway.log\n' "$RUNTIME_DIR"
+printf '  Next: write the configuration under %s, then start the daemon.\n' "$RUNTIME_DIR"
+printf '    coop config --help     coop start     coop status\n'
 printf '\n'

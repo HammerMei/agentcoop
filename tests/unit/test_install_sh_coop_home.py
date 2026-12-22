@@ -1,7 +1,7 @@
 """install.sh installs to `$COOP_HOME` (#182), default `~/.agentcoop`.
 
 `coop_home_dir` decides the runtime directory by the same rule as
-`gateway/paths.py` (`tests.helpers.COOP_HOME_SPELLINGS` is the shared surface);
+`coop/paths.py` (`tests.coop.helpers.COOP_HOME_SPELLINGS` is the shared surface);
 `runtime_dir_is_ours` refuses a directory the installer should not trust; and
 `coop_home_hint` prints, in the login shell's syntax, the line the operator adds
 so later shells find a non-default directory — the installer writes no shell
@@ -17,7 +17,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.helpers import COOP_HOME_SPELLINGS, INSTALL_SH, run_install_sh_function, subprocess_env
+from tests.coop.helpers import COOP_HOME_SPELLINGS
+from tests.helpers import INSTALL_SH, run_install_sh_function, subprocess_env
 
 
 def _run(call: str, *, home: Path, coop_home: str | None, shell: str = "/bin/bash"):
@@ -43,7 +44,7 @@ class TestCoopHomeDir(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), f"{self.home}/.agentcoop")
 
     def test_every_spelling_in_the_shared_table(self):
-        """The same table `gateway/paths.py` is tested against: the two
+        """The same table `coop/paths.py` is tested against: the two
         validators must not drift apart (they had, after one round)."""
         for value, accepted in COOP_HOME_SPELLINGS:
             with self.subTest(value=value):
@@ -156,7 +157,7 @@ class TestCoopHomeHint(unittest.TestCase):
                 self.assertEqual(r.stdout.strip(), expected)
 
     def test_the_installer_exports_coop_home_only_when_the_operator_set_it(self):
-        # The default must not reach gateway/paths.py as an explicit value: a
+        # The default must not reach coop/paths.py as an explicit value: a
         # $HOME the explicit-value rule refuses (a space, a non-ASCII name)
         # still installs. Pinned on the script text, as the banner test is.
         text = INSTALL_SH.read_text()

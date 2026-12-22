@@ -1,14 +1,10 @@
 """Where the coop daemon lives on disk: the one definition of its runtime directory.
 
-The directory is ``$COOP_HOME`` when set, otherwise ``~/.agentcoop``, the same base
-the frozen ``gateway/`` package uses, so one install serves both daemons during the
-migration (design §7). The file names differ (``coop.pid``, ``coop.sock``,
-``coop.log``, ``state/coop/``) so the two never touch each other's files. Read once,
-at import: ``COOP_HOME`` must be in the environment before ``import coop``.
+The directory is ``$COOP_HOME`` when set, otherwise ``~/.agentcoop``. Read once, at
+import: ``COOP_HOME`` must be in the environment before ``import coop``.
 
-The spelling rule for ``COOP_HOME`` is ``gateway/paths.py``'s: the value is embedded
-verbatim by every writer downstream, so it is rejected at the source rather than
-escaped per writer.
+The value is embedded verbatim by every writer downstream (``install.sh`` applies the
+same rule), so it is rejected at the source rather than escaped per writer.
 """
 
 from __future__ import annotations
