@@ -2947,3 +2947,31 @@ not start (credits). Both gated `cheap`; no blind second rater.
   through it, with step 1 holding step 7 back explicitly.
 
 The ledger commit after this is docs only.
+
+## PR #297 — docs: describe the new gateway only; remove the v1 documents
+
+### Codex round 1 (`2b9eef0`)
+
+Two inline findings, both P2; `chain-check.py`: no chain (first round). The
+security review did not start (credits). Both gated `cheap`; no blind second
+rater.
+
+- C1 (`INSTALL.md`, P2) the separate-host setup left the doorbell on its
+  default `127.0.0.1:7474`, so `coop config add agent` printed a
+  `COOP_GATEWAY` that points at the agent's own machine. True (read
+  `coop/config.py` `Listen.address` and `_address()` in `coop/cli.py`). My
+  rank: P2, loud at first connect but the text led the operator there; the
+  docs were this PR's to write. **FIX** in this round: step 2 now says
+  where the doorbell listens, shows `gateway.listen`, and says to use the
+  reachable name on the agent's host.
+- C2 (`INSTALL.md`, P2) the agent step gave `coop agent run --help`, which
+  starts nothing, and the supervisor advice below it pointed at that
+  command. True (ran it: `--kind` is required). My rank: P2, an operator
+  who follows it gets an agent that never polls, and says nothing about
+  it. **FIX** in this round: `coop agent run --kind claude`, with what
+  `--kind` and `--program` take.
+
+CI note: macOS 3.13 failed `test_the_lease_ends_the_command_and_its_process_group[2]`
+(`PermissionError` from `killpg`). The PR touches no code; `main` at `70fc728`
+failed another test in the same file on macOS the same way, so it is the same
+flaky area, not this change. Re-run, not fixed here.

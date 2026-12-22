@@ -94,9 +94,20 @@ servers:
     owners: [alice]
 ```
 
-### 2. A certificate for the doorbell
+### 2. The doorbell address and certificate
 
-The agents reach the gateway over HTTPS. For a self-signed certificate:
+The agents reach the gateway over HTTPS. The doorbell listens on `127.0.0.1:7474` unless
+`config.yaml` says otherwise, so only an agent on the same host (or on an SSH tunnel to
+it) can reach it. For agents on other hosts, set a reachable address:
+
+```yaml
+gateway:
+  listen: 0.0.0.0:7474
+```
+
+`coop config add agent` (step 3) prints `COOP_GATEWAY` from this address, with
+`<this host>` in place of a wildcard. On the agent's host, use the name or IP that host
+reaches the gateway by. For a self-signed certificate:
 
 ```bash
 coop config tls --host gateway.example.com
@@ -158,8 +169,11 @@ gateway printed, either as environment variables (`COOP_GATEWAY`, `COOP_TOKEN`,
 directory:
 
 ```bash
-cd ~/my-agent && coop agent run --help
+cd ~/my-agent && coop agent run --kind claude
 ```
+
+`--kind` is the CLI that drives the turns: `claude`, `codex` or `opencode`. `--program`
+names its binary when it is not on `PATH`. `coop agent run --help` lists the rest.
 
 Run it under a supervisor (systemd, launchd, a terminal multiplexer), because it is the
 long-running process: a wake that arrives while it is down waits for it. The first wake
