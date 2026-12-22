@@ -6,8 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from tests.helpers import MockAgentBackend
-from tests.roomsim.helpers import FAST, Sandbox, Script, item, replies, reply
+from tests.roomsim.helpers import FAST, FakeBackend, Sandbox, Script, item, replies, reply
 from tools.roomsim.bots import BackendBot, Mixed, Recorder, Replayer, ReplayMismatch, ScriptedBot
 from tools.roomsim.classifier import ScriptedClassifier
 from tools.roomsim.model import Decision, Hint, Member, ThreadGroup, TurnInput
@@ -163,7 +162,7 @@ def test_turn_hash_covers_the_retry_error():
 
 
 async def test_a_session_whose_first_send_fails_is_recreated_with_its_intro():
-    backend = MockAgentBackend(default_response='{"replies": [{"done": true}]}')
+    backend = FakeBackend(default_response='{"replies": [{"done": true}]}')
     backend.side_effect = TimeoutError
     bot = BackendBot(backend, "/nowhere", 10, "team", [Member("H", "owner"), Member("a", "bot")])
     turn = TurnInput("a", "addressed", "main", (), Hint("addressed", "main", (ThreadGroup("main", "must-reply"),)))
@@ -176,7 +175,7 @@ async def test_a_session_whose_first_send_fails_is_recreated_with_its_intro():
 
 
 async def test_a_mixed_runner_scripts_the_named_bots_and_sends_the_rest_to_the_backend():
-    backend = MockAgentBackend(default_response='{"replies": [{"to": ["H"], "text": "live"}]}')
+    backend = FakeBackend(default_response='{"replies": [{"to": ["H"], "text": "live"}]}')
     members = [Member("H", "owner"), Member("a", "bot"), Member("b", "bot")]
     live = BackendBot(backend, "/nowhere", 10, "team", members)
     scripted = ScriptedBot(lambda turn: {"replies": [{"to": ["H"], "text": "scripted"}]})

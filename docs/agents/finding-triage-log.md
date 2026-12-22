@@ -2823,6 +2823,38 @@ by the runner, not failed; it reruns on this push.)
 
 Cost: one round, ~20 min of waiting.
 
+## PR #295 — roomsim live bots through the agent utility's adapter
+
+### Codex round 1 (`4fa0cd9`)
+
+Four inline findings, all P2; the security review did not start (credits).
+`chain-check.py`: no chain. All four gated `cheap` (one function, under ten lines, no new
+concept); no blind second rater, no control needed for a gate-only round.
+
+- C1 (`tools/roomsim/backend.py`) the child inherits `CLAUDECODE`, which the gateway's
+  backend stripped, so a run launched from inside Claude Code is rejected. Half true: the
+  old code did strip it (`gateway/agents/claude/adapter.py` 530, 632), but the claimed
+  rejection did not happen — this session has `CLAUDECODE=1` and the live call ran. The old
+  comment's reason (the child must not inherit the parent session's context) holds.
+  **FIX**: the variable is dropped from the child's environment.
+- C2 (same, kill on timeout) `kill()` then `wait()` waits for the output pipes, which a
+  grandchild holds open; a 0.1 s timeout took 2.01 s to raise (reproduced). True. **FIX**:
+  the command leads its own process group and the group is killed. The test fails without it.
+- C3 (same, prompt in argv) a long backlog hits the argument-size limit; the gateway's
+  backend sent prompts on stdin for that reason (its docstring says so). True. **FIX**: the
+  adapter's flags are kept, the last argument (the prompt) is dropped and goes through
+  stdin. Verified on the installed CLI with a ~280 KB prompt and a resume.
+- C4 (same, failed first send) a first command that failed returned an error reply, which
+  `BackendBot` does not treat as a failed session, so the next turn went without the
+  introduction. True, and a regression against the gateway's backend, which raised.
+  **FIX**: output that is not a result raises `BackendError`, as a timeout raises, so both
+  callers' existing handlers apply. Tracing it found a defect of the first version's own:
+  the session was marked "sent" only on exit 0, but `claude` exits 1 on an `is_error`
+  result after creating the session, so the resume would have reused the id and been
+  refused. It is marked whenever a result came back; a test pins both.
+
+Cost: one round, ~20 min of waiting, four findings, all fixed.
+
 ## PR #292 — `done --misrouted` recorded only on a picked wake
 
 ### Codex round 1 (`2f6e8db`)

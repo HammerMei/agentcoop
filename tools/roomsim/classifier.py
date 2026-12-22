@@ -6,7 +6,7 @@ cooldown or rate state — and answers with a :class:`ClassifierResult`: a decis
 an error, with the latency the gateway schedules it at. :class:`ScriptedClassifier`
 answers from a script and can inject failures per post, so every run of section
 8.1's three configurations is deterministic. :class:`BackendClassifier` asks a model
-through the gateway's ``AgentBackend`` adapters, one fresh session per call, so each
+through a live :class:`~tools.roomsim.backend.Backend`, one fresh session per call, so each
 call sees only its request; its wall-clock duration becomes its latency.
 """
 
@@ -24,7 +24,7 @@ from .model import Decision, Fallback, Member, Post
 from .prompt import render_classifier_prompt, render_classifier_state
 
 if TYPE_CHECKING:
-    from gateway.agents import AgentBackend
+    from .backend import Backend
 
 
 @dataclass(frozen=True)
@@ -102,13 +102,13 @@ class InjectedFailures:
 
 
 class BackendClassifier:
-    """A model-backed classifier: one fresh ``AgentBackend`` session per call, permission
-    broker off. A fresh session is what keeps 5.1's "receives only" true; a persistent
+    """A model-backed classifier: one fresh backend session per call, permissions
+    bypassed. A fresh session is what keeps 5.1's "receives only" true; a persistent
     one would carry every earlier request."""
 
     def __init__(
         self,
-        backend: AgentBackend,
+        backend: Backend,
         working_directory: str,
         timeout: int,
         room: str,

@@ -1,10 +1,9 @@
 """Builders for the roomsim tests.
 
 They live here and not in ``tests/helpers.py`` for the reason `CLAUDE.md` names as the
-only one that carries weight: the simulator imports nothing from the gateway except
-the backend adapters, and the gateway's shared helpers import half the gateway. One
-helper serving both layers would fuse two things that are independent. The one
-double both layers share, ``MockAgentBackend``, is imported from ``tests/helpers.py``.
+only one that carries weight: the simulator imports nothing from the old gateway, and
+the gateway's shared helpers import half of it. One helper serving both layers would
+fuse two things that are independent.
 
 Every builder runs the real constructors (``Room``, ``Simulation``, ``SimGateway``).
 """
@@ -14,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from tools.roomsim.backend import Reply
 from tools.roomsim.bots import ScriptedBot, done_everywhere
 from tools.roomsim.classifier import ScriptedClassifier
 from tools.roomsim.gateway import SimGateway
@@ -161,3 +161,33 @@ def item(thread=None, to=None, text=None, control=None, done=False) -> dict:
     if done:
         found["done"] = True
     return found
+
+
+class FakeBackend:
+    """The live backend's double: canned answers, the calls recorded, an optional error::
+
+        backend = FakeBackend(default_response='{"replies": []}')
+        backend.side_effect = TimeoutError           # make send() raise
+        backend.sent_messages[0]["prompt"]
+        backend.created_sessions[0]["working_directory"]
+    """
+
+    def __init__(self, responses=None, default_response: str = "mock reply") -> None:
+        self._responses = list(responses or [])
+        self._default_response = default_response
+        self.side_effect: type[Exception] | None = None
+        self.created_sessions: list[dict] = []
+        self.sent_messages: list[dict] = []
+
+    async def create_session(self, working_directory, session_title=None) -> str:
+        session_id = f"fake-session-{len(self.created_sessions) + 1:04d}"
+        self.created_sessions.append({"session_id": session_id, "working_directory": working_directory,
+                                      "session_title": session_title})
+        return session_id
+
+    async def send(self, session_id, prompt, working_directory, timeout, env=None) -> Reply:
+        self.sent_messages.append({"session_id": session_id, "prompt": prompt,
+                                   "working_directory": working_directory, "timeout": timeout, "env": env})
+        if self.side_effect is not None:
+            raise self.side_effect()
+        return Reply(text=self._responses.pop(0) if self._responses else self._default_response)

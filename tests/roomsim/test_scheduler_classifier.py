@@ -8,8 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from tests.helpers import MockAgentBackend
-from tests.roomsim.helpers import FAST, Sandbox, Script, reply
+from tests.roomsim.helpers import FAST, FakeBackend, Sandbox, Script, reply
 from tools.roomsim.bots import fail
 from tools.roomsim.classifier import (
     BackendClassifier,
@@ -301,7 +300,7 @@ class _Clock:
 
 
 async def test_a_backend_classifier_sends_only_the_request_in_a_fresh_session_each_call():
-    backend = MockAgentBackend(default_response='{"add": [{"username": "a", "reason": "deploys are backend"}], "remove": []}')
+    backend = FakeBackend(default_response='{"add": [{"username": "a", "reason": "deploys are backend"}], "remove": []}')
     classifier = BackendClassifier(backend, "/nowhere", 10, "team", clock=_Clock(1.5))
     older = (Post(seq=1, time=0.0, thread="main", author="b", text="earlier remark", kind="bot"),)
     first = await classifier.classify(_request(addressed=("b",), history=older, omitted=4))
@@ -326,13 +325,13 @@ def test_parse_decision_keeps_only_offered_names_in_the_right_list():
 
 @pytest.mark.parametrize("answer", ["not json at all", '{"replies": []}', '{"add": "a"}', '{"add": [1]}'])
 async def test_an_unusable_answer_is_a_failed_result_not_an_exception(answer):
-    classifier = BackendClassifier(MockAgentBackend(default_response=answer), "/nowhere", 10, "team")
+    classifier = BackendClassifier(FakeBackend(default_response=answer), "/nowhere", 10, "team")
     result = await classifier.classify(_request())
     assert result.failed and result.error.startswith("unparseable answer")
 
 
 async def test_a_backend_error_is_a_failed_result_with_its_latency():
-    backend = MockAgentBackend()
+    backend = FakeBackend()
     backend.side_effect = TimeoutError
     classifier = BackendClassifier(backend, "/nowhere", 10, "team", clock=_Clock(2.0))
     result = await classifier.classify(_request())
@@ -340,7 +339,7 @@ async def test_a_backend_error_is_a_failed_result_with_its_latency():
 
 
 async def test_a_live_classifier_whose_answer_misses_the_timeout_is_retried_then_falls_back():
-    backend = MockAgentBackend(default_response='{"add": ["b"]}')
+    backend = FakeBackend(default_response='{"add": ["b"]}')
     classifier = BackendClassifier(backend, "/nowhere", 10, "team", clock=_Clock(12.0))  # 12s per call
     sb = Sandbox(params=replace(FAST, classifier_timeout_seconds=10, classifier_retries=1, classifier_fallback="everyone"),
                  classifier=classifier)
@@ -353,7 +352,7 @@ async def test_a_live_classifier_whose_answer_misses_the_timeout_is_retried_then
 
 
 async def test_a_live_decision_arrives_after_its_measured_latency_and_starts_the_added_bot():
-    backend = MockAgentBackend(default_response='{"add": [{"username": "b", "reason": "frontend"}]}')
+    backend = FakeBackend(default_response='{"add": [{"username": "b", "reason": "frontend"}]}')
     classifier = BackendClassifier(backend, "/nowhere", 10, "team", clock=_Clock(3.0))  # 3s per call
     sb = Sandbox(classifier=classifier)
     await sb.human("the button is misaligned")
@@ -365,7 +364,7 @@ async def test_a_live_decision_arrives_after_its_measured_latency_and_starts_the
 
 
 async def test_injected_failures_wrap_a_live_classifier_for_the_failure_configuration():
-    backend = MockAgentBackend(default_response='{"add": ["b"]}')
+    backend = FakeBackend(default_response='{"add": ["b"]}')
     classifier = InjectedFailures(BackendClassifier(backend, "/nowhere", 10, "team"), failures={1: 1}, latency=0.5)
     sb = Sandbox(params=replace(FAST, classifier_retries=1), classifier=classifier)
     await sb.human("question")
