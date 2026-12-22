@@ -1,5 +1,5 @@
 """The Mattermost v4 REST calls the connector makes, as one bot account. Lifted from
-the frozen gateway's client and cut to what the room core needs. Errors are httpx's.
+the v1 gateway's client and cut to what the room core needs. Errors are httpx's.
 
 Auth is the credential's. A bearer token (a bot access token or a personal access
 token) is used as it is: no login call. A password is exchanged for a session token

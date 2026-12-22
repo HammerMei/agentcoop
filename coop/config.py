@@ -74,7 +74,7 @@ from .room_pattern import InvalidRoomPattern, RoomPattern
 DESIGN = "docs/design/remote-agent-gateway.md"
 SERVER_TYPES = ("mattermost", "rocketchat")
 CLASSIFIER_KINDS = ("cli", "jev")
-# Fields of the frozen gateway's ``agents:`` entries that have no meaning here: the
+# Fields of the v1 gateway's ``agents:`` entries that have no meaning here: the
 # agent runs on its own host, under its own permissions (design §3.4, §4).
 REJECTED_AGENT_FIELDS = ("permissions", "owner_allowed_tools", "guest_allowed_tools", "tool_presets",
                          "command", "working_directory")

@@ -1,5 +1,10 @@
 # Direction: the gateway wakes remote agents instead of hosting them
 
+> **Paths in this document.** `gateway/…` and the v1 documents it cites (`docs/agent-chain.md`,
+> `docs/permission-reference.md`, `docs/supported-features.md`, …) are v1's. They are no longer on
+> `main`; read them in the [v1.0.0](https://github.com/HammerMei/agentcoop/releases/tag/v1.0.0)
+> release.
+
 Status: direction, discussed on 2026-11-16 and 2026-11-17. The first increment is
 specified in `docs/design/remote-agent-gateway.md`. Product strategy
 (naming, hosting, positioning) is a separate discussion.

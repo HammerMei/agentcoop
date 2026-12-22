@@ -4,7 +4,7 @@ The agent commands never come this way; they use the doorbell.
 
 Request: ``{"cmd": "status" | "list" | "pause" | "resume" | "reset" | "reload" | "posts" | "stop",
 ...}``. Response: ``{"ok": true, "data": ...}`` or ``{"ok": false, "error": "..."}``.
-The socket-file handling is the frozen gateway's: a live socket refuses the start,
+The socket-file handling is the v1 gateway's: a live socket refuses the start,
 a stale one is replaced.
 """
 

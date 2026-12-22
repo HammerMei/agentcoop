@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A2: does Mattermost's websocket track channel MEMBERSHIP or mere readability?
 
-Self-driving experiment for assumption A2 in docs/design/dynamic-watcher-design.md.
+Self-driving experiment for assumption A2 in docs/design/platform-behaviour.md.
 The whole Mattermost approach rests on a docstring claim that one socket
 carries `posted` for every channel the bot is a member of; nothing in the repo
 proves it, and the distinction that matters for routing is membership vs

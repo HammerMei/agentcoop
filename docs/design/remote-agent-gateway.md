@@ -1,5 +1,10 @@
 # Remote-agent gateway: the first increment of the pivot
 
+> **Paths in this document.** `gateway/…` and the v1 documents it cites (`docs/agent-chain.md`,
+> `docs/permission-reference.md`, `docs/supported-features.md`, …) are v1's. They are no longer on
+> `main`; read them in the [v1.0.0](https://github.com/HammerMei/agentcoop/releases/tag/v1.0.0)
+> release.
+
 **Increment:** the gateway stops hosting agents and instead watches the room,
 decides who should speak, and wakes remote agents through a one-way doorbell. A
 skill-wrapped CLI gives any agent its read, send and done path, and a small

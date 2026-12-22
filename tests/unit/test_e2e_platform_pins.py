@@ -1,6 +1,6 @@
 """The E2E stack must run the platform versions the design was verified on.
 
-`docs/design/dynamic-watcher-design.md` §6 records platform behaviour the
+`docs/design/platform-behaviour.md` records platform behaviour the
 runtime *depends on* — for Rocket.Chat, the `__my_messages__` subscription
 being accepted, `args[1]` carrying `roomParticipant`/`roomType`/`roomName`,
 system messages arriving so a `t`-field filter is required; for Mattermost,
@@ -28,7 +28,7 @@ from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
 _COMPOSE = _REPO / "tests" / "e2e" / "docker-compose.yml"
-_DESIGN = _REPO / "docs" / "design" / "dynamic-watcher-design.md"
+_DESIGN = _REPO / "docs" / "design" / "platform-behaviour.md"
 _RC_CLIENT = _REPO / "tests" / "e2e" / "rc_client.py"
 
 # One row per platform, so adding a third connector's E2E stack is one entry
@@ -68,7 +68,7 @@ def _pinned_version(image_pattern: str, label: str) -> str:
 def _design_verified_version(design_pattern: str, label: str) -> str:
     # "Versions tested: **Rocket.Chat 8.5.1** and **Mattermost 11.7.0**."
     match = re.search(design_pattern, _DESIGN.read_text())
-    assert match, f"the design doc no longer states a tested {label} version"
+    assert match, f"platform-behaviour.md no longer states a tested {label} version"
     return match.group(1)
 
 
@@ -80,7 +80,7 @@ class TestE2EPinsMatchTheDesign(unittest.TestCase):
                     _design_verified_version(platform["design_pattern"], platform["label"]),
                     _pinned_version(platform["image_pattern"], platform["label"]),
                     f"the E2E stack runs a different {platform['label']} than the "
-                    "one §6 of dynamic-watcher-design.md was probed against — "
+                    "one platform-behaviour.md was probed against — "
                     "either re-probe (scripts/probe_a1_rc.py / "
                     "scripts/probe_a2_mm.py) and update the design doc, or move "
                     "the compose pin. A silent gap here means E2E is validating "

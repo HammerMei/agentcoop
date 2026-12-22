@@ -1,5 +1,16 @@
 # ACP agent backend
 
+> **Open question: is ACP the better way to integrate an agent?** Whether to drive agents through
+> ACP, as against the one-command-per-wake utility (`coop agent run`) and the HTTP adapters
+> (`docs/agent-integration.md`), is still to be determined. This document is kept as the analysis
+> of the ACP option, and its transport and turn parts (§3.3, §3.5) stay the reference if it is
+> chosen.
+>
+> It was written against v1, where the gateway hosted agents and ran a permission broker. Its
+> `gateway/…` paths, its permission-broker material (ADR-0002 as it stood then) and the v1
+> documents it cites live in the
+> [v1.0.0](https://github.com/HammerMei/agentcoop/releases/tag/v1.0.0) release.
+
 Status: **design, not implemented.** The primary subject is driving opencode
 2.x through the Agent Client Protocol (ACP). The secondary subject is the
 shape of a backend that can drive any ACP agent. Claude Code and Codex are

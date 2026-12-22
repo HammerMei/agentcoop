@@ -27,22 +27,31 @@ You will receive a response within **72 hours**. We ask that you give us reasona
 
 ## Security Considerations
 
-`coop` runs AI agents with access to tools (Bash, file I/O, web fetch, etc.) on your infrastructure. Please review:
+The `coop` gateway holds the credentials of your chat bots and decides who is woken, what
+is posted and how fast (ADR 0002, `docs/adr/`). It does not control what an agent does on
+its own host: the agents run on their own machines, and what they may do there is up to
+the agent's runtime and its operator. Please review:
 
-- **[Permission & RBAC Reference](docs/permission-reference.md)** — How role-based access control and tool approval work
-- **Tool allow-lists** — Configure `owner_allowed_tools` and `guest_allowed_tools` to limit blast radius
-- **`skip_owner_approval`** — Only set this to `true` in trusted, sandboxed environments
-- **Working directory** — Agents operate within a configured `working_directory`; keep it scoped
+- **Bot credentials** — token and password files are read by the gateway only; keep them
+  `0600`, and never give an agent a platform credential. An agent holds one bearer token
+  for the gateway.
+- **The doorbell** — the HTTPS API agents dial in to. Use TLS (`coop config tls`, or your
+  own proxy), pin the fingerprint on the agent side, and expose it only to the hosts that
+  need it. A plain `http://` address is for loopback or an SSH tunnel only.
+- **Agent permissions** — run each agent with the tool permissions you are comfortable
+  with on its host. The gateway's `owner` / `guest` / `agent` labels tell an agent whose
+  instructions to follow; they are not a permission system.
 
 ## Scope
 
 The following are **in scope** for security reports:
 
-- Authentication or authorization bypasses (e.g. RBAC circumvention, permission approval bypass)
-- Tool allow-list bypass via crafted inputs
-- Path traversal vulnerabilities in file tool matching
-- SSRF via WebFetch tool rules
+- Authentication or authorization bypasses at the doorbell (acting as another agent, or
+  reading or posting in a room the agent is not hosted in)
+- A post that reaches the room labelled with a different author or role than the
+  platform's authenticated one
 - Credential exposure in logs or state files
+- Path traversal in the attachment cache
 
 The following are **out of scope**:
 

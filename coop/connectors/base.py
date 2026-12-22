@@ -64,7 +64,7 @@ class AccountRefused(httpx.HTTPError):
     refused the post"."""
 
 
-# the length of a group message's handle digest; the legacy gateway's choice, kept so a
+# the length of a group message's handle digest; the v1 gateway's choice, kept so a
 # room's handle reads the same under both
 _DIGEST_DIGITS = 16
 
@@ -101,7 +101,7 @@ def handle_for(server: str, info: RoomInfo, username: str) -> str:
 
     The ``dm:`` and ``gdm:`` prefixes cannot be forged by a channel on Mattermost, whose
     channel names are slugs without ``:``; a connector for a platform that allows one
-    in a name has to encode it (the legacy gateway percent-encodes).
+    in a name has to encode it (the v1 gateway percent-encodes).
     """
     if info.kind == "dm":
         return f"{server}:dm:{username}:{info.name}"

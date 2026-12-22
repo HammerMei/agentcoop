@@ -1,12 +1,12 @@
 # scripts/
 
 Standalone lab/diagnostic scripts. Not part of the shipped package
-(`pyproject.toml` builds only `gateway`), not imported by anything, and not
+(`pyproject.toml` builds only `coop`), not imported by anything, and not
 covered by the test suite.
 
-## Platform probes for the dynamic-watcher design
+## Platform probes
 
-`docs/design/dynamic-watcher-design.md` §6 records platform behaviour that
+`docs/design/platform-behaviour.md` records platform behaviour that
 cannot be established from this repository — it depends on what a live
 Rocket.Chat or Mattermost server actually sends. These scripts are how that
 section was produced, kept so the findings can be re-verified against a

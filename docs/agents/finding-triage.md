@@ -24,8 +24,8 @@ disagreement**, and belongs in the skill's Step 4 rather than in a conclusion.
 | operation | `discount` | grounded in |
 |---|---|---|
 | message handling, `status`, `list`, `config show` | **1.0** | the promised path |
-| `config reload`, `config migrate-env`, TUI save | **0.56** | §14.2 — a write carries its own risk; operators run it off-hours |
-| `coop upgrade`, data migration, a forked or unsupported setup | **0.32** | §14.1 — upgrades are best effort, back up first |
+| `config reload`, `config add`, `config tls` | **0.56** | §14.2 — a write carries its own risk; operators run it off-hours |
+| an upgrade, a data migration, a forked or unsupported setup | **0.32** | §14.1 — upgrades are best effort, back up first |
 
 Section numbers are `docs/requirements.md` § *Operational Commitments*. **Cite the
 clause.** If no clause covers the case the discount is 1.0 — the absence of a promise
@@ -127,14 +127,6 @@ AgentCoop is self-hosted and run by a small number of operators (`requirements.m
 §14.5), and `hits_per_year` counts across all of them. The same defect is worth far
 less here than in software with thousands of installs, so the bar for fixing is higher
 — documented, rather than lazy.
-
-**The `.env` migration path has a population near zero.** v0 → v1 is a reinstall, not an
-in-place migration (`docs/migration-v1.md`), and a v1 install never has a `.env` to
-migrate — so `migrate_env_to_config()`, `has_pending_migration()` and the preflight's
-handling of them can be reached only by an install that predates the rename. A finding
-on that path is **declined unless it is `silent` and one line**; do not spend a review
-round hardening it. The logic itself is a candidate for removal once the Phase 1
-onboarding rework lands.
 
 For a security finding, use **reachability** rather than likelihood. What counts as a
 security finding is settled by `docs/adr/0001-the-agent-is-the-trust-boundary.md`: a

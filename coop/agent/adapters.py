@@ -2,7 +2,7 @@
 session or thread id kept per room, the room rules carried the way each CLI takes
 them. Evidence tags as in the design: ``[help]`` from the installed CLI's help,
 ``[probe]`` run on this machine (2026-11-25: Claude Code 2.1.330, OpenCode 2.2.6,
-Codex 0.167.0; 2026-12-13: OpenCode 2.5.1), ``[src]`` from the frozen gateway's adapter.
+Codex 0.167.0; 2026-12-13: OpenCode 2.5.1), ``[src]`` from the v1 gateway's adapter.
 
 Each adapter is data: how to build the argv, where the session id is in the output.
 """

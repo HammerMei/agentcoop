@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Group DMs on both platforms, and Mattermost cross-team delivery.
 
-Closes the remaining open items in docs/design/dynamic-watcher-design.md §6.4.
+Closes the remaining open items in docs/design/platform-behaviour.md §6.4.
 
 Mattermost cases (`mm`):
   1. group DM (channel type G) — what identifies it? Is `channel_name` usable,

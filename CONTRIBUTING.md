@@ -28,8 +28,7 @@ cd agentcoop
 # Install all dependencies (including dev extras)
 uv sync
 
-# A running deployment is not needed for code-only changes; to get one,
-# run coop-keeper: cd ~/.agentcoop/agents/builtin/coop-keeper && opencode
+# A running deployment is not needed for code-only changes; INSTALL.md sets one up.
 ```
 
 That's it. No virtualenv activation needed — prefix commands with `uv run` or use `make`.
@@ -43,17 +42,19 @@ That's it. No virtualenv activation needed — prefix commands with `uv run` or 
 make test
 
 # Run a specific test file
-uv run pytest tests/unit/test_config_edit.py -v
+uv run pytest tests/coop/test_eligibility.py -v
 
 # Run tests matching a keyword
-uv run pytest tests/ -k "test_detect_backends" -v
+uv run pytest tests/ -k "catch_up" -v
 
 # Run with coverage report
-uv run pytest tests/ --cov=gateway --cov-report=term-missing
+uv run pytest tests/ --cov=coop --cov-report=term-missing
 ```
 
-The test suite uses only the in-process `ScriptConnector` — no running Rocket.Chat or agent
-instance is needed.  All network and subprocess calls are mocked.
+`tests/coop/` and `tests/roomsim/` run the real room core against scripted platforms and
+a real doorbell on a local port, so they need no chat server and no agent.  `tests/e2e/`
+runs against real Rocket.Chat and Mattermost servers in Docker (`make e2e`) and is
+excluded from the default run.
 
 **Add tests for every change.** PRs without tests for new logic will not be merged.
 
@@ -63,7 +64,7 @@ instance is needed.  All network and subprocess calls are mocked.
 
 - **Type hints throughout** — all public functions and methods must be fully annotated
 - **No hardcoded paths** — use `Path.home()`, `Path(__file__)`, or constants; never `"/home/user/..."`
-- **No debug `print()`** — use `logging.getLogger(__name__)` inside library code; `console.print()` (Rich) is fine in CLI code
+- **No debug `print()`** — use `logging.getLogger(__name__)` inside library code; `print()` is for CLI output only
 - **Docstrings** — public functions and classes need a one-line summary; complex ones should document args and raises
 - **Imports** — stdlib first, third-party second, local last; no star imports
 
@@ -80,96 +81,62 @@ Ruff is configured in `pyproject.toml` with `line-length = 100`, `target-version
 ## Project Structure
 
 ```
-gateway/
-├── cli.py              # argparse entry point — add new subcommands here
-├── config.py           # YAML loader → GatewayConfig dataclasses
-├── daemon.py           # daemonization, PID file, signal handling
-├── service.py          # top-level orchestrator
-├── upgrade.py          # upgrade command logic
+coop/
+├── entry.py            # the `coop` binary: routes to the daemon CLI or the agent CLI
+├── cli.py              # operator commands: start, stop, status, list, reload, config …
+├── config.py           # YAML loader → configuration dataclasses (format documented at the top)
+├── daemon.py           # daemonization, PID file, signal handling, connector factory
+├── service.py          # top-level orchestrator: one worker per room
+├── control.py          # the control socket `coop status` and friends talk to
 │
-├── core/
-│   ├── connector.py    # Connector ABC + normalized types (Room, IncomingMessage, …)
-│   ├── session_manager.py
-│   └── message_processor.py
+├── room/               # the room core: eligibility, classifier, rate limit, wake, turns
+│   ├── core.py         # who is addressed or picked, gates, the sweeper and catch-up
+│   ├── classifier*.py  # the speaker classifier seam and its two implementations
+│   └── store.py        # persisted state: cursors, unfinished threads
 │
+├── doorbell/           # the HTTPS API an agent dials in to: wake, read, send, done
 ├── connectors/
-│   ├── __init__.py     # connector_factory() — register new connectors here
-│   ├── rocketchat/     # reference connector implementation (DDP WebSocket + REST)
-│   └── mattermost/     # second reference implementation (REST v4 + WebSocket, no per-channel subscribe)
+│   ├── base.py         # the Connector protocol and normalised types
+│   ├── mattermost/     # REST v4 + WebSocket
+│   └── rocketchat/     # DDP WebSocket + REST
 │
-└── agents/
-    ├── claude/         # ClaudeBackend
-    └── opencode/       # OpenCodeBackend + role-enforcement plugin (hooks/), handed to the sidecar via OPENCODE_CONFIG_CONTENT
+└── agent/              # the agent side: `coop read|send|done|bio`, `coop agent run|once|bio`
+    └── adapters.py     # the per-CLI command table (claude, codex, opencode)
+
+adapters/               # adapters for agents with their own runtime (Muse)
+tools/roomsim/          # the room simulator, live and scripted
+tests/                  # coop/, roomsim/, unit/, e2e/
 ```
 
-Key design principle: **`core/` never imports from `connectors/`**.  All platform knowledge stays
-inside the connector package; the core layer only sees the abstract `Connector` interface and
-normalized `IncomingMessage` objects.
+Key design principle: **`room/` never imports from `connectors/`**.  All platform knowledge
+stays inside the connector package; the room core sees the `Connector` protocol and
+normalised `Post` objects.
 
 ---
 
 ## Adding a New Connector
 
-> This section describes the legacy `gateway/` package.  New connector work targets
-> `coop/connectors/`; ask in an issue before starting one, and we will point you at the
-> current seam.
+Connectors are the main extension point.  Ask in an issue before starting one, so we can
+agree on the platform's transport model first.
 
-Connectors are the main extension point.  Here is the minimum required to add one:
-
-### 1. Create the package
-
-```
-gateway/connectors/myplatform/
-├── __init__.py
-├── config.py       # MyPlatformConfig dataclass
-└── connector.py    # MyPlatformConnector(Connector)
-```
-
-### 2. Implement the `Connector` ABC
-
-```python
-from gateway.core.connector import Connector, IncomingMessage, Room
-
-class MyPlatformConnector(Connector):
-    async def connect(self) -> None: ...
-    async def disconnect(self) -> None: ...
-    def register_handler(self, handler) -> None: ...
-    def register_capacity_check(self, check) -> None: ...
-    async def send_text(self, room_id, response, thread_id=None) -> None: ...
-    async def resolve_room(self, room_name) -> Room: ...
-```
-
-See `gateway/core/connector.py` for the full interface and docstrings, and
-`gateway/connectors/rocketchat/` or `gateway/connectors/mattermost/` as reference
-implementations — the two differ structurally (RC uses DDP WebSocket subscriptions
-per room; Mattermost's WebSocket streams every channel the bot belongs to with no
-per-channel subscribe), which is useful to compare when deciding how your own
-platform's transport model should map onto the `Connector` ABC.
-
-### 3. Register in the factory
-
-```python
-# gateway/connectors/__init__.py
-from .myplatform.connector import MyPlatformConnector
-
-def connector_factory(cc: ConnectorConfig) -> Connector:
-    ...
-    if cc.type == "myplatform":
-        return MyPlatformConnector(MyPlatformConfig.from_connector_config(cc))
-```
-
-### 4. Teach the CLI and coop-keeper about it
-
-`coop legacy config add connector --type` and `coop-provision init --type` accept
-the connector types the code knows (`gateway/config_edit.py`,
-`gateway/admin/cli.py`); add yours there, and add a profile backend under
-`gateway/admin/` if coop-keeper should provision accounts on it. Document the
-connector's prompt-prefix format in `CLAUDE.md`.
-
-### 5. Write tests
-
-Model your tests on `tests/test_connector.py`.  Use `unittest.mock` to stub the
-platform's transport layer — no live connection required.
+1. **Create `coop/connectors/myplatform/`** with a `connector.py` implementing the
+   `Connector` protocol in `coop/connectors/base.py`: `start`, `stop`, `configure`,
+   `add_bot`, `remove_bot`, `health`, and the room and post calls the protocol lists.
+   Read its docstrings first. `mattermost/` and `rocketchat/` are the two reference
+   implementations, and they differ structurally (Rocket.Chat uses DDP subscriptions;
+   Mattermost's WebSocket streams every channel the bot belongs to), which is useful to
+   compare when mapping your platform's transport onto the protocol.
+2. **Normalise in the connector.** Turn the platform's frames into `Post` (`coop/room/model.py`) and
+   the `Posted` and `Membership` events in `coop/connectors/base.py`; the room core knows
+   nothing of your platform. A shared helper is in `coop/connectors/normalize.py`.
+3. **Register it** in `make_connector()` in `coop/daemon.py`, and accept the new
+   `type:` in `coop/config.py`.
+4. **Record what you verified.** Behaviour that cannot be established from this repository
+   (what a live server actually sends) goes in `docs/design/platform-behaviour.md`, with
+   the server version and a probe under `scripts/` so it can be re-checked.
+5. **Write tests** in `tests/coop/`, modelled on `tests/coop/test_mattermost.py`: stub the
+   platform's transport, no live connection.  Add an E2E stack under `tests/e2e/` when a
+   server image is available.
 
 ---
 
