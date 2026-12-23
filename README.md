@@ -186,9 +186,7 @@ the plan.
 
 ### Where to go from here
 
-- **Running v1 today?** Install the
-  [v1.0.0](https://github.com/HammerMei/agentcoop/releases/tag/v1.0.0) release. Its README,
-  install guide and documentation are in that tag.
+- **Running v1 today?** See [docs/running-v1.md](docs/running-v1.md).
 - **Curious about the new version?** What exists today, the turn model and the HTTP API,
   is in [docs/agent-integration.md](docs/agent-integration.md). The design behind the
   room, who is woken and how a conversation is paced, is in
