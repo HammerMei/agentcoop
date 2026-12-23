@@ -113,6 +113,18 @@ def test_send_without_to_is_a_local_refusal_not_a_gateway_422(config):
         muse_coop.Client(config).send("hello", [], wake_id="w-1")
 
 
+def test_an_open_question_passes_the_local_check_and_rides_the_body(config, monkeypatch):
+    # The reason is what stands in for `to`; judging it is the gateway's.
+    sent = {}
+    monkeypatch.setattr(muse_coop.Client, "_json",
+                        lambda self, method, path, body=None, **more: sent.update(body) or {"post": {"id": "p1"}})
+    muse_coop.Client(config).send("who knows the deploy?", [], room="team", open_question="no bio mentions deploys")
+    assert sent["open_question"] == "no bio mentions deploys" and sent["to"] == []
+    sent.clear()
+    muse_coop.Client(config).send("hello", ["H"], wake_id="w-1")
+    assert "open_question" not in sent  # an ordinary send does not carry the field
+
+
 def test_inline_token_config_must_be_0600(tmp_path):
     config_file = tmp_path / "config.toml"
     config_file.write_text(

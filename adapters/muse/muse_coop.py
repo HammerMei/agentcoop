@@ -506,23 +506,29 @@ class Client:
         thread: str | None = None,
         room: str | None = None,
         files: list[Path] | None = None,
+        open_question: str | None = None,
     ) -> dict:
-        if not to and not (files and not (text or "").strip()):
+        if not to and open_question is None and not (files and not (text or "").strip()):
             # The recipients rule is about text: a files-only send with
-            # no text is legal server-side and may omit `to`. Anything
-            # with text needs recipients, and refusing here saves a
-            # round trip, but the refusal is this CLI's, not the
-            # gateway's, and says so.
+            # no text is legal server-side and may omit `to`, and so
+            # may an open question, which gives a reason for naming
+            # nobody. Anything else with text needs recipients, and
+            # refusing here saves a round trip, but the refusal is this
+            # CLI's, not the gateway's, and says so.
             raise LocalRefusal(
                 "refused locally, nothing was sent to the gateway: a "
-                "reply with text needs `to` (the usernames it is for, "
-                "or 'all'); only a files-only send with no text may "
-                "omit it"
+                "reply with text needs `to` (the usernames it is for); "
+                "only a files-only send with no text, or a question "
+                "sent with --open-question WHY, may omit it"
             )
         body: dict = {
             "wake_id": wake_id, "thread": thread, "to": to,
             "text": text if (text or "").strip() else None,
         }
+        if open_question is not None:
+            # What makes a reason valid (not blank, with text, without
+            # `to`) is the gateway's to judge; its 422 says which.
+            body["open_question"] = open_question
         if room is not None:
             body["room"] = room
         if not files:
@@ -950,9 +956,13 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("--wake", required=True)
     send.add_argument("--thread", help="thread to reply in (default: the wake's starting thread)")
     send.add_argument("--to", action="append", default=[],
-                      help="username the reply is for; repeat or comma-separate; "
-                           "'all' for everyone. Required with text; a files-only "
-                           "send with empty text may omit it")
+                      help="username the reply is for; repeat or comma-separate. "
+                           "Required with text; a files-only send with empty "
+                           "text may omit it")
+    send.add_argument("--open-question", metavar="WHY", dest="open_question",
+                      help="instead of --to, for a question you do not know whom to "
+                           "ask: why you name nobody (recorded for the operator, "
+                           "not posted). Not a reply to a must-reply thread")
     send.add_argument("--attach", action="append", default=[], help="file to attach; repeatable")
     send.add_argument("text", help='reply text; pass "" for a files-only send')
 
@@ -962,6 +972,10 @@ def build_parser() -> argparse.ArgumentParser:
     once.add_argument("--to", action="append", default=[],
                       help="username the post is for; required with text; "
                            "a files-only post with empty text may omit it")
+    once.add_argument("--open-question", metavar="WHY", dest="open_question",
+                      help="instead of --to, for a question you do not know whom to "
+                           "ask: why you name nobody (recorded for the operator, "
+                           "not posted)")
     once.add_argument("--attach", action="append", default=[])
     once.add_argument("text", help='post text; pass "" for a files-only post')
 
@@ -1120,7 +1134,7 @@ def _cmd_read(args, client: Client, state: State) -> int:
 def _cmd_send(args, client: Client, state: State) -> int:
     doc = client.send(
         args.text, _split_to(args.to), wake_id=args.wake, thread=args.thread,
-        files=[Path(p) for p in args.attach],
+        files=[Path(p) for p in args.attach], open_question=args.open_question,
     )
     _print_warnings(doc)
     print(f"sent {(doc.get('post') or {}).get('id', '')}".strip())
@@ -1134,6 +1148,7 @@ def _cmd_once_post(args, client: Client, state: State) -> int:
     doc = client.send(
         args.text, _split_to(args.to), wake_id=None, thread=args.thread,
         room=args.room, files=[Path(p) for p in args.attach],
+        open_question=args.open_question,
     )
     _print_warnings(doc)
     print(f"sent {(doc.get('post') or {}).get('id', '')}".strip())

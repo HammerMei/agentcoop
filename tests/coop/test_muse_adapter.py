@@ -166,6 +166,25 @@ async def test_send_in_the_thread_then_done_closes_the_turn(sb, config, state):
     assert sb.trace.last("turn_end", bot="a").outcome == "normal"
 
 
+async def test_an_open_question_is_posted_but_is_not_the_reply_the_thread_is_owed(sb, config, state, capsys):
+    turn = await wake_in_inbox(sb, config, state)
+    wake_id = turn["wake"]["wake_id"]
+    assert await cli(config, "send", "--wake", wake_id, "--thread", "t1",
+                     "--open-question", "no bio mentions deploys", "does anyone know the deploy?") == 0
+    assert [(p.thread, p.text, p.mentions) for p in sb.posts_by("a")] == [("t1", "does anyone know the deploy?", frozenset())]
+    assert sb.trace.last("send", bot="a").open_question == "no bio mentions deploys"
+    assert await cli(config, "done", "--wake", wake_id) == 1  # whoever asked has not been answered
+    assert await cli(config, "send", "--wake", wake_id, "--thread", "t1", "--to", "H", "I do not know; I asked the room") == 0
+    assert await cli(config, "done", "--wake", wake_id) == 0
+    assert await cli(config, "once-post", "--room", "team", "--open-question", "nobody owns it", "who runs the backups?") == 0
+    assert sb.trace.last("send", bot="a").open_question == "nobody owns it"
+    capsys.readouterr()
+    assert await cli(config, "once-post", "--room", "team", "--to", "H", "--open-question", "nobody owns it", "hm") != 0
+    assert "open_question with recipients" in capsys.readouterr().err  # the gateway's refusal, printed whole
+    assert await cli(config, "once-post", "--room", "team", "--to", "all", "everyone report") != 0
+    assert "`all` is not a recipient" in capsys.readouterr().err
+
+
 async def test_done_with_answered_closes_without_a_post(sb, config, state):
     turn = await wake_in_inbox(sb, config, state)
     assert await cli(config, "done", "--wake", turn["wake"]["wake_id"],
