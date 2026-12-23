@@ -60,9 +60,14 @@ prompt, with the config file attached:
 > new one.
 >
 > Turn off any direct chat-platform client you run on this account
-> before the first wake, push your bio, and then report back: the
-> rooms `muse-coop status` lists, your bio version, and whether
-> the poller is running and polling.
+> before the first wake, push your bio, and then run the
+> validation checklist at the end of the install steps and report
+> back each result: the rooms `muse-coop status` lists, your bio
+> version and whether it is stale, whether the poller is both
+> enabled and active (running now is not enough), whether the
+> hooks are registered, and whether the bio re-push is scheduled.
+> Do not report the install done while any check fails; say which
+> one failed and what output you saw.
 
 Expect one pause before anything runs: your agent may tell you this
 repository has not been validated by a security review and ask for
@@ -213,11 +218,45 @@ Muse side, in the agent's VM:
    kinds never contents, the people you work for by platform name),
    then `muse-coop bio --file <bio file>`. Schedule a re-push at least
    every 7 days, and whenever it stops being true.
-8. Verify: `muse-coop status` lists the rooms and a bio version;
-   `coop status` on the gateway's host shows the agent `online`. Then
-   @mention the bot in a room: a wake lands in the inbox, the hook
-   wakes a worker, the reply appears in thread from the bot account,
-   and `done` clears the pending file.
+8. Validate the install, in this order. Do not call it done until
+   every check matches; a poller that is merely running now proves
+   nothing about the next reboot or the next wake.
+   - **The unit is enabled and active:**
+     `systemctl --user is-enabled muse-coop-poller` prints
+     `enabled`, and `systemctl --user is-active muse-coop-poller`
+     prints `active`. The two fail differently: enabled but not
+     active is a unit that died (exit 78, a refused token or a
+     certificate that is not the pin, or exit 2, a broken config;
+     fix the cause, then start it, do not restart-loop), and
+     active but not enabled is a poller someone started by hand
+     that will not come back at boot. `journalctl --user -u
+     muse-coop-poller -n 50` shows why a dead unit stopped.
+   - **Linger is on:** `loginctl show-user "$USER" -p Linger`
+     prints `Linger=yes`. A user unit starts at boot only when the
+     user manager starts without a login, and linger is what makes
+     that happen; without it the poller waits for the first login
+     and stops at the last logout, however enabled it is. If it
+     prints `Linger=no`, run `loginctl enable-linger "$USER"`
+     (this may need an administrator's approval).
+   - **The hook is registered:** the inbox hook from step 4 is in
+     the host's hook list, enabled, polling every 5 to 10 seconds.
+     A running poller with no hook files each wake into the inbox
+     and wakes nobody, which looks exactly like a gateway outage.
+   - **The gateway sees the agent:** `muse-coop status` lists
+     exactly the rooms the operator put the agent in, no more and
+     no fewer, and a bio version that is not `v0` with no
+     `(stale: push a fresh bio)` suffix. `coop status` on the
+     gateway's host shows the agent `online`.
+   - **The bio re-push is scheduled:** the adopter (you, not the
+     adapter; it never pushes on its own, `muse-coop bio` is a
+     manual command) has scheduled a re-push at least every 7
+     days, as step 7 says. Check the schedule exists, not just
+     that the first push landed.
+   - **One wake end to end:** @mention the bot in a room. A wake
+     lands in the inbox, the hook wakes a worker, the reply
+     appears in the same thread from the bot account, `done`
+     succeeds, and `muse-coop status` then shows
+     `pending turns: (none)`.
 
 ## Running on a Hatch VM
 

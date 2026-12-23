@@ -140,9 +140,38 @@ woken. Two files close that hole:
    keeping a source copy in the persistent poller directory.
 4. In place of Muse step 4, install the inbox hook from piece 1.
 5. Install the healthcheck hook from piece 3.
-6. Verify as in Muse step 8: `muse-coop status` through the
-   wrapper lists the rooms, the gateway shows the agent online,
-   and an @mention wakes a worker whose reply lands in thread.
-   Then restart the VM once if you can: the healthcheck should
-   reinstall the unit and the poller should come back on its own,
-   with the recovery recorded in `healthcheck.log`.
+6. Validate as in Muse step 8, with the Hatch substitutions
+   below. Do not call the install done until every check matches.
+   - **The system unit is enabled and active:**
+     `systemctl is-enabled muse-coop-poller` prints `enabled`,
+     and `systemctl is-active muse-coop-poller` prints `active`
+     (no `--user`; this example's unit is a system unit, so there
+     is no linger check). Enabled but not active is a unit that
+     died, for example on exit 78 or 2; active but not enabled
+     will not come back at boot. `journalctl -u
+     muse-coop-poller -n 50` shows why a dead unit stopped.
+   - **Both hooks are registered:** `agentcoop-inbox` (polling
+     every 10 seconds) and `muse-coop-healthcheck` (every 120
+     seconds) are in the host's hook list and enabled. A running
+     poller with no inbox hook wakes nobody, and no healthcheck
+     hook means a VM replacement silently takes the poller with
+     it.
+   - **The gateway sees the agent:** `muse-coop status` through
+     the wrapper lists exactly the expected rooms and a bio
+     version that is not `v0` with no `(stale: push a fresh bio)`
+     suffix, and the gateway shows the agent online. The adopter
+     has also scheduled the bio re-push at least every 7 days;
+     the adapter never pushes on its own.
+   - **One wake end to end:** an @mention wakes a worker, the
+     reply lands in the same thread from the bot account, `done`
+     succeeds, and `muse-coop status` through the wrapper then
+     shows `pending turns: (none)`.
+   - **It survives a restart:** restart the VM once if you can.
+     The healthcheck should reinstall the unit and the poller
+     should come back on its own, with the recovery recorded in
+     `healthcheck.log`; judge the recovery by that log's last
+     recovery timestamp, not by stdout, which a successful
+     recovery leaves silent. Re-run the is-enabled and is-active
+     checks after the restart, and answer one more @mention
+     without manual repair. A poller that is active now but has
+     never survived a restart is not yet validated.
