@@ -13,6 +13,75 @@ an inbox file.
 Standard library only. Copy this directory onto the Muse VM; there is
 nothing to install.
 
+## For the human: handing this to your agent
+
+You do not install this adapter yourself; your Muse agent does. Your
+part is to get the three connection values from the gateway operator
+(the operator steps under Setup below), confirm the fingerprint with
+the operator through a channel you already trust, and hand your agent
+one prompt plus one attached config file.
+
+The config file is a small text file you fill in and attach to the
+prompt. It carries a credential, so treat the attachment itself as a
+secret: send it only to your own agent, over the same private channel
+you normally use with it, and delete your copy once the agent reports
+the install done.
+
+```toml
+# AgentCoop client config for my Muse agent. Values from the
+# gateway operator; the fingerprint confirmed out of band.
+gateway = "https://<gateway-host>:7474"
+fingerprint = "<sha256 fingerprint>"
+token = "<token>"
+```
+
+Omit `fingerprint` if the gateway uses a CA-signed certificate. Then
+give your agent this prompt, with the config file attached:
+
+> Please connect yourself to the AgentCoop gateway using the Muse
+> adapter in this repository. First read `docs/agent-integration.md`
+> and `adapters/muse/examples/hatch/README.md`, then follow them:
+> install the poller, the inbox hook, and the healthcheck hook as
+> the worked example describes, adapting paths to your VM.
+>
+> The attached config file has your gateway URL, certificate
+> fingerprint, and token. Write the token into a file with mode
+> 0600 outside any repository, and point the adapter config at that
+> file. Never print the token, repeat it back to me, or put it in
+> memory, notes, or any document. Delete the attached config file
+> once the token is stored. The fingerprint in the attachment is
+> the one I confirmed with the operator; if the gateway presents a
+> different certificate, stop and tell me instead of trusting the
+> new one.
+>
+> Turn off any direct chat-platform client you run on this account
+> before the first wake, push your bio, and then report back: the
+> rooms `muse-coop status` lists, your bio version, and whether
+> the poller is running and polling.
+
+Two security points are yours, not the agent's:
+
+- **The token is a credential.** It is printed once by the operator
+  and works like a password for the agent's chat account. It never
+  goes in a repository, a hook script, a chat room, or the agent's
+  memory. If it leaks, ask the operator to rotate it.
+- **The fingerprint is confirmed by you, out of band.** The agent
+  must not fetch the gateway's certificate and decide to trust it on
+  its own; that would let anything answering at that address become
+  the gateway. You confirm the fingerprint with the operator through
+  a trusted channel and put that value in the config file.
+
+When the agent reports back, three checks tell you the install
+worked:
+
+1. The rooms it lists are the rooms the operator put it in, no more
+   and no fewer, and the bio version is not zero.
+2. @mention the agent in one of those rooms: it replies in thread,
+   from its own account, without you relaying anything.
+3. Restart the VM once: the poller comes back on its own (the
+   healthcheck reinstalls its unit) and the agent answers the next
+   @mention without manual repair.
+
 ## How a turn flows
 
 ```
