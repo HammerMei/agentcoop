@@ -288,3 +288,11 @@ class Decision:
     # that was asked (Jev); recorded on the trace, not acted on: a shadow field for the
     # parallel-vs-sequential wake question (issue #262)
     take_turns: float | None = None
+    # Two more shadow fields from the same backend, recorded and not acted on: how many
+    # bots the post asks to answer it (``none``, ``one``, ``two``, ``three``,
+    # ``four_or_more``, ``all``) with that option's probability, and p(the post is an open
+    # question from an author who does not know whom to ask), asked only of a bot's post
+    # that mentions nobody
+    count: str | None = None
+    count_p: float | None = None
+    open_question: float | None = None

@@ -406,11 +406,14 @@ class FakeConnector:
 
 
 def classifier_request(text="who can look at the flaky deploy?", addressed=(), history=(), omitted=0, author="H",
-                       agents=None, people=()) -> ClassifierRequest:
-    """What a model-backed classifier is asked: one human post in ``main`` after ``history``,
-    offered three bots — two with bios, one with the display name and nickname set."""
+                       agents=None, people=(), kind="human", mentions=None) -> ClassifierRequest:
+    """What a model-backed classifier is asked: one post in ``main`` after ``history`` (a
+    human's unless ``kind`` says otherwise, mentioning the addressed bots unless ``mentions``
+    says otherwise), offered three bots — two with bios, one with the display name and
+    nickname set."""
     seq = len(history) + 1
-    post = Post(id=f"p{seq}", position=seq, time=0.0, thread="main", author=author, text=text, kind="human")
+    post = Post(id=f"p{seq}", position=seq, time=0.0, thread="main", author=author, text=text, kind=kind,
+                mentions=frozenset(addressed if mentions is None else mentions))
     if agents is None:
         agents = (Member("a", "bot", "Alice", "al", "backend engineer"), Member("b", "bot", profile="frontend engineer"),
                   Member("c", "bot"))
@@ -420,12 +423,20 @@ def classifier_request(text="who can look at the flaky deploy?", addressed=(), h
 class JevStub:
     """TypeSafe's ``POST /v1/systemone`` as an httpx transport: records every request
     (body and headers) and answers each ``speak_<bot>`` question with the probability
-    given for that bot (0 when none), or fails with ``status`` and ``body``."""
+    given for that bot (0 when none), or fails with ``status`` and ``body``. A question is
+    answered by its ``type``, as the API does: a ``choice`` with ``count`` at ``count_p``,
+    the rest of the probability on the first other option. ``answers`` replaces the answer
+    to a question id as it is given, for an answer the API should never send."""
 
     def __init__(self, probabilities: dict[str, float] | None = None, status: int = 200,
-                 body: bytes | None = None, take_turns: float = 0.5) -> None:
+                 body: bytes | None = None, take_turns: float = 0.5, count: str = "one", count_p: float = 0.98,
+                 open_question: float = 0.5, answers: dict[str, object] | None = None) -> None:
         self.probabilities = probabilities or {}
         self.take_turns = take_turns
+        self.count = count
+        self.count_p = count_p
+        self.open_question = open_question
+        self.answers = answers or {}
         self.status = status
         self.body = body
         self.requests: list[dict] = []
@@ -440,10 +451,19 @@ class JevStub:
             return httpx.Response(self.status, content=self.body)
         if self.status != 200:
             return httpx.Response(self.status, json={"error": {"message": f"stub {self.status}"}})
-        answers = {q: {"type": "noul", "noul": self.take_turns if q == "take_turns" else self.probabilities.get(q[len("speak_"):], 0.0)}
-                   for q in self.requests[-1]["questions"]}
+        answers = {q: self.answers.get(q, self._answer(q, question))
+                   for q, question in self.requests[-1]["questions"].items()}
         return httpx.Response(200, json={"model": "jev-1.14.0", "answers": answers,
                                          "usage": {"input_tokens": 300, "output_tokens": 9}})
+
+    def _answer(self, q: str, question: dict) -> dict:
+        if question["type"] == "choice":
+            probabilities = dict.fromkeys(question["criteria"], 0.0)
+            probabilities[next(o for o in probabilities if o != self.count)] = round(1 - self.count_p, 6)
+            probabilities[self.count] = self.count_p
+            return {"type": "choice", "choice": self.count, "confidence": self.count_p, "probabilities": probabilities}
+        named = {"take_turns": self.take_turns, "open_question": self.open_question}
+        return {"type": "noul", "noul": named[q] if q in named else self.probabilities.get(q[len("speak_"):], 0.0)}
 
     @property
     def transport(self) -> httpx.MockTransport:

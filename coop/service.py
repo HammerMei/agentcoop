@@ -853,6 +853,7 @@ class Service:
             out["probabilities"], out["served"] = {}, None  # nobody to ask: the author was the only bot
         else:
             out["probabilities"], out["served"], out["take_turns"] = answer.probabilities, answer.served, answer.take_turns
+            out["count"], out["count_p"], out["open_question"] = answer.count, answer.count_p, answer.open_question
             out["would_add"] = [b for b, p in answer.probabilities.items() if p >= c.threshold and b not in request.addressed]
         return out
 

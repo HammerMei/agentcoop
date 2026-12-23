@@ -2991,3 +2991,13 @@ start (credits). Gated `cheap`; no blind second rater.
   says a password goes with `--bot-password-file`.
 
 CI note: macOS 3.13 on `5f71c6a` was cancelled, not failed.
+
+## PR #304 — the Jev call asks how many bots a post asks for, and whether a bot's unaddressed post is an open question (shadow fields)
+
+### Codex round 1 (`5a8e9b6`)
+
+Clean: "Didn't find any major issues", Reviewed commit = head, no inline threads; the
+security review did not start (credits). Nothing to triage. (Both macOS jobs were
+cancelled by the runner at the 15-minute limit with no failed step; re-run.)
+
+Cost: one round, ~15 min of waiting.
