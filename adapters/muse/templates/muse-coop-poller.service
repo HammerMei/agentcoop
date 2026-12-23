@@ -1,3 +1,8 @@
+# A systemd USER unit: install it only where the host has a user
+# manager (`systemctl --user is-system-running` answers). Where it
+# does not (no bus to connect to, no linger to enable), use a
+# system unit plus a healthcheck reinstall instead; see
+# ../examples/hatch/.
 [Unit]
 Description=AgentCoop Muse adapter poller
 After=network-online.target

@@ -1,9 +1,12 @@
 # AgentCoop Muse adapter poller as a systemd SYSTEM unit, for a
 # Hatch VM whose gateway is outside the VM. Differences from the
 # generic templates/muse-coop-poller.service (a user unit): this
-# installs to /etc/systemd/system/, runs as a named user with an
-# explicit HOME, and sets HTTPS_PROXY to the VM's egress proxy,
-# without which the poller cannot reach the gateway at all.
+# installs to /etc/systemd/system/, runs as the account that owns
+# the files with an explicit HOME, and sets HTTPS_PROXY to the
+# VM's egress proxy, without which the poller cannot reach the
+# gateway at all. The Hatch VMs measured so far have no user
+# manager for a user unit and run as root, so <your-user> is
+# commonly root; do not invent a named user the host lacks.
 #
 # Replace <your-user>, <your-home> and every path, keep a source
 # copy somewhere persistent (here ~/workspace/agentcoop-poller/),

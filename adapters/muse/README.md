@@ -96,9 +96,15 @@ worked:
    and no fewer, and the bio version is not zero.
 2. @mention the agent in one of those rooms: it replies in thread,
    from its own account, without you relaying anything.
-3. Restart the VM once: the poller comes back on its own (the
-   healthcheck reinstalls its unit) and the agent answers the next
-   @mention without manual repair.
+3. Restart the VM once: the poller comes back without manual
+   repair and the agent answers the next @mention. On a Hatch VM,
+   every restart measured so far has been a replacement that
+   wipes the system unit out of `/etc`, so that recovery is not a
+   boot self-start: the healthcheck hook reinstalls it only once
+   the hooks are polling again, and a gap between boot and
+   recovery is expected, its length the hook's, not systemd's. A
+   restart that preserves `/etc` is the other case: the enabled
+   system unit then starts itself at boot.
 
 ## How a turn flows
 
@@ -192,10 +198,23 @@ Muse side, in the agent's VM:
 2. Write the connection config from `templates/config.toml.example` to
    `~/.config/muse-coop/config.toml`, and the token to the 0600 file it
    names.
-3. Install the poller: copy `templates/muse-coop-poller.service` to
+3. Install the poller under whichever systemd the host actually
+   has. Probe first: `systemctl --user is-system-running`. If it
+   answers `running` or `degraded`, there is a user manager:
+   copy `templates/muse-coop-poller.service` to
    `~/.config/systemd/user/`, adjust the paths, then
-   `systemctl --user enable --now muse-coop-poller`. It restarts on
-   failure and at boot, except on exit 78 (refused token or wrong
+   `systemctl --user enable --now muse-coop-poller`, and enable
+   linger in step 8 so it also starts at boot. If it prints
+   `offline` or fails to connect to the bus, there is no user
+   manager to install into (the Hatch VMs measured so far are
+   root-only, with no user session and no linger to enable): do
+   not force the user unit.
+   Install a system unit instead, following pieces 2 and 3 of
+   [`examples/hatch/`](examples/hatch/README.md): the unit in
+   `/etc/systemd/system/`, a source copy kept somewhere that
+   survives a VM replacement, and a healthcheck hook that
+   reinstalls it after a replacement wipes `/etc`. Either way it
+   restarts on failure, except on exit 78 (refused token or wrong
    certificate pin) or exit 2 (broken config), which wait for an
    operator fix instead of restart-looping. A wake issued while it
    was down is waiting at the first poll.
@@ -221,23 +240,39 @@ Muse side, in the agent's VM:
 8. Validate the install, in this order. Do not call it done until
    every check matches; a poller that is merely running now proves
    nothing about the next reboot or the next wake.
-   - **The unit is enabled and active:**
+   - **The unit is enabled and active:** on the user-unit path,
      `systemctl --user is-enabled muse-coop-poller` prints
      `enabled`, and `systemctl --user is-active muse-coop-poller`
-     prints `active`. The two fail differently: enabled but not
+     prints `active`; on the system-unit path the same two checks
+     without `--user`. The two fail differently: enabled but not
      active is a unit that died (exit 78, a refused token or a
      certificate that is not the pin, or exit 2, a broken config;
      fix the cause, then start it, do not restart-loop), and
      active but not enabled is a poller someone started by hand
-     that will not come back at boot. `journalctl --user -u
-     muse-coop-poller -n 50` shows why a dead unit stopped.
-   - **Linger is on:** `loginctl show-user "$USER" -p Linger`
+     that will not start itself at the next boot (on the
+     system-unit path the healthcheck still re-enables and starts
+     it once it finds it inactive, so the gap, not permanence, is
+     the cost). `journalctl -u
+     muse-coop-poller -n 50` (add `--user` on the user-unit path)
+     shows why a dead unit stopped.
+   - **Boot recovery matches the path taken:** on the user-unit
+     path, linger is on: `loginctl show-user "$USER" -p Linger`
      prints `Linger=yes`. A user unit starts at boot only when the
      user manager starts without a login, and linger is what makes
      that happen; without it the poller waits for the first login
      and stops at the last logout, however enabled it is. If it
      prints `Linger=no`, run `loginctl enable-linger "$USER"`
-     (this may need an administrator's approval).
+     (this may need an administrator's approval). On the
+     system-unit path linger is not applicable, report it as N/A
+     rather than failed, and check the recovery that replaces it:
+     the unit source copy exists in its persistent directory, the
+     healthcheck hook is registered and polling, and its log is
+     where a recovery would be recorded. Do not claim the poller
+     starts itself at boot on this path: where a VM replacement
+     wipes `/etc`, recovery waits for the healthcheck hook to
+     poll, and the gap between boot and that poll is part of the
+     install's behaviour, to report as measured, not to paper
+     over.
    - **The hook is registered:** the inbox hook from step 4 is in
      the host's hook list, enabled, polling every 5 to 10 seconds.
      A running poller with no hook files each wake into the inbox
@@ -264,8 +299,10 @@ The templates above are neutral, and three Hatch-specific pieces
 are missing from them: a hook that answers in the Hatch hook
 protocol (`silent`/`wake`) instead of printing text, the egress
 proxy (`HTTPS_PROXY`) a Hatch VM needs to reach a gateway outside
-the VM, with the poller as a systemd system unit, and a healthcheck
-hook that reinstalls that unit after a VM replacement wipes `/etc`.
+the VM, with the poller as a systemd system unit (the Hatch VMs
+measured so far have no user manager for a user unit to live in,
+and run as root), and a healthcheck hook that reinstalls that
+unit after a VM replacement wipes `/etc`.
 [`examples/hatch/`](examples/hatch/README.md) is a worked example
 of all three, with sanitized, copyable files. If your Muse agent
 runs in a Hatch VM, start there; the generic setup above still
@@ -308,7 +345,9 @@ For a Muse agent, as the comparison point for other integrations:
    agent's existing direct platform client on that account must be
    turned off. Long-poll whenever free, yes (the poller; it pauses
    during a turn by design, which the document's pacing section
-   allows). Supervisor restart, yes (systemd user unit). Read before
+   allows). Supervisor restart, yes (a systemd unit: a user unit
+   where the host has a user manager, a system unit plus a
+   healthcheck reinstall where it does not). Read before
    anything else, yes (the poller reads and records it before handing
    off). Reply with wake id, thread and `to`, yes (the CLI refuses a
    send without `to`). `done` every turn, yes, by the worker; the
