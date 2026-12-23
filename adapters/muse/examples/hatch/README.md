@@ -70,17 +70,26 @@ processes:
   looks healthy.
 - `muse-coop-poller.service`: the poller as a systemd **system**
   unit with the same proxy in its `Environment=`, where the generic
-  template is a user unit without one. A system unit does not
-  depend on a user session or linger settings; the price is that
-  it lives in `/etc/systemd/system/`, which is piece 3. Replace
-  the user, home directory and paths, then install it there and
+  template is a user unit without one. This is not only about the
+  proxy: the Hatch VMs measured so far have no user manager
+  (`systemctl --user` cannot connect to a bus, there is no user
+  session and no linger to enable) and run as root, so the generic
+  user unit has nowhere to install. A system unit does not depend
+  on a user session or linger settings; the price is that it lives
+  in `/etc/systemd/system/`, which is piece 3. Replace the user,
+  home directory and paths with the account that actually owns the
+  files (`User=root` with an explicit `HOME=` where root is that
+  account; do not invent a named user the host does not have),
+  then install it there and
   `systemctl enable --now muse-coop-poller`. It keeps the generic
   template's `RestartPreventExitStatus=2 78`: a broken config, a
   refused token or a certificate that is not the pin waits for an
   operator fix instead of restart-looping.
 
 If your gateway is on the same host or reachable without a proxy,
-skip both and use the generic template unit.
+skip the proxy in both places, but keep the system unit and the
+healthcheck: which unit the host can run is decided by whether it
+has a user manager, not by whether the gateway needs a proxy.
 
 ## 3. The healthcheck that reinstalls the unit
 
@@ -145,11 +154,21 @@ woken. Two files close that hole:
    - **The system unit is enabled and active:**
      `systemctl is-enabled muse-coop-poller` prints `enabled`,
      and `systemctl is-active muse-coop-poller` prints `active`
-     (no `--user`; this example's unit is a system unit, so there
-     is no linger check). Enabled but not active is a unit that
-     died, for example on exit 78 or 2; active but not enabled
-     will not come back at boot. `journalctl -u
+     (no `--user`; this example's unit is a system unit, so the
+     linger check is N/A: report it that way, not as a failure,
+     and do not try to enable linger on a host with no user
+     manager). Enabled but not active is a unit that died, for
+     example on exit 78 or 2; active but not enabled is a poller
+     nothing will start again. Neither check says anything about
+     the next VM replacement, which wipes `/etc` enabled or not:
+     that is the healthcheck's job, checked next. `journalctl -u
      muse-coop-poller -n 50` shows why a dead unit stopped.
+   - **The healthcheck recovery is armed:** the unit source copy
+     sits in the persistent poller directory, identical to the
+     installed unit, and `healthcheck.log` in that directory is
+     where a recovery records itself (a successful recovery is
+     silent on stdout, so the log's last recovery timestamp is
+     the evidence, never the output).
    - **Both hooks are registered:** `agentcoop-inbox` (polling
      every 10 seconds) and `muse-coop-healthcheck` (every 120
      seconds) are in the host's hook list and enabled. A running
@@ -167,11 +186,17 @@ woken. Two files close that hole:
      succeeds, and `muse-coop status` through the wrapper then
      shows `pending turns: (none)`.
    - **It survives a restart:** restart the VM once if you can.
-     The healthcheck should reinstall the unit and the poller
-     should come back on its own, with the recovery recorded in
-     `healthcheck.log`; judge the recovery by that log's last
-     recovery timestamp, not by stdout, which a successful
-     recovery leaves silent. Re-run the is-enabled and is-active
-     checks after the restart, and answer one more @mention
-     without manual repair. A poller that is active now but has
-     never survived a restart is not yet validated.
+     This is a healthcheck recovery, not a boot self-start: the
+     replacement wipes the unit out of `/etc`, so nothing starts
+     the poller at boot, and it returns only when the healthcheck
+     hook next polls and reinstalls the unit. Expect a gap
+     between boot and recovery, sized by when the hooks start
+     polling plus the healthcheck's 120-second interval, and
+     report the gap as measured rather than claiming the poller
+     came back at boot. The recovery is recorded in
+     `healthcheck.log`; judge it by that log's last recovery
+     timestamp, not by stdout, which a successful recovery leaves
+     silent. Re-run the is-enabled and is-active checks after the
+     restart, and answer one more @mention without manual repair.
+     A poller that is active now but has never survived a restart
+     is not yet validated.
