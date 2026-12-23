@@ -35,15 +35,14 @@ reader agree is one that does not depend on the path at all.
 Every relative path in `config.yaml` resolves against the **runtime directory**:
 `$COOP_HOME` when set, otherwise `~/.agentcoop`. The same directory is the base of
 every runtime path — state, logs, the control socket, `config.yaml`'s own default
-location, `admin-profiles.yaml`, the attachment cache default, coop-keeper, the
-`repo/` clone. `gateway/paths.py` is its one definition; `gateway/config.py`
-exposes it as `config_base_dir()` and `resolve_working_directory()`, and the config
-tool's inline hint calls the loader rather than mirroring it.
+location, the attachment cache default, the `repo/` clone. `coop/paths.py` is its one
+definition, and the loader resolves every relative path against it rather than each
+reader mirroring the rule.
 
 `COOP_HOME` must be absolute (a relative base would reintroduce the ambiguity by
 another route) and is read once, at import. `install.sh` installs under it and
-exports a non-default value from the shell rc files. `COOP_CONFIG` remains an
-override of the config *file* alone.
+exports a non-default value from the shell rc files. `--config` overrides the
+config *file* alone.
 
 Absolute paths and `~` paths are used as written: `~` is the user's home, which is
 what the operator typed, not a synonym for the base.
@@ -51,23 +50,10 @@ what the operator typed, not a synonym for the base.
 ## Consequences
 
 - Symlinks, `--config` locations and where a validation copy is written stop
-  mattering; `config_edit.validate_document` no longer needs to place its temp file
-  beside the config. `EditableConfig.save()` still writes beside the target, for
-  `os.replace` atomicity, not for path resolution.
-- A released-semantics change with no compatibility layer (the project's policy for
-  released semantics):
-  a config kept outside the runtime directory that relied on relative paths must
-  make them absolute. Recorded in the changelog and the user guide.
-- Shipped examples write `working_directory: work` rather than
-  `~/.agentcoop/work`, so they follow a non-default `COOP_HOME`.
-- coop-keeper's shipped files spell the default directory (`~/.agentcoop/…` in
-  Claude permission rules and prose, `*/.agentcoop/…` in opencode globs); install
-  and upgrade write them for the actual directory (`keeper_text_for`), or the
-  deny rules on the credential files would be silently off under a non-default
-  base.
+  mattering: no reader needs to guess the base from the path it was handed.
+- A change of released semantics with no compatibility layer (the project's policy for
+  released semantics): a config kept outside the runtime directory that relied on
+  relative paths must make them absolute. Recorded in the changelog.
 - `COOP_HOME` is for a directory conflict, set before the first install. It does
-  not relocate an installation: `install_meta.json`, the keeper's files and any
-  absolute path in `config.yaml` name the directory they were written under.
-- `~` is expanded in `context_inject_files` too, so the three path fields agree.
-- Docker keeps `/root/.agentcoop` throughout — the image is for internal testing;
-  the entrypoint does not read `COOP_HOME`.
+  not relocate an installation: any absolute path in `config.yaml` names the
+  directory it was written under.

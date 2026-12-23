@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Can a Rocket.Chat 1:1 DM gain a member in place, keeping the same room id?
 
-Backs §6.4 of docs/design/dynamic-watcher-design.md, and specifically the claim
+Backs §6.4 of docs/design/platform-behaviour.md, and specifically the claim
 in §2.2 that the room-kind cache needs no invalidation path.
 
 The design caches "is this DM a 1:1 or a group DM?" keyed by room id, because

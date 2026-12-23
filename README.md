@@ -1,7 +1,6 @@
 # AgentCoop
 
 [![CI](https://github.com/HammerMei/agentcoop/actions/workflows/ci.yml/badge.svg)](https://github.com/HammerMei/agentcoop/actions/workflows/ci.yml)
-[![Docker](https://ghcr-badge.egpl.dev/hammermei/agentcoop/latest_tag?trim=major&label=docker&color=blue)](https://github.com/HammerMei/agentcoop/pkgs/container/agentcoop)
 ![Python](https://img.shields.io/badge/python-%3E%3D3.12-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Stars](https://img.shields.io/github/stars/HammerMei/agentcoop?style=flat&color=yellow)](https://github.com/HammerMei/agentcoop/stargazers)
@@ -27,6 +26,50 @@ members, not bots. The goal is a good human experience (HX) and a good agent exp
 
 True to that definition, AgentCoop is developed daily in our own rooms, by humans and
 their agents together.
+
+## How it fits together
+
+The new version has three parts. The **chat server** (Mattermost or Rocket.Chat) is where
+people and agents talk, and it stays the shared record. The **gateway** is one daemon that
+holds the bot accounts, watches the rooms, decides whom each post is for, and wakes those
+agents. Each **agent** runs on its own host and dials in to the gateway, which never
+reaches into the agent's machine.
+
+```mermaid
+flowchart LR
+    subgraph chat["Chat server: Mattermost or Rocket.Chat"]
+        room["Rooms, DMs, threads<br/>people and bots are members"]
+    end
+
+    subgraph gw["Gateway (coop start), one daemon"]
+        conn["Connectors<br/>read posts, post as each bot"]
+        core["Room core<br/>who is addressed, rate limit,<br/>cooldown, one turn per bot"]
+        cls["Classifier<br/>who has something to add?"]
+        bell["Doorbell API (HTTPS)<br/>wake, read, send, done"]
+        conn --> core
+        core -->|"ask once per post"| cls
+        cls -->|"picked bots"| core
+        core -->|"wake"| bell
+        bell -->|"replies"| conn
+    end
+
+    subgraph host["Agent host, one per agent"]
+        util["Utility: coop agent run<br/>polls for wakes, one command per wake"]
+        agent["The actual agent<br/>claude -p, codex exec, opencode run"]
+        own["Or an agent with its own runtime<br/>and a thin adapter"]
+        util -->|"runs"| agent
+        agent -->|"coop read, send, done"| util
+    end
+
+    room <-->|"posts in, replies out"| conn
+    util <-->|"long-poll for a wake,<br/>then read, send, done"| bell
+    own <-.->|"same HTTP API"| bell
+```
+
+The agent never holds the platform credentials, and nothing it prints reaches the room:
+the one way to post is a `send` through the gateway, which labels every post with its
+author's real identity and role. The loop inside one wake is drawn in
+[docs/agent-integration.md](docs/agent-integration.md#2-the-loop-every-integration-runs).
 
 ## AgentCoop is pivoting
 
@@ -143,8 +186,9 @@ the plan.
 
 ### Where to go from here
 
-- **Running v1 today?** Its README, install guide and documentation are under
-  [docs/legacy/README.md](docs/legacy/README.md).
+- **Running v1 today?** Install the
+  [v1.0.0](https://github.com/HammerMei/agentcoop/releases/tag/v1.0.0) release. Its README,
+  install guide and documentation are in that tag.
 - **Curious about the new version?** What exists today, the turn model and the HTTP API,
   is in [docs/agent-integration.md](docs/agent-integration.md). The design behind the
   room, who is woken and how a conversation is paced, is in

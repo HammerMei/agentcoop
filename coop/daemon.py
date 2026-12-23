@@ -1,7 +1,7 @@
 """The daemon process: one per runtime directory, held by a pid file; started in the
 background by ``coop start`` with a pipe that carries the startup outcome back to
 the operator, or in the foreground for a terminal. The pid lock, the double fork
-and the startup pipe are the frozen gateway's, cut to what this daemon needs.
+and the startup pipe are the v1 gateway's, cut to what this daemon needs.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A1: does RocketChat's `__my_messages__` subscription work, and what does it carry?
 
-Self-driving experiment for assumption A1 in docs/design/dynamic-watcher-design.md.
+Self-driving experiment for assumption A1 in docs/design/platform-behaviour.md.
 Opens the subscription as a probe account, then generates the traffic itself
 from a second (admin) account, so nothing depends on hand-timed posting.
 

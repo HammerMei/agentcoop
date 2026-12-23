@@ -1,7 +1,6 @@
 """Glob patterns for matching room names in watcher rules.
 
-Implements the pattern language specified in `docs/design/dynamic-watcher-design.md`
-§2.1. It is deliberately smaller than `fnmatch` and smaller than regex:
+Implements the room-name pattern language. It is deliberately smaller than `fnmatch` and smaller than regex:
 
 | | |
 |---|---|

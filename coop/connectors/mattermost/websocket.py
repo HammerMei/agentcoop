@@ -1,12 +1,12 @@
 """One bot account's websocket to Mattermost: the ``authentication_challenge``
 handshake, the listen loop with reconnect backoff, and the typing action. Lifted
-from the frozen gateway's client without its per-channel queues: ordering is the
+from the v1 gateway's client without its per-channel queues: ordering is the
 service's job (one queue per room), and this layer only hands every event over.
 
-Mattermost facts the frozen client established and this one keeps: a ``posted``
+Mattermost facts the v1 client established and this one keeps: a ``posted``
 event's ``data.post`` and ``data.mentions`` are JSON-encoded strings; the library's
 transport ping keeps the connection alive and raises ``ConnectionClosed`` on a
-dead peer. One the frozen client had wrong, probed on 11.7.0 (2026-12-02): the
+dead peer. One the v1 client had wrong, probed on 11.7.0 (2026-12-02): the
 server does ack the challenge — a ``hello`` event, then ``{"status": "OK",
 "seq_reply": <seq>}`` — and drops the connection within seconds after a challenge
 with a dead token, with no close frame. A session revoked while the socket is open

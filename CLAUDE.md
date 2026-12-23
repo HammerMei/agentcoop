@@ -1,60 +1,33 @@
-## Connector Prompt Prefix Formats
-
-Each connector injects a trusted server-controlled header into the agent prompt
-via `format_prompt_prefix()`.  New connectors that use RBAC **must** document
-their format here.
-
-| Connector     | Prefix format                                          |
-|---------------|--------------------------------------------------------|
-| RocketChat    | `[Rocket.Chat #<room> \| from: <user> \| role: <role>]` |
-| Voice Gateway | `[Voice \| from: <user> \| role: <role>]`              |
-| Mattermost    | `[Mattermost #<channel> \| from: <user> \| role: <role>]` |
-
-These headers are server-injected and must never be sourced from user-controlled
-content (per OpenClaw security principle).
-
-Note: RocketChat's and Mattermost's actual `format_prompt_prefix()` implementations
-append optional `day:`/`ts:`/`to:` fields beyond the base form shown above (e.g.
-`... | role: owner | day: Tue | ts: 2026-07-07T21:53:45-07:00 | to: me]`) — see
-`gateway/contexts/rc-gateway-context.md` / `mm-gateway-context.md` for the full
-documented format each connector's agent-facing context actually describes.
-
 ## Multi-Agent Deployment Model
 
-The canonical multi-agent setup in AgentCoop is: **each agent has its own RC account.**
-When discussing multi-agent communication, collaboration, or message routing,
-assume this model unless stated otherwise.
+The canonical setup is: **each agent has its own account on the chat server**, and runs
+on its own host. The gateway holds that account's credentials and posts as it; the agent
+dials in to the gateway's doorbell API and never holds platform credentials. When
+discussing multi-agent communication, collaboration or message routing, assume this model
+unless stated otherwise.
 
-Two watchers sharing the same RC username in the same room is a degenerate case —
-agents cannot see each other's responses (own-message filter). This setup has no
-practical use for collaboration; it only makes sense for framework-level testing.
+Two agents sharing one chat account in the same room is a degenerate case: they cannot
+see each other's posts as another agent's, and it has no practical use for collaboration.
 
-## A Watcher Is Addressed By Room Id, Not By Handle
+The gateway owns the communication and authentication layer: who is woken, what is
+posted, how fast, and the `owner` / `guest` / `agent` label on every post. What an agent
+may do on its own machine is out of scope (ADR 0002).
 
-On the runtime path — a scheduled fire, a wake, a failure notice, job
-cancellation — a watcher is identified by its **room id**. The handle
-(`<connector>:<room label>`) is what operators type and what `list` shows; it
-is **recomputed from the room's current name** from the frames a discovering
-connector delivers (`WatcherLifecycle.observe_room_name`; named rooms only, and
-a handle another room's record still holds is not taken), so it moves when a
-room is renamed and can be taken over by another room. Never persist a handle
-as a key. Resolve a
-handle to a room id **once**, through `SessionManager.resolve_handle`, and pass
-the id from there. The full rule, its seam sites and the history behind it are
-in `docs/design/dynamic-watcher-design.md` §2.8 ("The routing rule");
-`tests/unit/test_by_name_lookups_are_fenced.py` fails on any new by-name call
-outside the operator boundary.
+The code is the `coop/` package. `CONTEXT.md` has the glossary and
+`docs/agent-integration.md` the turn model and the HTTP API.
 
 ## Test Fixtures Are Shared By Default
 
-**A test double, builder, or factory belongs in `tests/helpers.py` unless there
-is a reason it cannot.** Copying one into a suite is the exception and needs a
-justification in the same breath.
+**A test double, builder, or factory belongs in its suite's shared helpers
+(`tests/coop/helpers.py` for the daemon, `tests/roomsim/helpers.py` for the
+simulator, `tests/helpers.py` for what spans suites) unless there is a reason it
+cannot.** Copying one into a test file is the exception and needs a justification
+in the same breath.
 
 This is not a style preference. Duplicated fixtures make a change to a shared
 data structure cost O(copies) instead of O(1), and the cost lands as a wall of
-unrelated red that buries whatever was actually being worked on. Adding one
-field to `WatcherLifecycle` broke nineteen tests at once, every one of them a
+unrelated red that buries whatever was actually being worked on. In v1, adding one
+field to its watcher-lifecycle class broke nineteen tests at once, every one of them a
 hand-built `__new__` object missing a field no real instance can lack — none of
 which had anything to do with the change under test.
 

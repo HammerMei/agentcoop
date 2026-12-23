@@ -1,5 +1,5 @@
 """The Rocket.Chat REST calls the connector makes, as one bot account. Written
-against 8.5.1 (probed 2026-12-03), not lifted from the frozen gateway's client, whose
+against 8.5.1 (probed 2026-12-03), not lifted from the v1 gateway's client, whose
 beliefs about history paging and ``rooms.info`` were wrong on 8.x. Errors are httpx's.
 
 Auth is the credential's, and every call carries ``X-Auth-Token`` and ``X-User-Id``.

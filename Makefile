@@ -104,7 +104,7 @@ e2e-probe: ## Re-verify the RC platform behaviour design §6 depends on, against
 # and its membership isolation case JOINS the bot to the outside channel and
 # removes it again. If it is killed partway the bot is left inside the outside
 # channel; `mm_setup.py` removes it on the next `make e2e-up`.
-e2e-probe-mm: ## Re-verify the Mattermost platform behaviour design §6.2/§6.3 depends on
+e2e-probe-mm: ## Re-verify the Mattermost platform behaviour §6.2/§6.3 of docs/design/platform-behaviour.md depends on
 	uv run python scripts/probe_a2_mm.py \
 	    --url $(E2E_MM_URL) --team acg-e2e \
 	    --probe-user acg_bot --probe-password acg_bot_e2e_2024 \

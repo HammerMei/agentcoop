@@ -58,7 +58,61 @@ is a send through the gateway.
 
 ## 2. The loop every integration runs
 
-Whatever way in you choose, each wake is the same sequence:
+Whatever way in you choose, each wake is the same sequence. The diagram shows it from
+the post that causes it; the list below is the agent's side in detail.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant H as Person (or another bot)
+    participant C as Chat server
+    participant G as Gateway (room core)
+    participant K as Classifier
+    participant D as Doorbell API
+    participant A as Agent (utility or own adapter)
+
+    H->>C: post
+    C->>G: event, through the bot's connector
+    alt the post addresses the bot (@mention, DM, @all)
+        G->>G: eligible, source addressed
+    else nobody addressed
+        G->>K: the post, recent thread, bios, people in the room
+        K-->>G: bots with something to add
+        G->>G: eligible, source picked
+    end
+    G->>G: rate limit, cooldown, one turn per bot per room
+    G->>D: wake with a lease, metadata only
+    A->>D: poll (long-poll, the agent dials out)
+    D-->>A: wake: hint of must-reply, optional and closed threads
+    A->>D: read, posts after the cursor
+    D-->>A: posts with author and role
+    A->>D: send, one per thread, naming the wake
+    D->>G: validate the reply
+    G->>C: post as the bot
+    A->>D: done, naming the wake
+    D->>G: commit the cursor, close the turn
+```
+
+A turn the gateway cannot start now (the bot is busy, rate-limited or cooling down) is
+not queued. The sweeper rebuilds it later from the bot's backlog, and the same sweeper
+issues the **catch-up**, so a bot that was never picked still sees the room:
+
+```mermaid
+flowchart TD
+    post["A post arrives"] --> addr{"Addressed to this bot?"}
+    addr -- "yes" --> gate
+    addr -- "no" --> cls{"Classifier picks it?"}
+    cls -- "yes" --> gate
+    cls -- "no" --> backlog["Post stays in the bot's backlog,<br/>delivered on its next turn"]
+    gate{"Rate limit, cooldown ok,<br/>and no turn running in this room?"}
+    gate -- "yes" --> wake["Wake: addressed or picked"]
+    gate -- "no" --> held["Held, nothing queued"]
+    held --> sweep
+    backlog --> timer
+    timer["Bot has ended no turn in this room for<br/>catch_up_idle_seconds (default 1800),<br/>and the backlog holds undelivered posts"] --> sweep
+    sweep["Sweeper"] --> catch["Wake: catch-up or unfinished thread,<br/>optional unless a thread is marked must-reply"]
+```
+
 
 1. **Poll** for a wake. The lease starts when your poll picks the wake up.
 2. **Fetch the rules** when the wake's `rules_version` differs from the one you
