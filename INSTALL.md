@@ -120,13 +120,16 @@ when every agent is on loopback or an SSH tunnel.
 
 ### 3. A bot per agent
 
-Add each agent. Put the bot's token (or its password, for a server that gives out
-no tokens) in a file first, readable by you alone:
+Add each agent. Put the bot's token in a file first, readable by you alone:
 
 ```bash
 coop config add agent laomei --server lab-mm --username laomei_bot \
     --bot-token-file ~/.agentcoop/servers/lab-mm/laomei.token
 ```
+
+For a server that gives out no tokens, put the bot account's password in the file and
+pass `--bot-password-file` instead of `--bot-token-file`. The flag decides how the file is
+used: a password under `--bot-token-file` is sent as a token and the bot cannot log in.
 
 It records the bot and the agent in `config.yaml`, and prints the connection values
 once: `COOP_GATEWAY`, `COOP_TOKEN` and `COOP_FINGERPRINT`. Keep them for the agent's

@@ -2975,3 +2975,19 @@ CI note: macOS 3.13 failed `test_the_lease_ends_the_command_and_its_process_grou
 (`PermissionError` from `killpg`). The PR touches no code; `main` at `70fc728`
 failed another test in the same file on macOS the same way, so it is the same
 flaky area, not this change. Re-run, not fixed here.
+
+### Codex round 2 (`5f71c6a`)
+
+The fix commit reviewed again, as the rule requires. One new inline finding,
+P2; `chain-check.py`: no chain over two rounds. The security review did not
+start (credits). Gated `cheap`; no blind second rater.
+
+- C3 (`INSTALL.md`, P2) step 3 said the file may hold a password, but its one
+  example always passed `--bot-token-file`, which records `token_file` and
+  sends the password as a bearer token. True (`coop config add agent --help`
+  names `--bot-password-file` for that case). My rank: P2, silent in the
+  docs and loud only at the first connect; the sentence was written in this
+  PR. **FIX** in this round: the example stays for tokens, and a paragraph
+  says a password goes with `--bot-password-file`.
+
+CI note: macOS 3.13 on `5f71c6a` was cancelled, not failed.
