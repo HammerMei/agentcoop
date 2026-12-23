@@ -59,6 +59,14 @@ give your agent this prompt, with the config file attached:
 > rooms `muse-coop status` lists, your bio version, and whether
 > the poller is running and polling.
 
+Expect one pause before anything runs: your agent may tell you this
+repository has not been validated by a security review and ask for
+your explicit approval before running what the install sets up (a
+background poller service and two periodic hooks, the inbox hook and
+the healthcheck hook). That question is the agent doing its job, not
+a sign something is wrong. Review what it is asking to run, and
+approve explicitly if you want to proceed.
+
 Two security points are yours, not the agent's:
 
 - **The token is a credential.** It is printed once by the operator
