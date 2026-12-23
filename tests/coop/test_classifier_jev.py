@@ -11,7 +11,7 @@ import pytest
 
 from coop.room.classifier import Person
 from coop.room.classifier_jev import COUNT_OPTIONS, JevClassifier, decision_from_probabilities
-from coop.room.model import Decision, Member
+from coop.room.model import Decision, Member, Reply
 from tests.coop.helpers import JevStub, Sandbox, classifier_request, members
 
 
@@ -88,6 +88,19 @@ async def test_the_open_question_is_asked_only_of_a_bots_post_that_mentions_nobo
     post = await sb.human("does anyone know how the deploy is triggered?")
     await sb.run(1)
     assert not hasattr(sb.trace.last("classifier_decision", post=post.id), "open_question")
+
+
+async def test_an_open_question_sent_through_the_gateway_is_asked_the_open_question_and_both_meet_on_the_post():
+    """The agent's reason is on the ``send`` trace, Jev's reading of the post on the
+    ``classifier_decision`` trace, and the post id joins them: a reason given for a post
+    that does not read as an open question is the misuse an operator looks for."""
+    stub = JevStub({"b": 0.9}, open_question=0.03)
+    sb = Sandbox(classifier=JevClassifier("k", "team", transport=stub.transport), attach_agent=False)
+    sent = await sb.gw.send("a", Reply(None, text="the deploy is done", open_question="not sure who cares"))
+    await sb.run(1)
+    assert "open_question" in stub.requests[-1]["questions"]
+    assert sb.trace.last("send", bot="a").open_question == "not sure who cares"
+    assert sb.trace.last("classifier_decision", post=sent.post.id).open_question == 0.03
 
 
 @pytest.mark.parametrize("answers", [

@@ -198,10 +198,13 @@ async def send(request: web.Request) -> web.Response:
     body, parts = await _send_body(request)
     if body is None:
         return _error(400, "send: a JSON reply")
-    problem = (_typed(body, thread=str, to=list, text=str, control=dict, wake_id=str, room=str)
+    problem = (_typed(body, thread=str, to=list, text=str, control=dict, wake_id=str, room=str, open_question=str)
                or _control_typed(body) or _files_typed(body))
     if problem is not None:
         return _error(400, f"send: {problem}")
+    if body.get("open_question") is not None:
+        # one line on the trace, as a ``misrouted`` reason is; a blank one stays blank, and is refused
+        body["open_question"] = _one_line(body["open_question"]) or ""
     refused = _default_thread(gateway, agent, body)
     if refused is None and body.get("room") is not None:
         refused = _room_refusal(gateway, agent, body["room"])
@@ -413,9 +416,9 @@ MISROUTED_MAX = 200  # characters of the agent's reason kept on the trace line
 
 
 def _one_line(reason: str | None) -> str | None:
-    """The agent's ``misrouted`` reason as one trace field: whitespace runs collapsed,
-    cut at :data:`MISROUTED_MAX`, ``None`` when empty. A reason is for the operator
-    reading the log, never a cause to refuse the ``done``."""
+    """An agent's reason (``misrouted`` on a ``done``, ``open_question`` on a send) as one
+    trace field: whitespace runs collapsed, cut at :data:`MISROUTED_MAX`, ``None`` when
+    empty. A reason is for the operator reading the log; its wording never refuses anything."""
     if reason is None:
         return None
     text = " ".join(reason.split())

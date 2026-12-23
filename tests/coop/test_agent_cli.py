@@ -39,7 +39,7 @@ async def test_read_prints_the_reminder_the_hint_and_the_posts(sb, coop, capsys)
     w = await wake_id(sb)
     assert await coop("read", "--wake", w) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == f"you are a in team, rules v12, reply with `send --wake {w}` or `done`"
+    assert out[0] == f"you are a in team, rules v13, reply with `send --wake {w}` or `done`"
     assert out[1] == "Turn source: addressed. Starting thread: t1."
     assert [timeless(line) for line in out[-2:]] == ["[t1] #p1 b (agent): a bot speaks", "[t1] #p2 H (owner, trigger): @a hello"]
 
@@ -128,6 +128,65 @@ async def test_a_turn_repaired_by_a_send_after_the_refusal_and_never_closed_is_n
     end = sb.trace.last("turn_end", bot="a")
     assert (end.outcome, end.error, end.refused_dones) == ("backend_failure", "no done from agent (exit 0)", 1)
     assert sb.trace.count("invalid", bot="a") == 0
+
+
+async def test_an_open_question_is_posted_with_no_recipient_and_its_reason_goes_to_the_trace_only(sb, coop, capsys):
+    """``send --open-question WHY``: the one text a room accepts without ``--to``."""
+    assert await coop("send", "--unsolicited", "--room", "team", "--open-question", "no bio mentions deploys",
+                      "who knows how the deploy is triggered?") == 0
+    captured = capsys.readouterr()
+    assert captured.err == "" and "who knows how the deploy is triggered?" in captured.out
+    sent = sb.trace.last("send", bot="a")
+    assert sent.open_question == "no bio mentions deploys"
+    [post] = [p for p in sb.room.posts if p.id == sent.post]
+    assert (post.text, post.mentions) == ("who knows how the deploy is triggered?", frozenset())  # the reason is not posted
+    assert await coop("send", "--unsolicited", "--room", "team", "--to", "H", "hello") == 0
+    assert not hasattr(sb.trace.last("send", bot="a"), "open_question")
+
+
+async def test_an_open_question_is_not_the_reply_a_must_reply_thread_is_owed(sb, coop, capsys):
+    """It names nobody, so whoever asked has not been answered: the agent says so to them
+    with ``--to``, and may send the open question in the same turn."""
+    await sb.human("@a how is the deploy triggered?", "t1")
+    w = await wake_id(sb)
+    await coop("read", "--wake", w)
+    assert await coop("send", "--wake", w, "--thread", "t1", "--open-question", "no bio mentions deploys",
+                      "does anyone know how the deploy is triggered?") == 0
+    capsys.readouterr()
+    assert await coop("done", "--wake", w) == 1
+    assert capsys.readouterr().err.splitlines()[0] == \
+        "[ERROR] done refused: no reply in must-reply thread t1: send in it, or name it with --answered"
+    assert await coop("send", "--wake", w, "--thread", "t1", "--to", "H", "I do not know; I have asked the room.") == 0
+    assert await coop("done", "--wake", w) == 0
+    end = sb.trace.last("turn_end", bot="a")
+    assert (end.outcome, end.posts) == ("normal", 2)
+
+
+async def test_an_open_question_the_platform_refused_leaves_the_must_reply_thread_unanswered(sb, coop, capsys):
+    """A refused reply still covers its thread, since the agent gave it; an open question
+    was never the reply, so its refusal covers nothing."""
+    await sb.human("@a how is the deploy triggered?", "t1")
+    w = await wake_id(sb)
+    await coop("read", "--wake", w)
+    sb.room.refusing.add("t1")
+    assert await coop("send", "--wake", w, "--thread", "t1", "--open-question", "no bio mentions deploys",
+                      "does anyone know how the deploy is triggered?") == 1
+    assert sb.trace.count("platform_refused", bot="a") == 1
+    assert await coop("done", "--wake", w) == 1
+    assert sb.trace.last("done_refused", bot="a").threads == ["t1"]
+
+
+async def test_the_reason_of_an_open_question_is_one_line_of_bounded_length_on_the_trace(sb, coop):
+    assert await coop("send", "--unsolicited", "--room", "team", "--open-question", "no bio\n mentions   deploys " + "x" * 300,
+                      "who knows how the deploy is triggered?") == 0
+    reason = sb.trace.last("send", bot="a").open_question
+    assert reason.startswith("no bio mentions deploys xxx") and len(reason) == 200
+
+
+async def test_all_as_a_recipient_is_refused_where_the_room_enforces(sb, coop, capsys):
+    assert await coop("send", "--unsolicited", "--room", "team", "--to", "all", "everyone report") == 1
+    assert "`all` is not a recipient: name who the reply is for" in capsys.readouterr().err
+    assert sb.trace.last("send", bot="a") is None
 
 
 async def test_a_done_that_leaves_the_must_reply_thread_unanswered_is_refused_with_the_commands_that_cover_it(sb, coop, capsys):
@@ -256,6 +315,9 @@ async def test_an_unsolicited_send_goes_to_the_rooms_root_or_a_thread(sb, coop, 
     ("read", "--room", "r", "--after", "p1", "--last", "2"),  # one or the other
     ("read", "--room", "r", "--last", "0"),                   # a count is 1 or more
     ("send", "--wake", "w", "hi"),                            # text without --to
+    ("send", "--wake", "w", "--to", "H", "--open-question", "nobody owns it", "hi"),  # one or the other
+    ("send", "--wake", "w", "--open-question", " ", "hi"),    # a reason, not a blank
+    ("send", "--wake", "w", "--open-question", "nobody owns it"),  # the question is the text
     ("send", "--wake", "w"),                                  # nothing to send
     ("send", "--wake", "w", "--to", "<username of who you answer>", "hi"),  # the placeholder, quoted and copied
     ("send", "--wake", "w", "--control", "mute", "--to", "H"),  # malformed control

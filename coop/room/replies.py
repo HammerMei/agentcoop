@@ -7,6 +7,11 @@ without a postable item there is nothing to post, and the CLI reports them as us
 errors. **Rule** problems are those an agent could have obeyed from its hint (a reply
 in a closed thread, a control from a non-orchestrator, wrong recipients); enforce
 mode refuses them, measure mode posts anyway and counts them.
+
+Text names who it is for, with one exception: an **open question**, a text with no
+recipients and the agent's reason for naming nobody (``open_question``). The reason is
+what tells it from a send whose recipients were forgotten, which stays a rule problem.
+``all`` is not a recipient an agent may name.
 """
 
 from __future__ import annotations
@@ -61,6 +66,12 @@ def _shape_ok(reply: Reply, structural: list[Problem]) -> bool:
         structural.append(Problem("schema", reply.thread, "empty text"))
     elif reply.text is not None and END_TOKEN in reply.text:
         structural.append(Problem("schema", reply.thread, f"{END_TOKEN} in text: call done instead"))
+    elif reply.open_question is not None and not (isinstance(reply.open_question, str) and reply.open_question.strip()):
+        structural.append(Problem("schema", reply.thread, "open_question without a reason"))
+    elif reply.open_question is not None and reply.text is None:
+        structural.append(Problem("schema", reply.thread, "open_question without text"))
+    elif reply.open_question is not None and reply.to:
+        structural.append(Problem("schema", reply.thread, "open_question with recipients: an open question names nobody"))
     else:
         return True
     return False
@@ -68,12 +79,15 @@ def _shape_ok(reply: Reply, structural: list[Problem]) -> bool:
 
 def _check_recipients(reply: Reply, ctx: ValidationContext, rules: list[Problem]) -> None:
     if not reply.to:
-        rules.append(Problem(RECIPIENTS, reply.thread, "text without recipients"))
+        if reply.open_question is None:
+            rules.append(Problem(RECIPIENTS, reply.thread, "text without recipients"))
         return
     if ctx.bot in reply.to:
         rules.append(Problem(RECIPIENTS, reply.thread, "addresses the sender"))
     for name in reply.to:
-        if name != ALL and name not in ctx.members:
+        if name == ALL:
+            rules.append(Problem(RECIPIENTS, reply.thread, "`all` is not a recipient: name who the reply is for"))
+        elif name not in ctx.members:
             rules.append(Problem(RECIPIENTS, reply.thread, f"recipient {name!r} is not a member"))
 
 
