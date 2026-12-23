@@ -3001,3 +3001,14 @@ security review did not start (credits). Nothing to triage. (Both macOS jobs wer
 cancelled by the runner at the 15-minute limit with no failed step; re-run.)
 
 Cost: one round, ~15 min of waiting.
+
+## PR #305 — an open question is sent with a reason instead of recipients; `all` is no longer a recipient (rules v13)
+
+### Codex round 1 (`696bb68`)
+
+Clean: "Didn't find any major issues", Reviewed commit = head, no inline threads; the
+security review did not start (credits). Nothing to triage. (macOS 3.12 was cancelled
+by the runner at the 15-minute limit while macOS 3.13 passed; on #304 it was the other
+way round. Re-run.)
+
+Cost: one round, ~10 min of waiting.
