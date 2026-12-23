@@ -22,13 +22,15 @@ it and ship it, for any purpose, under Apache-2.0.
 - Everything under `adapters/`.
 - The adapter tests: `tests/unit/test_muse_adapter.py` and `tests/coop/test_muse_adapter.py`.
 
-`tests/coop/test_agent_fence.py` fails when an agent command imports a module that does not
-carry the header. An Apache-2.0 file therefore never depends on a BSL file at run time.
+`tests/coop/test_agent_fence.py` fails when an agent command imports a `coop` module that does
+not carry the header. The agent commands therefore run without any BSL module. The adapter
+tests are different: they start a gateway to test against, so they import BSL code.
 
 ## What is BSL
 
 Everything else: the gateway (`coop start` and the rest of the `coop/` package), the
-connectors, the room core, the classifier, the documentation, the tools and the other tests.
+connectors, the room core, the classifier, the room rules a gateway serves to its agents
+(`coop/rules.md`), the documentation, the tools and the other tests.
 
 BSL is not an open source license. In short, and with [`LICENSE`](LICENSE) as the only
 binding text:

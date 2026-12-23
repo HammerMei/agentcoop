@@ -5,10 +5,12 @@ Apache-2.0 (``LICENSING.md``), so no agent command depends on a gateway-licensed
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
+HEADER = "# SPDX-License-Identifier: Apache-2.0\n"
 FORBIDDEN = ["aiohttp", "coop.doorbell", "coop.doorbell.api", "coop.doorbell.tls", "coop.room.core",
              "coop.room.gateway", "coop.room.classifier", "coop.room.replies", "tools"]
 
@@ -29,15 +31,16 @@ def test_every_module_an_agent_command_loads_carries_the_apache_header():
     loaded = json.loads(out)
     assert {"coop.agent.cli", "coop.agent.client", "coop.agent.run", "coop.agent.adapters", "coop.room.hint"} <= set(loaded)
     unmarked = sorted(name for name, path in loaded.items()
-                      if not Path(path).read_text().startswith("# SPDX-License-Identifier: Apache-2.0\n"))
+                      if not Path(path).read_text().startswith(HEADER))
     assert not unmarked, unmarked
 
 
-def test_the_files_licensing_md_names_as_apache_exist_and_carry_the_header():
+def test_licensing_md_and_the_apache_headers_name_the_same_files():
     root = Path(__file__).resolve().parents[2]
-    marked = {str(p.relative_to(root)) for p in (root / "coop").rglob("*.py")
-              if p.read_text().startswith("# SPDX-License-Identifier: Apache-2.0\n")}
     text = (root / "LICENSING.md").read_text()
-    outside_agent = {f for f in marked if not f.startswith("coop/agent/")}
-    assert outside_agent and all(f"`{f}`" in text for f in outside_agent), sorted(f for f in outside_agent if f"`{f}`" not in text)
-    assert "`coop/agent/`" in text and all((root / f).is_file() for f in marked)
+    assert "`coop/agent/`" in text
+    marked = {str(p.relative_to(root)) for p in (root / "coop").rglob("*.py") if p.read_text().startswith(HEADER)}
+    named = set(re.findall(r"`(coop/[\w/]+\.py)`", text))
+    assert named, "LICENSING.md names no coop file"
+    assert named == {f for f in marked if not f.startswith("coop/agent/")}
+    assert all(f in marked for f in (str(p.relative_to(root)) for p in (root / "coop/agent").glob("*.py")))
