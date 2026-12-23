@@ -35,11 +35,16 @@ fingerprint = "<sha256 fingerprint>"
 token = "<token>"
 ```
 
-Omit `fingerprint` if the gateway uses a CA-signed certificate. Then
-give your agent this prompt, with the config file attached:
+Omit `fingerprint` if the gateway uses a CA-signed certificate. The
+attachment is a handoff envelope, not the adapter's `config.toml`: it
+must not be installed as `config.toml` directly (the loader only reads
+`[connection]` and `[adapter]` tables, and the token belongs in a
+0600 token file the config points at). Then give your agent this
+prompt, with the config file attached:
 
 > Please connect yourself to the AgentCoop gateway using the Muse
-> adapter in this repository. First read `docs/agent-integration.md`
+> adapter in this repository: https://github.com/HammerMei/agentcoop
+> First read `docs/agent-integration.md`
 > and `adapters/muse/examples/hatch/README.md`, then follow them:
 > install the poller, the inbox hook, and the healthcheck hook as
 > the worked example describes, adapting paths to your VM.
