@@ -841,8 +841,8 @@ class RoomCore:
             extra["take_turns"] = round(decision.take_turns, 2)
         if decision.count is not None:
             extra["count"], extra["count_p"] = decision.count, round(decision.count_p, 2)
-        if decision.open_question is not None:
-            extra["open_question"] = round(decision.open_question, 2)
+        if decision.open_question_grading is not None:
+            extra["open_question_grading"] = round(decision.open_question_grading, 2)
         self.trace.add(self.now(), "classifier_decision", gateway=self.name, room=self.room, post=post.id,
                        add=list(decision.add), remove=list(decision.remove), fallback=decision.fallback,
                        reasons=dict(decision.reasons), **extra)
@@ -1167,10 +1167,13 @@ class RoomCore:
         else:
             await self._stop_typing(run)  # the reply passed; the indicator goes before it lands
         post = await self._post_reply(bot, reply, run)
-        if run is not None and reply.thread is not None:
-            run.ledger.add(reply.thread)  # a reply was given (5.6, 5.9); ``_post_failed`` says which failures count too
+        if run is not None and reply.thread is not None and reply.open_question is None:
+            # a reply was given (5.6, 5.9); ``_post_failed`` says which failures count too. An
+            # open question names nobody, so it is not the reply a must-reply thread is owed
+            run.ledger.add(reply.thread)
+        extra = {"open_question": reply.open_question} if reply.open_question is not None else {}
         self.trace.add(self.now(), "send", gateway=self.name, bot=bot, wake=reply.wake_id,
-                       thread=reply.thread, post=post.id if post else None)
+                       thread=reply.thread, post=post.id if post else None, **extra)
         return Sent(post, broken)
 
     def _attributed(self, bot: str, reply: Reply) -> TurnRun | None:
@@ -1262,7 +1265,7 @@ class RoomCore:
         file, by the platform or by the gateway's limits while it was read, posted
         nothing and leaves the thread open and unanswered; so does any other failure
         (the agent's connection dropped mid-upload). Design §3.3."""
-        given = run is not None and reply.thread is not None
+        given = run is not None and reply.thread is not None and reply.open_question is None
         if isinstance(exc, RefusedPost):
             self.trace.add(self.now(), "platform_refused", gateway=self.name, bot=bot, thread=reply.thread)
             if given:

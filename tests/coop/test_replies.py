@@ -31,6 +31,11 @@ class TestInvalidCombinations:
             (Reply("opt", control={"orchestrator": "a"}), "unsupported control ['orchestrator']"),
             (Reply("opt", control={"mute": ["x"]}), "mute names 'x', not an agent in the room"),
             (Reply("opt", control={}), "control is not an object"),
+            (Reply("main", text="who knows the deploy?", open_question="  "), "open_question without a reason"),
+            (Reply("main", text="who knows the deploy?", open_question=7), "open_question without a reason"),
+            (Reply("opt", control={"mute": ["b"]}, open_question="nobody owns it"), "open_question without text"),
+            (Reply("main", to=["b"], text="who knows the deploy?", open_question="nobody owns it"),
+             "open_question with recipients: an open question names nobody"),
         ],
     )
     def test_structural_problems_are_refused_in_every_mode(self, reply, reason):
@@ -62,6 +67,18 @@ class TestInvalidCombinations:
         structural, rules = problems(Reply("main", to=to, text="x"))
         assert structural == [] and rules == [("recipients", "main")]
 
+    @pytest.mark.parametrize("to", [None, []])
+    def test_an_open_question_is_text_without_recipients_that_says_why(self, to):
+        """The reason is what tells it from a send whose recipients were forgotten."""
+        assert problems(Reply("main", to=to, text="who knows the deploy?", open_question="no bio mentions deploys")) == ([], [])
+        assert problems(Reply(None, to=to, text="who knows the deploy?", open_question="no bio mentions deploys")) == ([], [])
+
+    def test_all_is_not_a_recipient_an_agent_may_name(self):
+        structural, rules = check_reply(Reply("main", to=[ALL], text="everyone report"), CTX)
+        assert structural == [] and [(p.mechanism, p.reason) for p in rules] == [
+            ("recipients", "`all` is not a recipient: name who the reply is for")]
+        assert problems(Reply("main", to=["H", ALL], text="everyone report"))[1] == [("recipients", "main")]
+
     def test_limit_is_not_a_bot_control(self):  # 5.3: the rate limit is the owner's
         structural, _ = problems(Reply("opt", control={"limit": {"posts": 2}}))
         assert [s[2] for s in structural] == ["unsupported control ['limit']"]
@@ -71,6 +88,10 @@ class TestCanonicalForm:
     def test_control_lines_first_then_text_with_exact_mentions(self):
         text = canonical_text(Reply("main", to=["H", "b"], text="@b go; @x is idle", control={"mute": ["x"]}))
         assert text == "mute: @x\n@H @b go; x is idle"
+
+    def test_an_open_question_is_posted_with_no_mention_and_without_its_reason(self):
+        text = canonical_text(Reply("main", text="@b or anyone: who knows the deploy?", open_question="no bio mentions deploys"))
+        assert text == "b or anyone: who knows the deploy?"
 
     def test_all_becomes_the_room_wide_mention(self):
         assert canonical_text(Reply("main", to=[ALL], text="heads up")) == "@all heads up"

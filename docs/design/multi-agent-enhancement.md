@@ -291,7 +291,7 @@ take turns rather than answer at once. The answer is recorded on the decision
 sequential wake. Two more answers are recorded the same way: how many bots the
 post asks to answer it (`count`), and, for a bot's post that mentions nobody,
 whether it is an open question from an author who does not know whom to ask
-(`open_question`).
+(`open_question_grading`).
 
 #### One call per post per gateway
 
@@ -653,7 +653,7 @@ Every turn receives:
 - concise instructions to avoid restatement, use `done` when appropriate,
   place controls in `control`, treat `to` as recipients rather than incidental
   mentions, include everyone whose request the backlog reply serves, respond
-  in other open threads when needed, use `all` only with a reason, schedule a
+  in other open threads when needed, name who a reply is for and never `all`, schedule a
   follow-up when waiting, and address whoever a reply unblocks.
 
 The starting thread is always open because its eligibility path admitted the
@@ -714,7 +714,8 @@ Before posting, the gateway:
 1. resolves controls and renders them as visible lines before text;
 2. prepends missing recipient mentions;
 3. removes `@` from mentions not present in `to`;
-4. converts `all` to the platform's room-wide mention.
+4. converts `all` to the platform's room-wide mention, where the room does not
+   enforce and so posts a reply that names it.
 
 Thus platform mentions exactly match recipients. This matters because other
 gateways see only the platform post, not the envelope.
@@ -731,8 +732,9 @@ invalid output fails the turn. Reject an envelope when:
 - an item has no action, has both `text` and `done`, or has an unsupported
   combination;
 - text lacks recipients, has an empty recipient list, or names the sender
-  among its recipients;
-- a recipient is not a room member;
+  among its recipients, unless it is an open question: text with no
+  recipients and the agent's reason for naming nobody (`open_question`);
+- a recipient is not a room member, or is `all`;
 - a name in an explicit mute/unmute list is not both on the agent list and a
   room member;
 - a thread was neither delivered to this turn nor listed as an open unfinished

@@ -182,6 +182,7 @@ def encode_reply(reply: Reply) -> Json:
         "text": reply.text,
         "control": reply.control,
         "wake_id": reply.wake_id,
+        "open_question": reply.open_question,
         "files": [{"name": u.name, "content_type": u.content_type, "size": u.size} for u in reply.files],
     }
 
@@ -193,4 +194,5 @@ def decode_reply(doc: Json) -> Reply:
         text=doc.get("text"),
         control=doc.get("control"),
         wake_id=doc.get("wake_id"),
+        open_question=doc.get("open_question"),
     )

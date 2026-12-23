@@ -255,7 +255,9 @@ class Reply:
     attribution only (design §3.5): ``None`` is an unsolicited send. ``thread`` is
     ``None`` for a new top-level post, which opens a thread of its own (design §3.3:
     a top-level post is its own thread root). ``files`` are posted with the text as
-    their caption."""
+    their caption. ``open_question`` is the agent's reason for a text that names nobody:
+    it does not know which room member can answer. The reason goes to the trace, never
+    into the post, and such a send is not the reply a must-reply thread is owed."""
 
     thread: str | None
     to: list[str] | None = None
@@ -263,6 +265,7 @@ class Reply:
     control: dict | None = None
     wake_id: str | None = None
     files: tuple[Upload, ...] = ()
+    open_question: str | None = None
 
 
 @dataclass(frozen=True)
@@ -295,4 +298,4 @@ class Decision:
     # that mentions nobody
     count: str | None = None
     count_p: float | None = None
-    open_question: float | None = None
+    open_question_grading: float | None = None

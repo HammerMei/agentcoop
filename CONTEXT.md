@@ -32,6 +32,10 @@ _Avoid_: persona (for the entry — the persona is the agent's instruction file)
 An agent's presence on one chat server: the connector (the server account), the agent, and the `rooms:` rules that bind them. An agent has at most one bot per server; the same agent on Mattermost and Rocket.Chat is two bots.
 _Avoid_: account (that is only the connector's half), agent (for the whole triple)
 
+**open question**:
+A post an agent sends with no recipient because it does not know which room member can answer, with its reason for naming nobody (`coop send --open-question "<why>"`, the reply field `open_question`). The reason is recorded on the trace and not posted; the classifier picks who answers. It is the one text a room accepts without `to`, and it is not the reply a must-reply thread is owed. The classifier's own reading of whether a post is one is `open_question_grading`, a probability.
+_Avoid_: broadcast, room-wide post, `all` (no longer a recipient an agent may name)
+
 **role**:
 The label on a delivered post's author: `owner`, `guest` or `agent`. `agent` is any bot in the room's roster; an author the configuration does not list is a `guest`. A label, never a permission: the gateway enforces nothing by it.
 _Avoid_: anonymous (no longer a role), permission level

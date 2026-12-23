@@ -88,7 +88,7 @@ OPEN_QUESTION = ("Is the new post an open question or a call for help from an au
                  "can answer it, put to the room so that whoever can will answer? Yes for a question or request with no "
                  "one named. No for a report, a status update, an acknowledgement, an opinion or an addition; and no if "
                  "the post names the person it is for.")
-OPEN_QUESTION_KEY = "open_question"
+OPEN_QUESTION_KEY = "open_question_grading"
 
 
 @dataclass(frozen=True)
@@ -105,7 +105,7 @@ class JevAnswer:
     error: str | None = None
     count: str | None = None
     count_p: float | None = None
-    open_question: float | None = None
+    open_question_grading: float | None = None
 
 
 class JevClassifier:
@@ -156,7 +156,7 @@ class JevClassifier:
         decision = decision_from_probabilities(answer.probabilities, self.threshold)
         return ClassifierResult(decision=replace(decision, model=answer.served, take_turns=answer.take_turns,
                                                  count=answer.count, count_p=answer.count_p,
-                                                 open_question=answer.open_question))
+                                                 open_question_grading=answer.open_question_grading))
 
     async def probabilities(self, request: ClassifierRequest) -> JevAnswer:
         """One call, as a :class:`JevAnswer`."""
@@ -193,7 +193,7 @@ class JevClassifier:
         served = document.get("model")  # the versioned id behind an alias such as jev-latest, for the trace
         count, count_p = _count(answers.get(COUNT_KEY))
         return JevAnswer(probabilities, served if isinstance(served, str) else None, take_turns,
-                         count=count, count_p=count_p, open_question=_open_question(answers.get(OPEN_QUESTION_KEY)))
+                         count=count, count_p=count_p, open_question_grading=_open_question(answers.get(OPEN_QUESTION_KEY)))
 
     def _redacted(self, text: str) -> str:
         """An error's text with the key cut out, before it reaches a trace or a log."""

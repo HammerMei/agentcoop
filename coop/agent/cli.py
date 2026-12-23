@@ -2,7 +2,7 @@
 
 ```
 coop read  (--wake W | --room R [--after ID | --last N])
-coop send  (--wake W | --unsolicited) [--room R | --thread T] [--to a,b] [--control mute=a,b] [--attach PATH]... [TEXT]
+coop send  (--wake W | --unsolicited) [--room R | --thread T] [--to a,b | --open-question WHY] [--control mute=a,b] [--attach PATH]... [TEXT]
 coop done  --wake W [--answered T1,T2] [--failed REASON] [--misrouted WHY]
 coop bio   --file bio.md
 coop rooms
@@ -193,7 +193,11 @@ def parser(config: Path | None = None) -> argparse.ArgumentParser:
     place = send.add_mutually_exclusive_group()
     place.add_argument("--room", metavar="R", help="a new top-level post in room R")
     place.add_argument("--thread", metavar="T", help="a reply in thread T")
-    send.add_argument("--to", metavar="a,b", help="who the reply is for")
+    whom = send.add_mutually_exclusive_group()
+    whom.add_argument("--to", metavar="a,b", help="who the reply is for")
+    whom.add_argument("--open-question", metavar="WHY", dest="open_question",
+                      help="instead of --to, for a question you do not know whom to ask: why you name nobody "
+                           "(recorded for the operator, not posted)")
     send.add_argument("--attach", action="append", default=[], type=Path, metavar="PATH",
                       help="post this file, the text as its caption; repeat for several")
     send.add_argument("--control", action="append", default=[], metavar="mute=a,b",
@@ -287,6 +291,17 @@ async def cmd_read(doorbell: HttpDoorbell, args) -> int:
     return 0
 
 
+def _open_question(why: str | None, text: str | None) -> str | None:
+    """``--open-question``'s reason, checked: it says something, and it comes with the question."""
+    if why is None:
+        return None
+    if not why.strip():
+        usage_error("send --open-question: say why you name nobody")
+    if text is None:
+        usage_error("send --open-question: the question is the text")
+    return why.strip()
+
+
 async def cmd_send(doorbell: HttpDoorbell, args) -> int:
     text = sys.stdin.read() if args.text == "-" else args.text
     text = text.strip() if text else None
@@ -296,8 +311,9 @@ async def cmd_send(doorbell: HttpDoorbell, args) -> int:
     for path in args.attach:
         if not path.is_file():
             usage_error(f"send --attach: no file {path}")
-    if text is not None and not args.to:
-        usage_error("send: text needs --to")
+    why = _open_question(args.open_question, text)
+    if text is not None and not args.to and why is None:
+        usage_error("send: text needs --to (or --open-question WHY, for a question you do not know whom to ask)")
     if args.to and any("<" in n or ">" in n or " " in n for n in names(args.to)):
         usage_error("send --to: fill in the placeholder with a username")  # a copied `<username of who you answer>`
     if args.unsolicited and args.room is None and args.thread is None:
@@ -305,7 +321,8 @@ async def cmd_send(doorbell: HttpDoorbell, args) -> int:
     # --room is a new top-level post there (its own thread); --thread a reply; a wake's
     # send with neither goes to the wake's starting thread, which the gateway fills in
     reply = Reply(thread=args.thread, to=names(args.to) if args.to else None, text=text, control=control,
-                  wake_id=None if args.unsolicited else args.wake, files=tuple(upload_of(p) for p in args.attach))
+                  wake_id=None if args.unsolicited else args.wake, files=tuple(upload_of(p) for p in args.attach),
+                  open_question=why)
     sent = await doorbell.send(reply, room=args.room)
     for broken in sent.warnings:
         # the room does not enforce: posted, counted, and said (design §3.5)
