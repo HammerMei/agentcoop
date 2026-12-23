@@ -288,7 +288,10 @@ question per bot; the gateway adds the bots over its threshold. The same call
 asks one more question of the post itself: whether the bots that answer should
 take turns rather than answer at once. The answer is recorded on the decision
 (`take_turns`) and not acted on; it is the data for deciding a parallel versus
-sequential wake.
+sequential wake. Two more answers are recorded the same way: how many bots the
+post asks to answer it (`count`), and, for a bot's post that mentions nobody,
+whether it is an open question from an author who does not know whom to ask
+(`open_question`).
 
 #### One call per post per gateway
 

@@ -354,7 +354,7 @@ async def test_classify_rebuilds_the_request_for_a_held_post_and_scores_the_addr
     assert later.text not in data["state"]  # the thread as it stood before the post, not as it stands now
     assert data["probabilities"] == {"a_bot": 0.93, "b_bot": 0.57, "x_bot": 0.12} and data["served"] == "jev-1.14.0"
     assert data["would_add"] == ["b_bot"]  # a_bot is addressed: it replies anyway, whatever its score
-    assert calls == [("fake:team", None, True)] and set(stub.requests[-1]["questions"]) == {"speak_a_bot", "speak_b_bot", "speak_x_bot", "take_turns"}
+    assert calls == [("fake:team", None, True)] and set(stub.requests[-1]["questions"]) == {"speak_a_bot", "speak_b_bot", "speak_x_bot", "take_turns", "count"}
     again = await send_command(control.socket_path, {"cmd": "classify", "room": "fake:team", "post": post.id,
                                                       "model": "jev-1.16.0", "ask_addressed": False})
     assert again["data"]["model"] == "jev-1.16.0" and "a_bot" not in again["data"]["probabilities"]
@@ -422,8 +422,9 @@ async def test_the_cli_prints_the_state_then_every_bot_scored_highest_first(jev_
     out = capsys.readouterr().out.splitlines()
     assert out[0] == f"# the state the classifier sees for post {post.id} by H in thread {post.id}"
     assert any(line.startswith("New post:") for line in out)
-    assert out[-4:-1] == ["  a_bot            0.93  addressed: replies anyway",
+    assert out[-5:-2] == ["  a_bot            0.93  addressed: replies anyway",
                           "  b_bot            0.57  add",
                           "  x_bot            0.12  -"]
     assert "model jev-latest (served jev-1.14.0)  threshold 0.5" in out
-    assert out[-1] == "take turns rather than answer at once: p=0.50  (recorded, not acted on)"
+    assert out[-2:] == ["take turns rather than answer at once: p=0.50  (recorded, not acted on)",
+                        "bots the post asks to answer it: one (p=0.98)  (recorded, not acted on)"]

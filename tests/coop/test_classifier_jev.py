@@ -10,14 +10,17 @@ import httpx
 import pytest
 
 from coop.room.classifier import Person
-from coop.room.classifier_jev import JevClassifier, decision_from_probabilities
+from coop.room.classifier_jev import COUNT_OPTIONS, JevClassifier, decision_from_probabilities
 from coop.room.model import Decision, Member
 from tests.coop.helpers import JevStub, Sandbox, classifier_request, members
 
 
-def request(addressed=(), author="H"):
+def request(addressed=(), author="H", **post):
     return classifier_request(addressed=addressed, author=author, agents=[m for m in members() if m.role == "bot"],
-                              people=(Person(Member("H", "owner", "Hank"), ("a",)),))
+                              people=(Person(Member("H", "owner", "Hank"), ("a",)),), **post)
+
+
+SHADOW = {"take_turns", "count"}  # the questions about the post itself that every call carries
 
 
 async def test_ask_addressed_puts_the_addressed_bots_in_the_questions_too_for_the_debug_command():
@@ -25,7 +28,7 @@ async def test_ask_addressed_puts_the_addressed_bots_in_the_questions_too_for_th
     classifier = JevClassifier("key-1", "team", transport=stub.transport, ask_addressed=True)
     answer = await classifier.probabilities(request(addressed=("a",)))
     assert answer.error is None and answer.served == "jev-1.14.0" and answer.probabilities == {"a": 0.95, "b": 0.4, "c": 0.0}
-    assert set(stub.requests[0]["questions"]) == {"speak_a", "speak_b", "speak_c", "take_turns"}
+    assert set(stub.requests[0]["questions"]) == {"speak_a", "speak_b", "speak_c"} | SHADOW
 
 
 async def test_the_take_turns_question_rides_the_same_call_and_lands_on_the_decision_and_the_trace():
@@ -47,14 +50,96 @@ async def test_the_take_turns_question_rides_the_same_call_and_lands_on_the_deci
     assert sb.trace.last("classifier_decision", post=second.id).take_turns == 0.12
 
 
+async def test_the_count_question_rides_the_same_call_as_a_choice_and_lands_on_the_decision_and_the_trace():
+    """A shadow field: how many bots the post asks to answer it, recorded, never acted on."""
+    stub = JevStub({"b": 0.9, "c": 0.8}, count="two", count_p=0.974)
+    classifier = JevClassifier("key-1", "team", transport=stub.transport)
+    result = await classifier.classify(request(addressed=("a",)))
+    question = stub.requests[0]["questions"]["count"]
+    assert question["type"] == "choice" and question["instructions"].startswith("How many bots does the new post ask")
+    assert list(question["criteria"]) == ["none", "one", "two", "three", "four_or_more", "all"] == list(COUNT_OPTIONS)
+    assert (result.decision.count, result.decision.count_p) == ("two", 0.974)
+    assert result.decision.add == ("b", "c") and "count" not in result.decision.reasons  # the picks are the threshold's
+    sb = Sandbox(classifier=classifier)
+    post = await sb.human("@a and b, what do you two think?")
+    await sb.run(1)
+    event = sb.trace.last("classifier_decision", post=post.id)
+    assert (event.count, event.count_p) == ("two", 0.97)  # two decimals, as the reasons keep
+
+
+async def test_the_open_question_is_asked_only_of_a_bots_post_that_mentions_nobody():
+    """A shadow field for the post a bot writes when it does not know whom to ask."""
+    stub = JevStub({"b": 0.9}, open_question=0.966)
+    classifier = JevClassifier("key-1", "team", transport=stub.transport)
+    result = await classifier.classify(request(author="a", kind="bot"))
+    question = stub.requests[-1]["questions"]["open_question"]
+    assert question["type"] == "noul" and "does not know which room member" in question["instructions"]
+    assert result.decision.open_question == 0.966 and result.decision.add == ("b",)
+    for not_asked in (request(),  # a person's post
+                      request(author="a", kind="bot", addressed=("b",)),  # a bot's post to a bot
+                      request(author="a", kind="bot", mentions=("H",)),  # a bot's post to a person
+                      request(author="a", kind="bot", mentions=("all",))):  # a bot's post to the room
+        result = await classifier.classify(not_asked)
+        assert "open_question" not in stub.requests[-1]["questions"] and result.decision.open_question is None
+    sb = Sandbox(classifier=classifier)
+    post = await sb.post("a", "does anyone know how the deploy is triggered?")
+    await sb.run(1)
+    assert sb.trace.last("classifier_decision", post=post.id).open_question == 0.97
+    post = await sb.human("does anyone know how the deploy is triggered?")
+    await sb.run(1)
+    assert not hasattr(sb.trace.last("classifier_decision", post=post.id), "open_question")
+
+
+@pytest.mark.parametrize("answers", [
+    {"count": {"type": "choice", "choice": "seven", "confidence": 0.9, "probabilities": {"seven": 0.9}}},  # not an option sent
+    {"count": {"type": "choice", "choice": "two", "confidence": 0.9, "probabilities": {"two": 1.7}}},
+    {"count": {"type": "choice", "choice": "two"}},
+    {"count": {"type": "choice", "choice": ["two"], "probabilities": {}}},
+    {"count": "two"},
+    {"count": None},
+    {"open_question": {"type": "noul", "noul": "yes"}},
+    {"open_question": {"type": "noul"}},
+    {"open_question": None},
+])
+async def test_a_shadow_answer_that_cannot_be_read_is_left_out_and_the_picks_are_what_they_were(answers):
+    """Nothing acts on the count or the open question, so neither may fail the call: a
+    failed call is retried and then falls back, and the fallback wakes other bots."""
+    asked = request(author="a", kind="bot")
+    good = await JevClassifier("k", "team", transport=JevStub({"b": 0.9, "c": 0.2}).transport).classify(asked)
+    result = await JevClassifier("k", "team", transport=JevStub({"b": 0.9, "c": 0.2}, answers=answers).transport).classify(asked)
+    assert not result.failed and result.decision.add == good.decision.add == ("b",)
+    assert result.decision.reasons == good.decision.reasons
+    if "count" in answers:
+        assert (result.decision.count, result.decision.count_p) == (None, None) and result.decision.open_question == 0.5
+    else:
+        assert result.decision.open_question is None and result.decision.count == "one"
+
+
+async def test_a_jev_that_answers_neither_shadow_question_still_decides():
+    """An older model, or a proxy that drops what it does not know: the fields are absent
+    from the trace and the picks are made."""
+    class OnlyNoul(JevStub):
+        def handle(self, http_request):
+            response = super().handle(http_request)
+            document = response.json()
+            document["answers"] = {q: a for q, a in document["answers"].items() if q.startswith("speak_")}
+            return httpx.Response(200, json=document)
+
+    sb = Sandbox(classifier=JevClassifier("k", "team", transport=OnlyNoul({"b": 0.8}).transport))
+    post = await sb.post("a", "does anyone know how the deploy is triggered?")
+    await sb.run(1)
+    event = sb.trace.last("classifier_decision", post=post.id)
+    assert event.add == ["b"] and not any(hasattr(event, f) for f in ("take_turns", "count", "count_p", "open_question"))
+
+
 async def test_one_yes_no_question_per_unaddressed_bot_with_the_state_and_the_model_and_the_key_in_the_header():
     stub = JevStub({"b": 0.91, "c": 0.12})
     classifier = JevClassifier("key-1", "team", model="jev-1.14.0", threshold=0.6, transport=stub.transport)
     result = await classifier.classify(request(addressed=("a",)))
     assert result.decision == Decision(add=("b",), reasons={"b": "p(add or revise)=0.91", "c": "p(add or revise)=0.12"},
-                                       model="jev-1.14.0", take_turns=0.5) and result.latency == 0  # the served id, not the alias asked for
+                                       model="jev-1.14.0", take_turns=0.5, count="one", count_p=0.98) and result.latency == 0  # the served id, not the alias asked for
     [body] = stub.requests
-    assert set(body["questions"]) == {"speak_b", "speak_c", "take_turns"} and body["model"] == "jev-1.14.0"
+    assert set(body["questions"]) == {"speak_b", "speak_c"} | SHADOW and body["model"] == "jev-1.14.0"
     assert body["questions"]["speak_b"]["type"] == "noul" and "b profile" in body["questions"]["speak_b"]["instructions"]
     assert body["state"].startswith("You choose which bots should answer a new post in chat room #team")
     assert "People in the room:\n- H (display name 'Hank'): owner of a\n" in body["state"]  # the people leave with the state
@@ -66,8 +151,9 @@ async def test_the_posts_author_is_not_asked_about_and_nobody_to_ask_means_no_ca
     stub = JevStub({"a": 0.99, "b": 0.99})
     classifier = JevClassifier("k", transport=stub.transport)
     result = await classifier.classify(request(author="a", addressed=("b",)))
-    assert result.decision == Decision(reasons={"c": "p(add or revise)=0.00"}, model="jev-1.14.0", take_turns=0.5)  # c answered 0: asked, not added
-    assert set(stub.requests[0]["questions"]) == {"speak_c", "take_turns"}
+    assert result.decision == Decision(reasons={"c": "p(add or revise)=0.00"}, model="jev-1.14.0", take_turns=0.5,
+                                       count="one", count_p=0.98)  # c answered 0: asked, not added
+    assert set(stub.requests[0]["questions"]) == {"speak_c"} | SHADOW
     result = await classifier.classify(request(author="a", addressed=("b", "c")))
     assert result.decision == Decision() and len(stub.requests) == 1
 
@@ -136,4 +222,4 @@ async def test_the_core_wakes_the_bots_jev_picks_and_the_trace_carries_the_proba
     reasons = sb.trace.last("classifier_decision", post="p1").reasons
     assert reasons["b"] == "p(add or revise)=0.80" and set(reasons) == {"a", "b", "c"}  # the ones not added say why too
     assert sb.trace.last("turn_start", bot="b") is not None
-    assert set(stub.requests[0]["questions"]) == {"speak_a", "speak_b", "speak_c", "take_turns"}
+    assert set(stub.requests[0]["questions"]) == {"speak_a", "speak_b", "speak_c"} | SHADOW

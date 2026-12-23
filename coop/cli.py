@@ -291,8 +291,14 @@ def cmd_debug_classify(args) -> int:
         print(f"  {bot:<16} {p:.2f}  {verdict}")
     if not data["probabilities"]:
         print("  (nobody to ask)")
-    elif data.get("take_turns") is not None:
+        return 0
+    if data.get("take_turns") is not None:
         print(f"take turns rather than answer at once: p={data['take_turns']:.2f}  (recorded, not acted on)")
+    if data.get("count") is not None:
+        print(f"bots the post asks to answer it: {data['count']} (p={data['count_p']:.2f})  (recorded, not acted on)")
+    if data.get("open_question") is not None:
+        print(f"an open question from an author who does not know whom to ask: p={data['open_question']:.2f}  "
+              "(recorded, not acted on)")
     return 0
 
 

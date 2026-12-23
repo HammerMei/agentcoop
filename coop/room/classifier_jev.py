@@ -15,6 +15,11 @@ Verified against the live API on 2026-12-02 (``jev eval --raw``): the body is
 a question id may contain ``.`` and ``-``, so usernames serve as ids. The error bodies
 are ``[unverified]``: only the status code and reason are read, and nothing the server
 or the transport says is reported with the key in it.
+
+A ``choice`` question rides the same call as the ``noul`` ones. Verified against the live
+API on 2026-12-23 (``jev eval --raw``, jev-1.16.0): it is sent as ``{"type": "choice",
+"instructions", "criteria": {<option>: <description>}}`` and answered with ``{"type":
+"choice", "choice": "two", "confidence": 0.96, "probabilities": {<option>: 0.97, …}}``.
 """
 
 from __future__ import annotations
@@ -56,18 +61,51 @@ TAKE_TURNS = ("Should the bots answering this post take turns rather than answer
               "asks for independent answers on purpose (\"restart your own servers\", \"which option do you "
               "vote for?\", \"did you reboot?\", \"each of you tell me independently why the market fell\").")
 TAKE_TURNS_KEY = "take_turns"
+# Two more shadow fields, recorded on the decision and never acted on. The count: how many
+# bots the post asks to answer it, as a ``choice``. Tested on jev-1.16.0 with these texts
+# before it went in: 12/12 on posts that say a number or name several bots, ``one`` on
+# 32/32 that say neither, and ``none`` on 55/55 real replies from a bot to a person.
+# Without ``none`` those replies came back ``one``.
+COUNT = ("How many bots does the new post ask to answer it? Count only what the post itself says: a number it gives "
+         "(\"two of you\", \"three opinions from different bots\"), or the bots it asks by name, whether by @mention, "
+         "username, nickname or name. A bot that is only mentioned or quoted, not asked, does not count. "
+         "If the post gives neither, explicitly or implicitly, the answer is one.")
+COUNT_OPTIONS = {  # Jev keeps the order the options are written in
+    "none": "The post asks no bot: it is a reply, a report or an acknowledgement written to a person, or to a bot "
+            "only to inform it, and it puts no question or request to any bot.",
+    "one": "The default. One bot answering is enough: the post gives no number and asks at most one bot by name. A "
+           "question to the room (\"does anyone know\", \"who can help\"), a remark, a link or a statement is one.",
+    "two": "The post asks two bots: it says two, or it asks exactly two bots by name.",
+    "three": "The post asks three bots: it says three, or it asks exactly three bots by name.",
+    "four_or_more": "The post asks four or more bots, by number or by naming them, but not everyone.",
+    "all": "The post asks every bot in the room, each for its own answer (\"everyone\", \"each of you\", \"all report\").",
+}
+COUNT_KEY = "count"
+# The open question: asked only of a bot's post that mentions nobody, the post a bot writes
+# when it does not know whom to ask. Tested on jev-1.16.0: 24/24 such questions at 0.74 or
+# above, 10/10 reports, acknowledgements and named questions at 0.01 or below.
+OPEN_QUESTION = ("Is the new post an open question or a call for help from an author who does not know which room member "
+                 "can answer it, put to the room so that whoever can will answer? Yes for a question or request with no "
+                 "one named. No for a report, a status update, an acknowledgement, an opinion or an addition; and no if "
+                 "the post names the person it is for.")
+OPEN_QUESTION_KEY = "open_question"
 
 
 @dataclass(frozen=True)
 class JevAnswer:
     """One ``/v1/systemone`` call: ``probabilities`` by bot (``None`` when there was nobody
-    to ask, so no call was made), the model id served, the take-turns probability, or
-    ``error`` when the call failed."""
+    to ask, so no call was made), the model id served, the take-turns probability, the
+    count option chosen with its probability, the open-question probability, or ``error``
+    when the call failed. The count and the open question are ``None`` when they were not
+    asked or their answer could not be read."""
 
     probabilities: dict[str, float] | None = None
     served: str | None = None
     take_turns: float | None = None
     error: str | None = None
+    count: str | None = None
+    count_p: float | None = None
+    open_question: float | None = None
 
 
 class JevClassifier:
@@ -91,8 +129,9 @@ class JevClassifier:
 
     def request_body(self, request: ClassifierRequest) -> dict:
         """One ``noul`` per bot that is not addressed and did not write the post: the
-        addressed ones speak anyway (5.1), so a question about them buys nothing. Plus the
-        take-turns question, on the same state, when there is anyone to ask at all."""
+        addressed ones speak anyway (5.1), so a question about them buys nothing. Plus, on
+        the same state and when there is anyone to ask at all: the take-turns question, the
+        count, and the open question when a bot wrote the post and it mentions nobody."""
         questions = {
             f"speak_{m.username}": {"type": "noul",
                                     "instructions": QUESTION.format(username=m.username, profile=m.profile or "no profile")}
@@ -101,6 +140,9 @@ class JevClassifier:
         }
         if questions:
             questions[TAKE_TURNS_KEY] = {"type": "noul", "instructions": TAKE_TURNS}
+            questions[COUNT_KEY] = {"type": "choice", "instructions": COUNT, "criteria": COUNT_OPTIONS}
+            if request.post.kind == "bot" and not request.post.mentions:
+                questions[OPEN_QUESTION_KEY] = {"type": "noul", "instructions": OPEN_QUESTION}
         return {"state": render_classifier_state(request, self.room), "model": self.model, "questions": questions}
 
     async def classify(self, request: ClassifierRequest) -> ClassifierResult:
@@ -112,7 +154,9 @@ class JevClassifier:
         # ``latency`` stays 0: the wall-clock time has passed, and the core delays the
         # result by what is reported (a scripted classifier's simulated seconds)
         decision = decision_from_probabilities(answer.probabilities, self.threshold)
-        return ClassifierResult(decision=replace(decision, model=answer.served, take_turns=answer.take_turns))
+        return ClassifierResult(decision=replace(decision, model=answer.served, take_turns=answer.take_turns,
+                                                 count=answer.count, count_p=answer.count_p,
+                                                 open_question=answer.open_question))
 
     async def probabilities(self, request: ClassifierRequest) -> JevAnswer:
         """One call, as a :class:`JevAnswer`."""
@@ -147,7 +191,9 @@ class JevClassifier:
             return JevAnswer(error=f"jev: unparseable answer: {type(exc).__name__}: {self._redacted(str(exc))}")
         logger.debug("%s: jev answered in %.1fs", self.room, time.monotonic() - started)
         served = document.get("model")  # the versioned id behind an alias such as jev-latest, for the trace
-        return JevAnswer(probabilities, served if isinstance(served, str) else None, take_turns)
+        count, count_p = _count(answers.get(COUNT_KEY))
+        return JevAnswer(probabilities, served if isinstance(served, str) else None, take_turns,
+                         count=count, count_p=count_p, open_question=_open_question(answers.get(OPEN_QUESTION_KEY)))
 
     def _redacted(self, text: str) -> str:
         """An error's text with the key cut out, before it reaches a trace or a log."""
@@ -160,6 +206,29 @@ def _probability(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
         raise ValueError(f"noul {value!r} is not a probability")
     return float(value)
+
+
+def _count(answer: object) -> tuple[str | None, float | None]:
+    """The count option chosen and its probability, or ``(None, None)`` for an answer that
+    is missing or not one of the options sent. Nothing acts on the count, so an answer
+    that cannot be read costs the trace a field and never the decision: raising here would
+    send the post to the retry and the fallback, and change who is woken."""
+    try:
+        choice = answer["choice"]
+        if choice not in COUNT_OPTIONS:
+            return None, None
+        return choice, _probability(answer["probabilities"][choice])
+    except (KeyError, TypeError, ValueError):
+        return None, None
+
+
+def _open_question(answer: object) -> float | None:
+    """The open-question probability, or ``None`` for a missing or unreadable answer, for
+    the reason :func:`_count` gives."""
+    try:
+        return _probability(answer["noul"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def decision_from_probabilities(probabilities: dict[str, float], threshold: float) -> Decision:
