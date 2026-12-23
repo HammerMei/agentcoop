@@ -171,7 +171,22 @@ entry under `[Unreleased]` in `CHANGELOG.md`.
 5. **PR title** — short imperative summary, e.g. `feat(connector): add Slack connector`
 6. **PR description** — open with one sentence saying what the change is (the reviewer
    measures scope against it), then explain *why*, not just *what*; link related issues
-7. **CHANGELOG** — add an entry under `[Unreleased]` for anything a user or operator
+7. **Documentation** — every change leaves the documents true. Before you push, search
+   the whole repo for what the change touched (a flag, a field, an option it removed, a
+   sentence in the rules), not only the files in your diff: a document the change made
+   false is usually one it did not open. The places to check:
+   - `README.md` and `INSTALL.md`
+   - `CONTEXT.md` — a new concept gets a glossary entry
+   - `docs/agent-integration.md` — the turn's steps, the API fields, the must-have
+     table, the sample output
+   - `docs/design/` — the statements the change makes false
+   - `coop/rules.md` — bump `RULES_VERSION` with any change to it
+   - the `--help` text of the commands, and module docstrings that describe behaviour
+   - an adapter's own `README.md` and prompt templates under `adapters/<name>/`
+
+   In the PR description, say which documents you changed, and name any you left for
+   another PR and why.
+8. **CHANGELOG** — add an entry under `[Unreleased]` for anything a user or operator
    would notice
 
 CI runs `ruff` and `pytest` on Ubuntu and macOS across Python 3.12 and 3.13.  All checks
