@@ -841,8 +841,8 @@ class RoomCore:
             extra["take_turns"] = round(decision.take_turns, 2)
         if decision.count is not None:
             extra["count"], extra["count_p"] = decision.count, round(decision.count_p, 2)
-        if decision.open_question is not None:
-            extra["open_question"] = round(decision.open_question, 2)
+        if decision.open_question_grading is not None:
+            extra["open_question_grading"] = round(decision.open_question_grading, 2)
         self.trace.add(self.now(), "classifier_decision", gateway=self.name, room=self.room, post=post.id,
                        add=list(decision.add), remove=list(decision.remove), fallback=decision.fallback,
                        reasons=dict(decision.reasons), **extra)

@@ -69,38 +69,38 @@ async def test_the_count_question_rides_the_same_call_as_a_choice_and_lands_on_t
 
 async def test_the_open_question_is_asked_only_of_a_bots_post_that_mentions_nobody():
     """A shadow field for the post a bot writes when it does not know whom to ask."""
-    stub = JevStub({"b": 0.9}, open_question=0.966)
+    stub = JevStub({"b": 0.9}, open_question_grading=0.966)
     classifier = JevClassifier("key-1", "team", transport=stub.transport)
     result = await classifier.classify(request(author="a", kind="bot"))
-    question = stub.requests[-1]["questions"]["open_question"]
+    question = stub.requests[-1]["questions"]["open_question_grading"]
     assert question["type"] == "noul" and "does not know which room member" in question["instructions"]
-    assert result.decision.open_question == 0.966 and result.decision.add == ("b",)
+    assert result.decision.open_question_grading == 0.966 and result.decision.add == ("b",)
     for not_asked in (request(),  # a person's post
                       request(author="a", kind="bot", addressed=("b",)),  # a bot's post to a bot
                       request(author="a", kind="bot", mentions=("H",)),  # a bot's post to a person
                       request(author="a", kind="bot", mentions=("all",))):  # a bot's post to the room
         result = await classifier.classify(not_asked)
-        assert "open_question" not in stub.requests[-1]["questions"] and result.decision.open_question is None
+        assert "open_question_grading" not in stub.requests[-1]["questions"] and result.decision.open_question_grading is None
     sb = Sandbox(classifier=classifier)
     post = await sb.post("a", "does anyone know how the deploy is triggered?")
     await sb.run(1)
-    assert sb.trace.last("classifier_decision", post=post.id).open_question == 0.97
+    assert sb.trace.last("classifier_decision", post=post.id).open_question_grading == 0.97
     post = await sb.human("does anyone know how the deploy is triggered?")
     await sb.run(1)
-    assert not hasattr(sb.trace.last("classifier_decision", post=post.id), "open_question")
+    assert not hasattr(sb.trace.last("classifier_decision", post=post.id), "open_question_grading")
 
 
 async def test_an_open_question_sent_through_the_gateway_is_asked_the_open_question_and_both_meet_on_the_post():
     """The agent's reason is on the ``send`` trace, Jev's reading of the post on the
     ``classifier_decision`` trace, and the post id joins them: a reason given for a post
     that does not read as an open question is the misuse an operator looks for."""
-    stub = JevStub({"b": 0.9}, open_question=0.03)
+    stub = JevStub({"b": 0.9}, open_question_grading=0.03)
     sb = Sandbox(classifier=JevClassifier("k", "team", transport=stub.transport), attach_agent=False)
     sent = await sb.gw.send("a", Reply(None, text="the deploy is done", open_question="not sure who cares"))
     await sb.run(1)
-    assert "open_question" in stub.requests[-1]["questions"]
+    assert "open_question_grading" in stub.requests[-1]["questions"]
     assert sb.trace.last("send", bot="a").open_question == "not sure who cares"
-    assert sb.trace.last("classifier_decision", post=sent.post.id).open_question == 0.03
+    assert sb.trace.last("classifier_decision", post=sent.post.id).open_question_grading == 0.03
 
 
 @pytest.mark.parametrize("answers", [
@@ -110,9 +110,9 @@ async def test_an_open_question_sent_through_the_gateway_is_asked_the_open_quest
     {"count": {"type": "choice", "choice": ["two"], "probabilities": {}}},
     {"count": "two"},
     {"count": None},
-    {"open_question": {"type": "noul", "noul": "yes"}},
-    {"open_question": {"type": "noul"}},
-    {"open_question": None},
+    {"open_question_grading": {"type": "noul", "noul": "yes"}},
+    {"open_question_grading": {"type": "noul"}},
+    {"open_question_grading": None},
 ])
 async def test_a_shadow_answer_that_cannot_be_read_is_left_out_and_the_picks_are_what_they_were(answers):
     """Nothing acts on the count or the open question, so neither may fail the call: a
@@ -123,9 +123,9 @@ async def test_a_shadow_answer_that_cannot_be_read_is_left_out_and_the_picks_are
     assert not result.failed and result.decision.add == good.decision.add == ("b",)
     assert result.decision.reasons == good.decision.reasons
     if "count" in answers:
-        assert (result.decision.count, result.decision.count_p) == (None, None) and result.decision.open_question == 0.5
+        assert (result.decision.count, result.decision.count_p) == (None, None) and result.decision.open_question_grading == 0.5
     else:
-        assert result.decision.open_question is None and result.decision.count == "one"
+        assert result.decision.open_question_grading is None and result.decision.count == "one"
 
 
 async def test_a_jev_that_answers_neither_shadow_question_still_decides():
@@ -142,7 +142,7 @@ async def test_a_jev_that_answers_neither_shadow_question_still_decides():
     post = await sb.post("a", "does anyone know how the deploy is triggered?")
     await sb.run(1)
     event = sb.trace.last("classifier_decision", post=post.id)
-    assert event.add == ["b"] and not any(hasattr(event, f) for f in ("take_turns", "count", "count_p", "open_question"))
+    assert event.add == ["b"] and not any(hasattr(event, f) for f in ("take_turns", "count", "count_p", "open_question_grading"))
 
 
 async def test_one_yes_no_question_per_unaddressed_bot_with_the_state_and_the_model_and_the_key_in_the_header():

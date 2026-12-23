@@ -430,12 +430,12 @@ class JevStub:
 
     def __init__(self, probabilities: dict[str, float] | None = None, status: int = 200,
                  body: bytes | None = None, take_turns: float = 0.5, count: str = "one", count_p: float = 0.98,
-                 open_question: float = 0.5, answers: dict[str, object] | None = None) -> None:
+                 open_question_grading: float = 0.5, answers: dict[str, object] | None = None) -> None:
         self.probabilities = probabilities or {}
         self.take_turns = take_turns
         self.count = count
         self.count_p = count_p
-        self.open_question = open_question
+        self.open_question_grading = open_question_grading
         self.answers = answers or {}
         self.status = status
         self.body = body
@@ -462,7 +462,7 @@ class JevStub:
             probabilities[next(o for o in probabilities if o != self.count)] = round(1 - self.count_p, 6)
             probabilities[self.count] = self.count_p
             return {"type": "choice", "choice": self.count, "confidence": self.count_p, "probabilities": probabilities}
-        named = {"take_turns": self.take_turns, "open_question": self.open_question}
+        named = {"take_turns": self.take_turns, "open_question_grading": self.open_question_grading}
         return {"type": "noul", "noul": named[q] if q in named else self.probabilities.get(q[len("speak_"):], 0.0)}
 
     @property

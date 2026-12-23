@@ -298,4 +298,4 @@ class Decision:
     # that mentions nobody
     count: str | None = None
     count_p: float | None = None
-    open_question: float | None = None
+    open_question_grading: float | None = None

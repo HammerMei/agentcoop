@@ -305,8 +305,8 @@ def _classifier(fields: dict) -> str:
         out += f"  count={fields['count']}"
         if fields.get("count_p") is not None:
             out += f" ({float(fields['count_p']):.2f})"
-    if fields.get("open_question") is not None:
-        out += f"  open_question={float(fields['open_question']):.2f}"
+    if fields.get("open_question_grading") is not None:
+        out += f"  open_question_grading={float(fields['open_question_grading']):.2f}"
     return out
 
 
