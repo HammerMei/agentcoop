@@ -159,7 +159,9 @@ woken. Two files close that hole:
      and do not try to enable linger on a host with no user
      manager). Enabled but not active is a unit that died, for
      example on exit 78 or 2; active but not enabled is a poller
-     nothing will start again. Neither check says anything about
+     that will not start itself at the next boot, though the
+     healthcheck re-enables and starts it once it finds it
+     inactive. Neither check says anything about
      the next VM replacement, which wipes `/etc` enabled or not:
      that is the healthcheck's job, checked next. `journalctl -u
      muse-coop-poller -n 50` shows why a dead unit stopped.
@@ -186,10 +188,13 @@ woken. Two files close that hole:
      succeeds, and `muse-coop status` through the wrapper then
      shows `pending turns: (none)`.
    - **It survives a restart:** restart the VM once if you can.
-     This is a healthcheck recovery, not a boot self-start: the
-     replacement wipes the unit out of `/etc`, so nothing starts
-     the poller at boot, and it returns only when the healthcheck
-     hook next polls and reinstalls the unit. Expect a gap
+     Every Hatch restart measured so far has been a replacement
+     that wipes the unit out of `/etc`, so this is a healthcheck
+     recovery, not a boot self-start: nothing starts the poller
+     at boot, and it returns only when the healthcheck hook next
+     polls and reinstalls the unit. (A restart that preserves
+     `/etc` would instead boot-start the enabled unit; that case
+     has not been observed on Hatch.) Expect a gap
      between boot and recovery, sized by when the hooks start
      polling plus the healthcheck's 120-second interval, and
      report the gap as measured rather than claiming the poller

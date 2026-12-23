@@ -97,12 +97,14 @@ worked:
 2. @mention the agent in one of those rooms: it replies in thread,
    from its own account, without you relaying anything.
 3. Restart the VM once: the poller comes back without manual
-   repair and the agent answers the next @mention. On a Hatch VM
-   that recovery is not a boot self-start: a VM replacement wipes
-   the system unit out of `/etc`, and the healthcheck hook
-   reinstalls it only once the hooks are polling again, so a gap
-   between boot and recovery is expected and its length is the
-   hook's, not systemd's.
+   repair and the agent answers the next @mention. On a Hatch VM,
+   every restart measured so far has been a replacement that
+   wipes the system unit out of `/etc`, so that recovery is not a
+   boot self-start: the healthcheck hook reinstalls it only once
+   the hooks are polling again, and a gap between boot and
+   recovery is expected, its length the hook's, not systemd's. A
+   restart that preserves `/etc` is the other case: the enabled
+   system unit then starts itself at boot.
 
 ## How a turn flows
 
@@ -198,14 +200,15 @@ Muse side, in the agent's VM:
    names.
 3. Install the poller under whichever systemd the host actually
    has. Probe first: `systemctl --user is-system-running`. If it
-   answers (`running`, `degraded`, …), there is a user manager:
+   answers `running` or `degraded`, there is a user manager:
    copy `templates/muse-coop-poller.service` to
    `~/.config/systemd/user/`, adjust the paths, then
    `systemctl --user enable --now muse-coop-poller`, and enable
-   linger in step 8 so it also starts at boot. If it fails to
-   connect to the bus, there is no user manager to install into
-   (the Hatch VMs measured so far are root-only, with no user
-   session and no linger to enable): do not force the user unit.
+   linger in step 8 so it also starts at boot. If it prints
+   `offline` or fails to connect to the bus, there is no user
+   manager to install into (the Hatch VMs measured so far are
+   root-only, with no user session and no linger to enable): do
+   not force the user unit.
    Install a system unit instead, following pieces 2 and 3 of
    [`examples/hatch/`](examples/hatch/README.md): the unit in
    `/etc/systemd/system/`, a source copy kept somewhere that
@@ -246,7 +249,10 @@ Muse side, in the agent's VM:
      certificate that is not the pin, or exit 2, a broken config;
      fix the cause, then start it, do not restart-loop), and
      active but not enabled is a poller someone started by hand
-     that nothing will start again. `journalctl -u
+     that will not start itself at the next boot (on the
+     system-unit path the healthcheck still re-enables and starts
+     it once it finds it inactive, so the gap, not permanence, is
+     the cost). `journalctl -u
      muse-coop-poller -n 50` (add `--user` on the user-unit path)
      shows why a dead unit stopped.
    - **Boot recovery matches the path taken:** on the user-unit
