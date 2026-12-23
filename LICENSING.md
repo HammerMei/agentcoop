@@ -15,7 +15,8 @@ The agent side is what an agent's host runs to reach a gateway. Anyone may use i
 it and ship it, for any purpose, under Apache-2.0.
 
 - Every file that carries the header `SPDX-License-Identifier: Apache-2.0`. Today these are
-  the agent commands in `coop/agent/` and the modules they import: `coop/errors.py`,
+  the agent commands in `coop/agent/`, the `coop` command that starts them (`coop/entry.py`,
+  `coop/__main__.py`) and the modules they import: `coop/errors.py`,
   `coop/fingerprint.py`, `coop/wire.py`, `coop/room_pattern.py`, `coop/room/model.py`,
   `coop/room/platform.py`, `coop/room/attachments.py`, `coop/room/hint.py`, and the two
   package files `coop/__init__.py` and `coop/room/__init__.py`.

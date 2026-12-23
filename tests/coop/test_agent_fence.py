@@ -24,12 +24,12 @@ def test_importing_the_agent_commands_loads_no_gateway_code():
 
 
 def test_every_module_an_agent_command_loads_carries_the_apache_header():
-    code = ("import json, sys, coop.agent.cli, coop.agent.run; "
+    code = ("import json, sys, coop.entry, coop.agent.cli, coop.agent.run; "
             "print(json.dumps({n: m.__file__ for n, m in sys.modules.items() "
             "if (n == 'coop' or n.startswith('coop.')) and getattr(m, '__file__', None)}))")
     out = subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True).stdout
     loaded = json.loads(out)
-    assert {"coop.agent.cli", "coop.agent.client", "coop.agent.run", "coop.agent.adapters", "coop.room.hint"} <= set(loaded)
+    assert {"coop.entry", "coop.agent.cli", "coop.agent.client", "coop.agent.run", "coop.agent.adapters", "coop.room.hint"} <= set(loaded)
     unmarked = sorted(name for name, path in loaded.items()
                       if not Path(path).read_text().startswith(HEADER))
     assert not unmarked, unmarked

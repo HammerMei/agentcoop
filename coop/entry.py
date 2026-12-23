@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """The ``coop`` command: one binary, two families of commands (design §3.3).
 
 ```
