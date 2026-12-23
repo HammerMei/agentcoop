@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """The room core: section 5 of ``docs/design/multi-agent-enhancement.md`` as the
 remote-agent gateway runs it (``docs/design/remote-agent-gateway.md`` §3.1).
 

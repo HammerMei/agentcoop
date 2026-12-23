@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """``coop agent run``: the utility for CLI agents (design §3.4). One process per
 agent on the agent's host, a doorbell client that, on each wake, runs one command,
 waits for it to exit, and sends ``done --failed`` if the agent did not.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Certificate fingerprints (design §3.2): what ``coop config add agent`` prints and
 the agent's client pins. Both sides import this module and nothing else of each
 other's TLS."""

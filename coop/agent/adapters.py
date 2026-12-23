@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """The CLI agents the utility can drive (design §3.4): one command per wake, a
 session or thread id kept per room, the room rules carried the way each CLI takes
 them. Evidence tags as in the design: ``[help]`` from the installed CLI's help,

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """The doorbell's wire format: the room core's dataclasses as JSON documents and back
 (design §3.2). The gateway's API encodes with it and the agent-side client decodes
 with it, so the two never disagree on a field name. It is the one module both sides

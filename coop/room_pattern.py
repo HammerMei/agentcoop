@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Glob patterns for matching room names in watcher rules.
 
 Implements the room-name pattern language. It is deliberately smaller than `fnmatch` and smaller than regex:

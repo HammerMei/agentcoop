@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Data model of the room core: the terms of spec section 3, the parameters of
 section 3.1, and the structures the mechanisms exchange with the doorbell."""
 
