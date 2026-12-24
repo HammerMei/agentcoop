@@ -13,7 +13,7 @@ The command is given nothing about the wake. It runs in its own process group,
 one at a time, and is ended after ``--timeout`` seconds.
 
 A wake that stays unclaimed is rung for again, each time after twice the pause of
-the time before, up to ``RING_AGAIN_MAX_SECONDS``: a command that cannot wake the
+the time before, up to ``RING_AGAIN_MAX_SECONDS`` (or ``--after``, when that is longer): a command that cannot wake the
 agent (a login that ran out, a host that is gone) is not run every minute for ever.
 A new wake starts over.
 """
@@ -35,7 +35,10 @@ from .run import RETRY_SECONDS, _end_group
 # After a ring the wake is left at least this long to be claimed before the next
 # one, whatever ``--after`` says: a command that fails at once must not be run in a loop.
 RING_AGAIN_SECONDS = 10.0
-RING_AGAIN_MAX_SECONDS = 1800.0  # where the doubling stops
+RING_AGAIN_MAX_SECONDS = 1800.0  # where the doubling stops, unless ``--after`` is longer
+# A wake counts as issued after a ring began only when it is younger than the ring by
+# more than this: its age is the gateway's, and the answer took some time to arrive.
+NEW_WAKE_SLACK_SECONDS = 1.0
 
 
 class Bell:
@@ -48,9 +51,11 @@ class Bell:
         self.ring_again = max(after, ring_again)
         self.now = now
         self.rings = 0
-        # The rings for the wake that waits now, and when the last one ended: what the
-        # pause before the next is counted from.
+        # The rings for the wake that waits now. When the last one began tells a wake
+        # issued since from the one rung for; when it ended is what the pause before
+        # the next is counted from.
         self._streak = 0
+        self._ring_began_at = 0.0
         self._rang_at = 0.0
         self.stopping = False
         self._stopped = asyncio.Event()
@@ -105,13 +110,16 @@ class Bell:
         if found is None:
             self._streak = 0
             return 0.0
-        since_ring = self.now() - self._rang_at
-        if self._streak and found.waiting < since_ring:
-            self._streak = 0  # issued after the last ring: the wake rung for was claimed, this is a new one
+        if self._streak and found.waiting + NEW_WAKE_SLACK_SECONDS < self.now() - self._ring_began_at:
+            # issued after the last ring began, while its command ran or since: the wake
+            # rung for was claimed, and this is a new one
+            self._streak = 0
         if found.waiting < self.after:
             return self.after - found.waiting  # the agent may still claim it
         if self._streak:
-            due = min(self.ring_again * 2 ** min(self._streak - 1, 30), RING_AGAIN_MAX_SECONDS)
+            longest = max(RING_AGAIN_MAX_SECONDS, self.ring_again)  # never shorter than ``--after``
+            due = min(self.ring_again * 2 ** min(self._streak - 1, 30), longest)
+            since_ring = self.now() - self._rang_at
             if since_ring < due:
                 # asked again every ``ring_again``, so a new wake is not left to the long pause
                 return min(self.ring_again, due - since_ring)
@@ -125,6 +133,7 @@ class Bell:
         busy = ", the agent in a turn elsewhere" if found.lease else ""
         print(f"a wake has waited {found.waiting:.0f} s{again}{busy}: running {shlex.join(self.command)}",
               file=sys.stderr)
+        self._ring_began_at = self.now()
         try:
             await self._run()
         finally:

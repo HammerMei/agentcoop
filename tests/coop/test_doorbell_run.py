@@ -101,9 +101,11 @@ class Clock:
         return self.t
 
 
-def rung(bell: Bell, clock: Clock) -> None:
-    """What ``ring`` records, without running a command."""
+def rung(bell: Bell, clock: Clock, took: float = 0.0) -> None:
+    """What ``ring`` records, without running a command: one that ran ``took`` seconds."""
     bell._streak += 1
+    bell._ring_began_at = clock()
+    clock.t += took
     bell._rang_at = clock()
 
 
@@ -139,6 +141,34 @@ def test_a_new_wake_starts_over_whether_the_old_one_was_seen_claimed_or_not():
     assert bell.pause_before_ring(Pending(5.0)) == 55  # issued after the last ring: its own `after`, no doubling
     clock.t += 55
     assert bell.pause_before_ring(Pending(60.0)) is None
+
+
+def test_a_wake_issued_while_the_command_ran_is_a_new_one_and_the_one_rung_for_is_not():
+    """The command that is the whole turn: it claims the wake, and the next one arrives
+    before it exits (Codex #319 r1)."""
+    clock = Clock()
+    bell = Bell(StubDoorbell(), ["true"], now=clock)
+    for _ in range(5):
+        rung(bell, clock, took=300)
+    assert bell.pause_before_ring(Pending(200.0)) is None and bell._streak == 0  # issued 100 s into the command
+    for _ in range(5):
+        rung(bell, clock, took=300)
+    assert bell.pause_before_ring(Pending(300.5)) == 10  # as old as the ring, within the slack: the one rung for
+    assert bell._streak == 5
+
+
+def test_an_after_longer_than_the_cap_is_still_the_least_pause_between_rings():
+    clock = Clock()
+    bell = Bell(StubDoorbell(), ["true"], after=3600, now=clock)
+    waited = 3600.0
+    for _ in range(3):
+        rung(bell, clock)
+        clock.t += 3599
+        waited += 3599
+        assert bell.pause_before_ring(Pending(waited)) == 1  # the cap of 1800 does not cut `--after` short
+        clock.t += 1
+        waited += 1
+        assert bell.pause_before_ring(Pending(waited)) is None
 
 
 async def test_the_ring_says_which_ring_it_is_and_that_the_agent_is_in_a_turn_elsewhere(capsys):

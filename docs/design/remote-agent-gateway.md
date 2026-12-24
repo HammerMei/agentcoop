@@ -542,8 +542,8 @@ wake has waited `--after` seconds it runs one configured command, which is given
 nothing about the wake. The agent the command starts or wakes polls for the wake
 itself. After the command exits the wake is left `--after` seconds, and at least
 10, before the command runs for it again. Each further run for the same wake
-waits twice as long as the one before, up to 30 minutes. A wake issued after
-the last run starts over. The lease flag is printed with the run and does not
+waits twice as long as the one before, up to 30 minutes or `--after`,
+whichever is longer. A wake issued after the last run began starts over. The lease flag is printed with the run and does not
 change whether the command runs. The command runs in its own process
 group, one at a time, and is ended after `--timeout` seconds. A 401 ends the
 process, and so does a 404, which is a gateway without the request.

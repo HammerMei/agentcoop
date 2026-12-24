@@ -391,8 +391,9 @@ coop doorbell run --after 60 -- <the command that starts or wakes your agent>
   arguments, run without a shell, one at a time.
 - After the command exits, the wake is left for `--after` seconds, and at least
   10, before the command runs again for it. Each further run for the same wake
-  waits twice as long as the one before, up to 30 minutes, so a command that
-  cannot wake the agent is not run every minute. A new wake starts over.
+  waits twice as long as the one before, up to 30 minutes (or `--after`, when
+  that is longer), so a command that cannot wake the agent is not run every
+  minute. A wake issued after a run began starts over.
 - The command also runs for a wake that waits because you are in a turn in
   another room. The line the doorbell prints says so (`the agent in a turn
   elsewhere`).
