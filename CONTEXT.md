@@ -56,6 +56,10 @@ _Avoid_: lock, reservation
 The agent's short self-description, pushed by the agent (`coop bio`), stored by the gateway per agent, read by the classifier. Identity, responsibilities, current topics, reply rules; no memory, no credentials.
 _Avoid_: profile, persona (the agent's own instruction file), description
 
+**pending check**:
+A request that asks whether a wake of an agent's waits unclaimed, and for how long (`GET /v1/agents/me/pending`). It claims nothing, starts no lease and is not a sign that the agent is there. `coop doorbell run` is the agent-side process built on it, the doorbell alone: it runs one configured command when a wake waits, and the agent that command starts or wakes polls for the wake itself.
+_Avoid_: peek, ringer, heartbeat
+
 **utility**:
-The agent-side process for CLI agents (`coop agent run`): a doorbell client that runs one command per wake (`claude -p`, `codex exec`, `opencode run`) and sends `done` if the agent did not. Not a gateway component.
+The agent-side process for CLI agents (`coop agent run`): it polls for wakes, takes each one, and runs one command per wake (`claude -p`, `codex exec`, `opencode run`) and sends `done` if the agent did not. Not a gateway component.
 _Avoid_: runner, adapter (that is the per-CLI command table inside it), backend

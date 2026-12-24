@@ -154,7 +154,7 @@ Mechanics, each mapped from the multi-agent design:
 | 5.10 | failure | Backend failure is reported by `done --failed <reason>` or by lease expiry. Backoff unchanged. A turn whose `send` was refused is one invalid turn. A `done` that leaves a must-reply thread with no reply and not named in `--answered` is refused where the room enforces (422, the threads named): the turn and its lease stay as they were, the CLI prints the thread and the two commands that cover it, and a later `done` that covers the threads closes the turn normally; a turn that ends after such a refusal without a `done` that covers the threads (`done --failed` from the agent or the utility, or lease expiry) is one invalid turn for them, not a backend failure. Every invalid turn is logged with the bot's streak and its total since the gateway started. `consecutive_invalid_limit`, the degraded state and its notice are unchanged, so a bot that keeps failing is held rather than re-woken every sweep. The failure notice is unchanged in content. Every post the gateway writes on its own behalf begins with `SYSTEM:` (`SYSTEM ERROR: ...`, `SYSTEM: x is offline`) so the classifier and the other agents read it as the gateway's, not the bot's. The metadata carrier that lets connectors bypass eligibility for it is the lab question spec §5.10 leaves open (§6). |
 | 5.11 | follow-up | Out. The scheduler is removed. The agent's own scheduler posts through `coop send` like any other post. |
 | 5.12 | orchestrator | Unchanged wake-side (exemptions, who may mute). |
-| 5.13 | status | Unchanged, plus per-bot lease state, last `done`, bio version and age (a warning when it is older than `gateway.bio_max_age_days` or never pushed), and per-agent `online`/`offline` with `last_seen`. |
+| 5.13 | status | Unchanged, plus per-bot lease state, last `done`, bio version and age (a warning when it is older than `gateway.bio_max_age_days` or never pushed), and per-agent `online`/`offline` with `last_seen` and `last_pending_check`. |
 | 5.14 | agent list | Unchanged, plus the bio per agent. |
 
 The code comes from `tools/roomsim/gateway.py`: eligibility (`_hard_hold`,
@@ -188,6 +188,7 @@ this increment.
 
 ```
 GET  /v1/agents/me/wake?wait=30        long-poll; returns one wake or nothing
+GET  /v1/agents/me/pending?wait=30     long-poll; {waiting: seconds} when a wake waits unclaimed, or nothing; claims nothing
 POST /v1/agents/me/done                {wake_id, answered: [threads], failed?: reason, misrouted?: why}; 422 {error, threads} where the room enforces and a must-reply thread is uncovered
 POST /v1/agents/me/bio                 {text}
 GET  /v1/agents/me                     the agent's rooms (their handles), its bio version, and whether the bio is missing or stale; what coop rooms calls
@@ -277,6 +278,20 @@ optional online/offline notice through the failure-notice path, as today's
 per-watcher notification does. This covers the one transport in this increment.
 A push transport (MCP Events, A2A) gives the gateway no periodic request, so
 liveness for those is decided with them.
+
+The doorbell alone: `GET /v1/agents/me/pending` answers whether a poll would bring
+the agent a wake now, and how many seconds the oldest such wake has waited. It is
+for a process that is not the agent: one that starts an agent with no process of
+its own between turns, or wakes the host of an agent whose poller sleeps with it.
+The request long-polls on the same signal as the wake poll and answers at once
+when a wake already waits. It starts no lease, records no read, and carries
+nothing of the wake. A wake of a paused bot is not pending, since a poll would
+not hand it out. The request does not set `last_seen`: the asker is not the
+agent, and counting it would show a sleeping agent as online. Its time is kept
+apart as `last_pending_check`, and `coop status` prints its age beside the agent's state. Whether and when to
+act on a waiting wake is the asker's decision, and the gateway holds no setting
+for it. `coop doorbell run` is the agent-side process built on the request
+(§3.4).
 
 Asking the classifier again: `coop debug classify <handle> <post-id> [--model ID] [--no-addressed] [--dry-run]`
 rebuilds the request a live decision builds for a post the room still holds (the thread before
@@ -518,6 +533,15 @@ for an agent that calls commands instead of returning an envelope.
 
 One process per agent on the agent's host: a doorbell client that, on each wake,
 runs one command, waits for it to exit, and sends `done` if the agent did not.
+
+`coop doorbell run` is the smaller sibling, for an agent the utility does not
+run: it never polls for a wake. It asks `GET /v1/agents/me/pending`, and when a
+wake has waited `--after` seconds it runs one configured command, which is given
+nothing about the wake. The agent the command starts or wakes polls for the wake
+itself. After the command exits the wake is left `--after` seconds, and at least
+10, before the command runs for it again. The command runs in its own process
+group, one at a time, and is ended after `--timeout` seconds. A 401 ends the
+process, and so does a 404, which is a gateway without the request.
 
 This replaces the ACP client of `acp-agent-backend.md` for this increment. With the permission broker gone and the agents in bypass mode, no
 `session/request_permission` ever needs answering, and each CLI offers a one-shot

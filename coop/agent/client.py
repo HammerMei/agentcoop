@@ -103,6 +103,13 @@ class HttpDoorbell:
         doc = self._answer(r)["wake"]
         return None if doc is None else decode_wake(doc)
 
+    async def pending(self, wait: float = 0) -> float | None:
+        """How many seconds a wake has waited unclaimed, waiting up to ``wait`` seconds
+        for one to be issued; ``None`` when none waits. Claims nothing."""
+        r = await (await self._http()).get("/v1/agents/me/pending", params={"wait": wait}, timeout=wait + TIMEOUT_SLACK)
+        doc = self._answer(r)["pending"]
+        return None if doc is None else float(doc["waiting"])
+
     async def read(self, wake_id: str) -> tuple[Wake, list[Post]]:
         r = await (await self._http()).get("/v1/agents/me/posts", params={"wake": wake_id})
         doc = self._answer(r)

@@ -199,6 +199,16 @@ class _KeepHandlers(TestServer):
         return await super()._make_runner(**kwargs)
 
 
+async def once_true(condition, then=lambda: None, seconds: float = 20) -> None:
+    """Call ``then`` once ``condition()`` holds: a stop keyed on what the command has
+    done, not on a clock a slow runner outlasts. Past the bound ``then`` runs anyway, so
+    the test ends on its own assertions and does not hang."""
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+    then()
+
+
 class Doorbell:
     """One gateway behind the doorbell API on a real port, for the raw-HTTP tests and the
     fake agent's HTTP client. ``tokens`` maps a bearer token to its agent."""

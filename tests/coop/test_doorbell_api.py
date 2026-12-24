@@ -642,3 +642,76 @@ async def test_a_room_send_without_the_thread_key_is_a_new_top_level_post_not_50
                        json={"room": "team", "to": ["H"], "text": "hand-written client", "wake_id": None})
     assert r.status_code == 200, r.text
     assert r.json()["post"]["thread"] == r.json()["post"]["id"]
+
+
+# ── pending: the doorbell alone ─────────────────────────────────────────────
+
+
+async def pending_for(api, agent: str, wait: float = 0):
+    r = await api.get("/v1/agents/me/pending", params={"wait": wait}, headers=as_(agent))
+    assert r.status_code == 200, r.text
+    return r.json()["pending"]
+
+
+async def test_pending_with_nothing_waiting_is_null_and_is_not_a_sign_of_life(api, sb):
+    assert await pending_for(api, "a") is None
+    state = sb.gateway.agents["a"]
+    assert state.last_seen is None and not sb.gateway.online("a", 30)  # whoever asks is not the agent
+    assert state.last_pending_check is not None
+    assert sb.gateway.status()["agents"]["a"]["last_pending_check"] == state.last_pending_check
+
+
+async def test_pending_says_how_long_a_wake_has_waited_and_leaves_it_for_the_poll(api, sb):
+    await sb.human("@a hello", "t1")
+    await asyncio.sleep(0.2)
+    found = await pending_for(api, "a")
+    assert set(found) == {"waiting"} and 0.2 <= found["waiting"] < 5  # nothing of the wake but its age
+    assert (await pending_for(api, "a"))["waiting"] >= found["waiting"]  # asked twice: still there
+    turn = sb.gw.status()["bots"]["a"]["wake"]
+    assert turn["leased"] is False and turn["expires_at"] is None and not sb.gateway.holds_lease("a")
+    assert sb.gateway.agents["a"].last_seen is None and sb.trace.count("lease_started", bot="a") == 0
+    wake = await wake_for(api, "a")  # the agent's own poll: the wake, and the lease starts here
+    assert wake["starting_thread"] == "t1" and wake["lease_expires_at"] is not None
+    assert await pending_for(api, "a") is None  # claimed: nothing left to ring for
+
+
+async def test_a_long_poll_on_pending_returns_when_a_wake_is_issued_beside_the_agents_own_poll(api, sb):
+    """Both wait on the one signal the agent has: an issued wake ends both, and the wake
+    goes to the poll."""
+    watching = asyncio.ensure_future(pending_for(api, "a", wait=5))
+    polling = asyncio.ensure_future(wake_for(api, "a", wait=5))
+    await asyncio.sleep(0.05)
+    assert not watching.done() and not polling.done()
+    await sb.human("@a hello", "t1")
+    wake = await asyncio.wait_for(polling, 2)
+    await asyncio.wait_for(watching, 2)
+    assert wake["bot"] == "a" and sb.gateway.holds_lease("a")
+
+
+async def test_a_long_poll_on_pending_alone_returns_the_wake_it_waited_for(api, sb):
+    watching = asyncio.ensure_future(pending_for(api, "a", wait=5))
+    await asyncio.sleep(0.05)
+    await sb.human("@a hello", "t1")
+    assert (await asyncio.wait_for(watching, 2))["waiting"] < 2
+
+
+async def test_a_wake_a_poll_would_not_hand_out_is_not_pending(api, sb):
+    """A paused bot's wake: a poll brings nothing, so a ring would wake the agent for nothing."""
+    await sb.human("@a hello", "t1")
+    sb.gw.persisted["a"].paused = True
+    assert await pending_for(api, "a") is None and await wake_for(api, "a") is None
+    sb.gw.persisted["a"].paused = False
+    assert await pending_for(api, "a") is not None
+
+
+async def test_pending_is_the_oldest_wake_across_the_agents_rooms(api, sb):
+    other = sb.add_room("side", ["a"])
+    await other.post("H", "@a first", "s1")  # the room the gateway lists second holds the older wake
+    await asyncio.sleep(0.2)
+    await sb.human("@a second", "t1")
+    assert (await pending_for(api, "a"))["waiting"] >= 0.2
+
+
+async def test_pending_refuses_a_wait_that_is_not_a_number(api):
+    r = await api.get("/v1/agents/me/pending", params={"wait": "soon"}, headers=as_("a"))
+    assert r.status_code == 400 and "wait" in r.json()["error"]

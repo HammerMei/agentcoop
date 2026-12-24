@@ -25,6 +25,7 @@ from coop.room.clock import AsyncioClock
 from coop.room.model import Hint, Wake
 
 from .helpers import FAST, Doorbell, Sandbox
+from .helpers import once_true as _once_true
 
 TOKENS = {"tok-a": "a"}
 
@@ -214,16 +215,6 @@ def runner_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind
 def once_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Once:
     adapter, env = _parts(url, tmp_path, mode, kind)
     return Once(doorbell, adapter, tmp_path / "state", tmp_path, env)
-
-
-async def _once_true(condition, then=lambda: None, seconds: float = 20) -> None:
-    """Call ``then`` once ``condition()`` holds: a stop keyed on what the command has
-    done, not on a clock a slow runner outlasts. Past the bound ``then`` runs anyway, so
-    the test ends on its own assertions and does not hang."""
-    deadline = time.monotonic() + seconds
-    while not condition() and time.monotonic() < deadline:
-        await asyncio.sleep(0.02)
-    then()
 
 
 def bio_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Bio:

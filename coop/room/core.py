@@ -139,6 +139,7 @@ class TurnRun:
     hwm: Position | None
     delivered: tuple[Post, ...]
     payload: tuple[Post, ...]
+    issued_at: float  # on the room's clock: how long the wake has waited unclaimed is counted from here
     leased: bool = False
     expires_at: float | None = None
     expiry: Handle | None = None
@@ -1035,7 +1036,7 @@ class RoomCore:
             again = {p.id: p for t in self.persisted[bot].unfinished for p in self.platform.thread_posts(t)}
             again.update({p.id: p for p in payload})
             payload = tuple(sorted(again.values(), key=lambda p: p.position))
-        run = TurnRun(wake, through, tuple(delivered), payload, read_complete=not payload)
+        run = TurnRun(wake, through, tuple(delivered), payload, self.now(), read_complete=not payload)
         self.volatile[bot].turn = run
         if bot not in self.platform.members():  # configured here, not in the room: loud, until the roster owns it
             logger.warning("%s: %s is hosted but not a member of the room; wake %s issued", self.room, bot, wake.wake_id)
@@ -1047,12 +1048,25 @@ class RoomCore:
 
     # ── the agent's side of a turn: poll, read, send, done ──────────────────
 
-    def poll(self, bot: str) -> Wake | None:
-        """Hand the bot its pending wake, if any, and start its lease. One outstanding
-        wake per bot per room: a leased wake is handed out once."""
+    def _claimable(self, bot: str) -> TurnRun | None:
+        """The wake a poll would hand the bot now: issued, not yet leased, the bot not paused."""
         state = self.volatile.get(bot)
         run = state.turn if state is not None else None
         if run is None or run.leased or self.persisted[bot].paused:
+            return None
+        return run
+
+    def pending_since(self, bot: str) -> float | None:
+        """When the wake a poll would hand the bot was issued; ``None`` when a poll would
+        bring nothing. Changes nothing: no lease starts and nothing is recorded."""
+        run = self._claimable(bot)
+        return None if run is None else run.issued_at
+
+    def poll(self, bot: str) -> Wake | None:
+        """Hand the bot its pending wake, if any, and start its lease. One outstanding
+        wake per bot per room: a leased wake is handed out once."""
+        run = self._claimable(bot)
+        if run is None:
             return None
         run.leased = True
         if run.wake.reset:
