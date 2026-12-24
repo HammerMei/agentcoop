@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import sys
 import time
 from dataclasses import replace
@@ -447,6 +448,7 @@ async def test_a_gateway_answering_the_check_with_an_error_is_asked_again_at_the
     assert calls["me"] == 0 and "[WARNING]" not in err and "[ERROR] the gateway refuses the token: bad token" in err
 
 
+@pytest.mark.parametrize("served", [10], indirect=True)  # the fake runs `coop` commands: the loaded-runner lease
 async def test_a_wake_answered_by_the_first_poll_is_served_before_the_deferred_bio_check(served, tmp_path):
     """A wake on the first answered poll: its lease started at that poll, so the turn
     runs first and the check (and its command, up to its own timeout) after it, never
@@ -746,6 +748,7 @@ async def test_a_command_that_exits_without_done_fails_the_turn_loudly(served, t
     assert runner.sessions["team"] == "x"  # a first turn keeps the id the output names: the CLI may rename ours
 
 
+@pytest.mark.parametrize("served", [10], indirect=True)  # the fake runs `coop` commands: the loaded-runner lease
 async def test_a_done_that_forgot_the_thread_is_refused_in_the_command_and_the_turn_fails_as_invalid_when_it_exits(served, tmp_path, capsys):
     """The agent's ``coop done`` exits 1 with the thread and the commands that cover it,
     so the mistake is visible inside the session; a command that exits anyway ends the
@@ -764,6 +767,7 @@ async def test_a_done_that_forgot_the_thread_is_refused_in_the_command_and_the_t
     assert f"[WARNING] wake {wake.wake_id}: no done from agent (exit 0)" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("served", [10], indirect=True)  # the fake runs `coop` commands: the loaded-runner lease
 async def test_a_done_corrected_after_the_refusal_closes_a_normal_turn(served, tmp_path):
     sb, doorbell, url = served
     runner = runner_for(doorbell, url, tmp_path, "forgets-then-answers")
@@ -790,6 +794,24 @@ async def test_the_lease_ends_the_command_and_its_process_group(served, tmp_path
     await asyncio.sleep(0.5)
     assert heartbeat.stat().st_size == size  # and stopped with the group
     assert json.loads((tmp_path / "state" / "sessions.json").read_text()) == {"team": "named-before-the-sleep"}  # what the command printed before it was stopped is kept
+
+
+@pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
+async def test_ending_a_group_that_is_already_gone_is_not_an_error(error, monkeypatch):
+    """macOS answers ``PermissionError`` for a group that holds only exited processes
+    not yet reaped; elsewhere, and once they are reaped, it is ``ProcessLookupError``.
+    Either way the group is over, and the runner goes on to the next wake."""
+    process = await asyncio.create_subprocess_exec(sys.executable, "-c", "pass", start_new_session=True)
+    await process.wait()
+    sent: list[int] = []
+
+    def gone(group, sig):
+        sent.append(sig)
+        raise error
+
+    monkeypatch.setattr(run_module.os, "killpg", gone)
+    await run_module._end_group(process)
+    assert sent == [signal.SIGTERM, signal.SIGKILL]
 
 
 async def test_a_session_that_did_not_resume_is_dropped_and_said(served, tmp_path, capsys):
