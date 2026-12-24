@@ -660,17 +660,22 @@ async def _end_group(process: asyncio.subprocess.Process) -> None:
     """Terminate the command's process group, then kill it: a CLI spawns tools, and a
     tool left running could send after the lease. The kill goes to the group even
     when the command itself has exited, for the tool that outlived it."""
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
+    _signal_group(process.pid, signal.SIGTERM)
     try:
         await asyncio.wait_for(process.wait(), TERMINATE_GRACE_SECONDS)
     except TimeoutError:
         pass
+    _signal_group(process.pid, signal.SIGKILL)
+
+
+def _signal_group(group: int, sig: signal.Signals) -> None:
+    """Signal a process group that may already be gone. macOS answers
+    ``PermissionError`` rather than ``ProcessLookupError`` while the group holds only
+    processes that have exited and are not yet reaped (a tool the signal before this
+    one ended, say): nothing is left to signal either way."""
     try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
+        os.killpg(group, sig)
+    except (ProcessLookupError, PermissionError):
         pass
 
 
