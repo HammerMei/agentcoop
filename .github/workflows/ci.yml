@@ -32,7 +32,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS runs on an Intel image rather than `macos-latest`. On 2026-12-23
+        # `macos-latest` resolved to macos-26-arm64, and about half of those jobs
+        # were cancelled after 15 minutes without ever being given a runner ("The
+        # job was not acquired by Runner of type hosted"); GitHub's notice on them
+        # named macOS arm64 capacity. Pinning `macos-15`, also arm64, queued no
+        # better: four jobs out of four waited 5 or 10 minutes for a runner.
+        # Temporary: #315 is the reminder to move back to an arm64 image. Nothing in
+        # the code depends on the processor; what Intel leaves untested is the arm64
+        # wheels of the dependencies.
+        os: [ubuntu-latest, macos-15-intel]
         python-version: ["3.12", "3.13"]
 
     steps:
