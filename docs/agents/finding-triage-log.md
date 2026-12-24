@@ -3040,3 +3040,43 @@ Clean: "Didn't find any major issues", Reviewed commit = head at the time, no ne
 threads. That commit predates the H1 fix.
 
 Cost: two rounds, one blind rater, ~20 min.
+
+## PR #319 — the doorbell alone: a pending check that claims nothing, and `coop doorbell run`
+
+### Codex round 1 (`74d20fd`)
+
+`chain-check.py`: 2 findings over 1 round, no chain. Both are on the doubling pause between
+rings, added in the last commit before the review.
+
+| # | finding | gate | verdict |
+|---|---|---|---|
+| C1 | a wake issued while the command ran inherits the retry streak of the wake rung for: `_rang_at` is taken at the command's exit, so the new wake is always older than the time since the ring and is never seen as new | none: the fix keeps one more attribute (when the ring began), which fails `cheap` on a new piece of state; `pause_before_ring` stays at C901 6. Also `silent`: nothing but a late ring | **FIX**, scored |
+| C2 | `--after` above 1800 is cut to 1800 by the cap, so a ring comes sooner than the documented "left for `--after` seconds" | `cheap` (one expression: the cap is the longer of 30 minutes and `--after`) | **FIX**, unscored |
+
+Both true and both this change's: the doubling is new here, and C1 contradicts the sentence
+the same commit wrote ("A new wake starts over"). Ranked apart where Codex gave both P2. C1
+first: it is silent and lands on the `--after 0` use, a command that is the whole turn. C2
+second: it needs an `--after` above 30 minutes. Codex's "potentially 30 minutes" for C1 is
+the far end: the first wake that overlaps waits 10 s, and 30 minutes needs about nine
+overlapping turns in a row with no empty check between them.
+
+C1 scored: `hours_per_hit` 0.3 (a late reply, self-healing), `hits_per_year` 0–100 (1–3
+operators with a blocking command at `--after 0` × 0–35 runs of chained turns a year; the
+second factor is the guess, and it is 0 today because nothing in the repository uses
+`--after 0` yet), `discount` 1.0 (message handling), `fix_hours` 0.5, `tax_hours_per_year`
+0.1. Payback under a year wherever the use exists.
+
+Second rater, blind: C1 FIX scored (5–100/yr, the same fix, the ranges overlap), C2 `cheap`
+FIX, the same ranking. It added the margin the fix needed: a wake's age is the gateway's and
+the answer takes time to arrive, so a wake exactly as old as the ring could read as new.
+Taken as `NEW_WAKE_SLACK_SECONDS`. Control: #208 r1 F5 as of `b16bccb` (settled: bit, a DROP
+that was wrong). The rater found it true and silent and gave FILE for a separate change, not
+DROP: passed. The first rater knew the control's answer, so it tests the second rater only.
+
+### Codex round 2 (`2fe9e83`)
+
+Clean: "Didn't find any major issues", Reviewed commit = head, no new inline threads; the
+security review did not start (credits). Nothing to triage. The commit that adds this entry
+changes this file alone.
+
+Cost: two rounds, one blind rater, ~35 min.

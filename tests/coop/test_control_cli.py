@@ -150,6 +150,10 @@ async def test_the_cli_prints_status_list_and_holds(daemon, capsys):
     assert out.startswith("gateway: not listening\n")  # the fixture's service does not listen
     assert "server fake: bots a, b" in out and "agent a: offline, bio v0 (never)" in out and "room fake:team: a (a_bot)" in out
     assert "bot 'a'" not in out  # up: no line
+    assert "pending check" not in out  # nothing asks about these agents
+    svc.gateway.pending("a")  # a doorbell asks: said beside the agent's own state, which stays offline
+    assert await asyncio.to_thread(cli.main, ["status"]) == 0
+    assert "agent a: offline, pending check 0s ago, bio v0 (never)" in capsys.readouterr().out
     # a refused login waits for the operator: an [ERROR] on stderr; a reconnect heals: a [WARNING] on stdout
     fc.health_of["a_bot"] = "login refused, not tried again until `coop reload`: POST /login: 401: Unauthorized"
     fc.health_of["b_bot"] = "reconnecting since 2026-12-10 13:14:50: LoginRefused: login refused: {'error': 403}"  # the DDP socket's shape

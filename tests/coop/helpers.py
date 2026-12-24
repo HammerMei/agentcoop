@@ -199,6 +199,52 @@ class _KeepHandlers(TestServer):
         return await super()._make_runner(**kwargs)
 
 
+class StubDoorbell:
+    """A doorbell that answers from a script, for what a gateway on a real port cannot be
+    made to do per call: refuse a token, be unreachable, answer an error."""
+    def __init__(self) -> None:
+        self.rules_calls = 0
+        self.done_calls: list[tuple[str, str | None]] = []
+        self.polls: list[object] = []
+        self.pendings: list[object] = []  # the answers to a pending check (``Pending`` or an error), in turn; then nothing waits
+
+    async def rules(self):
+        self.rules_calls += 1
+        return 7, f"rules v{self.rules_calls}"
+
+    async def me(self):
+        return [], 1, False  # a fresh bio; the start push is off on these runners
+
+    async def done(self, wake_id, answered=(), failed=None):
+        self.done_calls.append((wake_id, failed))
+        return True
+
+    async def poll(self, wait=0):
+        item = self.polls.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    async def pending(self, wait=0):
+        if not self.pendings:
+            await asyncio.sleep(wait)
+            return None
+        item = self.pendings.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+async def once_true(condition, then=lambda: None, seconds: float = 20) -> None:
+    """Call ``then`` once ``condition()`` holds: a stop keyed on what the command has
+    done, not on a clock a slow runner outlasts. Past the bound ``then`` runs anyway, so
+    the test ends on its own assertions and does not hang."""
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+    then()
+
+
 class Doorbell:
     """One gateway behind the doorbell API on a real port, for the raw-HTTP tests and the
     fake agent's HTTP client. ``tokens`` maps a bearer token to its agent."""

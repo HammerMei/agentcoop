@@ -710,6 +710,7 @@ class Service:
                 "bio_version": 0 if state is None else state.bio_version,
                 "bio_pushed_at": None if state is None else state.bio_pushed_at,
                 "last_seen": None if state is None else state.last_seen,
+                "last_pending_check": None if state is None else state.last_pending_check,
             }
         return {
             "listening": None if self.listening is None else f"{self.listening[0]}:{self.listening[1]}",

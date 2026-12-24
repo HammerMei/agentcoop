@@ -3,7 +3,7 @@
 
 ```
 coop start | stop | restart | status | list | pause | resume | reset | reload | config …   the operator's daemon (coop.cli)
-coop read | send | done | bio | rooms | attachment | agent run | once | bio …     the agent's side (coop.agent.cli)
+coop read | send | done | bio | rooms | attachment | agent run | once | bio | doorbell run …   the agent's side (coop.agent.cli)
 ```
 
 The command word routes, before any parser runs, so each family keeps its own
@@ -17,13 +17,13 @@ from __future__ import annotations
 
 import sys
 
-AGENT_COMMANDS = ("read", "send", "done", "bio", "rooms", "attachment", "agent")
+AGENT_COMMANDS = ("read", "send", "done", "bio", "rooms", "attachment", "agent", "doorbell")
 
 USAGE = """\
 usage: coop <command> ...
 
   the daemon, for the operator:   start stop restart status list pause resume reset reload config   coop <command> --help
-  the room, for an agent:         read send done bio rooms attachment, agent run|once|bio (the utility)  coop read --help
+  the room, for an agent:         read send done bio rooms attachment, agent run|once|bio (the utility), doorbell run  coop read --help
   an agent's connection:          coop [--config FILE] [--gateway URL --token T] [--fingerprint F] <command> ...
                                   before the command; else the COOP_* variables, else ~/.coop/agent.toml
 """

@@ -316,7 +316,7 @@ async def test_poll_is_the_liveness_signal_and_the_bio_reaches_the_classifier():
     await sb.run(0)
     agent = next(m for m in sb.classifier.calls[-1].agents if m.username == "a")
     assert agent.profile == "I run the deploys and the on-call"
-    assert sb.gateway.status()["agents"]["a"] == {"bio_version": 2, "bio_pushed_at": 3.0, "last_seen": 3.0}
+    assert sb.gateway.status()["agents"]["a"] == {"bio_version": 2, "bio_pushed_at": 3.0, "last_seen": 3.0, "last_pending_check": None}
 
 
 # ── what the internal review found (PR #208) ────────────────────────────────

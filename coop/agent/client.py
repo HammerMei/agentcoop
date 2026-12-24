@@ -16,6 +16,7 @@ import re
 import secrets
 import ssl
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
@@ -57,6 +58,15 @@ def pinned_context(address: str, expected: str, timeout: float = DEFAULT_WAIT) -
     context = ssl.create_default_context(cadata=pem)
     context.check_hostname = False  # the pin is the identity; the name on a self-signed cert is not
     return context
+
+
+@dataclass(frozen=True)
+class Pending:
+    """What a pending check says of a wake nobody has claimed: how many seconds it has
+    waited, and whether the agent holds a lease in another room meanwhile."""
+
+    waiting: float
+    lease: bool = False
 
 
 class HttpDoorbell:
@@ -102,6 +112,13 @@ class HttpDoorbell:
         r = await (await self._http()).get("/v1/agents/me/wake", params={"wait": wait}, timeout=wait + TIMEOUT_SLACK)
         doc = self._answer(r)["wake"]
         return None if doc is None else decode_wake(doc)
+
+    async def pending(self, wait: float = 0) -> Pending | None:
+        """The wake that waits unclaimed, waiting up to ``wait`` seconds for one to be
+        issued; ``None`` when none waits. Claims nothing."""
+        r = await (await self._http()).get("/v1/agents/me/pending", params={"wait": wait}, timeout=wait + TIMEOUT_SLACK)
+        doc = self._answer(r)["pending"]
+        return None if doc is None else Pending(float(doc["waiting"]), bool(doc["lease"]))
 
     async def read(self, wake_id: str) -> tuple[Wake, list[Post]]:
         r = await (await self._http()).get("/v1/agents/me/posts", params={"wake": wake_id})

@@ -152,6 +152,16 @@ def bio_age(version: int, pushed_at: float | None) -> str:
     return f"{int(max(time.time() - pushed_at, 0.0) // 86400)}d"
 
 
+def doorbell_note(checked_at: float | None) -> str:
+    """What `status` adds for an agent something asks about with a pending check: when
+    it last asked, in whole seconds, minutes or hours. Not the agent's own sign of life."""
+    if checked_at is None:
+        return ""
+    age = max(time.time() - checked_at, 0.0)
+    said = f"{int(age)}s" if age < 120 else f"{int(age // 60)}m" if age < 7200 else f"{int(age // 3600)}h"
+    return f", pending check {said} ago"
+
+
 def _print_gateway(data: dict) -> None:
     """Where the daemon listens for agents, as an agent host would write it (the scheme
     says whether it serves TLS), and the served certificate's fingerprint to pin."""
@@ -183,7 +193,7 @@ def cmd_status(args) -> int:
     limit = data["bio_max_age_days"]
     for name, state in data["agents"].items():
         print(f"agent {name}: {'online' if state['online'] else 'offline'}"
-              f"{', in a turn' if state['lease'] else ''}, bio v{state['bio_version']} ({bio_age(state['bio_version'], state['bio_pushed_at'])})")
+              f"{', in a turn' if state['lease'] else ''}{doorbell_note(state.get('last_pending_check'))}, bio v{state['bio_version']} ({bio_age(state['bio_version'], state['bio_pushed_at'])})")
         if state["bio_pushed_at"] is None and state["bio_version"] == 0:
             print(f"[WARNING] agent {name}: no bio pushed; the classifier sees it as `no profile` (design §3.3)")
         elif state["bio_pushed_at"] is None:

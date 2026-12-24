@@ -11,6 +11,7 @@ coop attachment ID [--out PATH]
 coop agent run  --kind claude|opencode|codex [--program P] [--workdir D] [--state D] [--wait S]
 coop agent once --kind claude|opencode|codex --room R [--history N] [--timeout S] [--program P] [--workdir D] [--state D] TEXT
 coop agent bio  --kind claude|opencode|codex [--timeout S] [--program P] [--workdir D] [--state D]
+coop doorbell run [--after S] [--timeout S] [--wait S] -- COMMAND [ARG]...
 ```
 
 They are the ``coop`` binary's agent family (coop/entry.py); ``python -m coop <command>`` is the same.
@@ -246,6 +247,17 @@ def parser(config: Path | None = None) -> argparse.ArgumentParser:
     bio_.add_argument("--program", help="the CLI's program (default: its name on PATH)")
     bio_.add_argument("--workdir", type=Path, default=Path.cwd(), help="the command's working directory (default: here)")
     bio_.add_argument("--state", type=Path, help="where the rules are kept (default: run's directory for this kind and connection)")
+    bell = sub.add_parser("doorbell", epilog=CONNECTION_HELP, help="the doorbell alone: one command when a wake waits unclaimed")
+    bsub = bell.add_subparsers(dest="what", required=True)
+    ring = bsub.add_parser("run", epilog=CONNECTION_HELP,
+                           help="watch for a wake nobody has claimed and run COMMAND; the wake is left for the agent to poll")
+    ring.add_argument("--after", type=seconds_from_zero, default=0.0, metavar="S",
+                      help="run the command for a wake that has waited S seconds unclaimed (default 0: at once)")
+    ring.add_argument("--timeout", type=positive_seconds, default=300.0, metavar="S",
+                      help="the command is ended after S seconds (default 300)")
+    ring.add_argument("--wait", type=positive_seconds, default=30.0, metavar="S", help="the long-poll wait (default 30)")
+    ring.add_argument("ring", nargs=argparse.REMAINDER, metavar="-- COMMAND ...",
+                      help="the command and its arguments; it is told nothing about the wake")
     return top
 
 
@@ -404,6 +416,16 @@ def positive_seconds(text: str) -> float:
     return value
 
 
+def seconds_from_zero(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of seconds") from None
+    if not (value >= 0) or value == float("inf"):
+        raise argparse.ArgumentTypeError("a number of seconds, 0 or more")
+    return value
+
+
 def positive_count(value: str) -> int:
     count = count_from_zero(value)
     if count < 1:
@@ -499,8 +521,30 @@ async def cmd_agent(doorbell: HttpDoorbell, args) -> int:
     return await runner.serve(args.wait)
 
 
+async def cmd_doorbell(doorbell: HttpDoorbell, args) -> int:
+    """``coop doorbell run``: watch for an unclaimed wake until SIGTERM/SIGINT."""
+    from .bell import Bell
+
+    command = args.ring[1:] if args.ring[:1] == ["--"] else args.ring
+    if not command:
+        usage_error("doorbell run: the command to run goes after `--`")
+    if shutil.which(command[0]) is None:
+        usage_error(f"doorbell run: no program {command[0]!r}")
+    bell = Bell(doorbell, command, after=args.after, timeout=args.timeout)
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, bell.stop)
+    when = "at once" if not args.after else f"after {args.after:.0f} s unclaimed"
+    print(f"coop doorbell run: {when}, {' '.join(command)}", file=sys.stderr)
+    if plain_http_off_loopback(args.gateway):
+        print(f"[WARNING] {args.gateway} is plain http off loopback: the token travels in clear on the wire. "
+              "A trusted network may accept that; the internet does not. Give the gateway TLS "
+              "(`coop config tls`) or reach it through a tunnel to loopback.", file=sys.stderr)
+    return await bell.serve(args.wait)
+
+
 COMMANDS = {"read": cmd_read, "send": cmd_send, "done": cmd_done, "bio": cmd_bio, "rooms": cmd_rooms, "attachment": cmd_attachment,
-            "agent": cmd_agent}
+            "agent": cmd_agent, "doorbell": cmd_doorbell}
 
 
 # ── rendering ───────────────────────────────────────────────────────────────

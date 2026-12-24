@@ -42,6 +42,9 @@ class AgentState:
     bio_version: int = 0
     bio_pushed_at: float | None = None  # wall-clock time of the last push; persisted with the bio
     last_seen: float | None = None  # the agent's last wake poll (design §3.2, liveness)
+    # The last time something asked whether a wake of the agent's waits unclaimed. Kept
+    # apart from ``last_seen``: whoever asks is not the agent, and the agent may be asleep.
+    last_pending_check: float | None = None
     listeners: list[Listener] = field(default_factory=list)
 
 
@@ -187,6 +190,14 @@ class Gateway:
             if wake is not None:
                 return wake
         return None
+
+    def pending(self, agent: str) -> float | None:
+        """How many seconds the agent's oldest unclaimed wake has waited, across its
+        rooms; ``None`` when a poll would bring nothing. It is not a poll: no lease
+        starts, and it is no sign that the agent is there, so ``last_seen`` stays."""
+        self.agents.setdefault(agent, AgentState()).last_pending_check = self.clock.now()
+        issued = [at for core, bot in self._cores_of(agent) if (at := core.pending_since(bot)) is not None]
+        return None if not issued else max(0.0, self.clock.now() - min(issued))
 
     # ── the turn ────────────────────────────────────────────────────────────
 
@@ -423,7 +434,8 @@ class Gateway:
     def status(self) -> dict:
         return {
             "gateway": self.name,
-            "agents": {a: {"bio_version": s.bio_version, "bio_pushed_at": s.bio_pushed_at, "last_seen": s.last_seen}
+            "agents": {a: {"bio_version": s.bio_version, "bio_pushed_at": s.bio_pushed_at, "last_seen": s.last_seen,
+                           "last_pending_check": s.last_pending_check}
                        for a, s in self.agents.items()},
             "rooms": {r: c.status() for r, c in self.rooms.items()},
         }

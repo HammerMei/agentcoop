@@ -5,6 +5,8 @@ The endpoints and what each answers:
 
 ```
 GET  /v1/agents/me/wake?wait=S          {"wake": <wake> | null}; waits up to S seconds
+GET  /v1/agents/me/pending?wait=S       {"pending": {"waiting": seconds, "lease": bool} | null}; waits up to S
+                                        seconds for a wake to be issued; claims nothing, and is not a sign of life
 GET  /v1/agents/me/posts?wake=W         {"wake": <wake>, "posts": [<post>]}
 GET  /v1/agents/me/posts?room=R         {"posts": [<post>]}; &after=ID from that post, &last=N the newest N
 POST /v1/agents/me/posts                {"post": <post> | null, "warnings": [..]}; body is a reply, plus "room";
@@ -101,6 +103,7 @@ def build_app(gateway: Gateway, tokens: dict[str, str], rules_text: str | None =
     app = web.Application(middlewares=[_authenticate])
     app[DOORBELL] = doorbell
     app.router.add_get("/v1/agents/me/wake", wake)
+    app.router.add_get("/v1/agents/me/pending", pending)
     app.router.add_get("/v1/agents/me/posts", read)
     app.router.add_post("/v1/agents/me/posts", send)
     app.router.add_post("/v1/agents/me/done", done)
@@ -133,14 +136,44 @@ def _posts(gateway: Gateway, agent: str, room: str, posts: list[Post], wake_id: 
 # ── handlers ────────────────────────────────────────────────────────────────
 
 
+def _wait(request: web.Request) -> float | None:
+    try:
+        return min(float(request.query.get("wait", DEFAULT_WAIT)), MAX_WAIT)
+    except ValueError:
+        return None
+
+
+async def pending(request: web.Request) -> web.Response:
+    """Whether a wake of the agent's waits unclaimed, and for how long: the doorbell
+    alone, for a process that rings the agent and leaves the wake to it. Long-polls
+    until a wake is issued; one already waiting answers at once. The wake stays where
+    it is, with its lease not started, and the answer carries nothing of it. ``lease``
+    says the agent holds a lease in another room: it is there, and busy."""
+    doorbell: _Doorbell = request.app[DOORBELL]
+    agent = request[AGENT]
+    wait = _wait(request)
+    if wait is None:
+        return _error(400, "wait: a number of seconds")
+    signal = doorbell.signal(agent)
+    signal.clear()
+    waiting = doorbell.gateway.pending(agent)
+    if waiting is None and wait > 0:
+        try:
+            await asyncio.wait_for(signal.wait(), wait)
+        except TimeoutError:
+            pass
+        waiting = doorbell.gateway.pending(agent)
+    found = None if waiting is None else {"waiting": waiting, "lease": doorbell.gateway.holds_lease(agent)}
+    return web.json_response({"pending": found})
+
+
 async def wake(request: web.Request) -> web.Response:
     """Long-poll the agent's next wake. The gateway stamps ``last_seen`` at arrival,
     the lease starts at the poll that picks the wake up (design §3.2)."""
     doorbell: _Doorbell = request.app[DOORBELL]
     agent = request[AGENT]
-    try:
-        wait = min(float(request.query.get("wait", DEFAULT_WAIT)), MAX_WAIT)
-    except ValueError:
+    wait = _wait(request)
+    if wait is None:
         return _error(400, "wait: a number of seconds")
     signal = doorbell.signal(agent)
     signal.clear()

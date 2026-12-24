@@ -21,10 +21,10 @@ from coop.agent.cli import plain_http_off_loopback, run
 from coop.agent.client import HttpDoorbell
 from coop.agent.run import Bio, Once, Runner, wake_text
 from coop.errors import DoorbellError
-from coop.room.clock import AsyncioClock
 from coop.room.model import Hint, Wake
 
-from .helpers import FAST, Doorbell, Sandbox
+from .helpers import Sandbox, StubDoorbell
+from .helpers import once_true as _once_true
 
 TOKENS = {"tok-a": "a"}
 
@@ -181,19 +181,6 @@ def fake_cli(tmp_path: Path, mode: str) -> str:
     return str(script)
 
 
-@pytest.fixture(params=[30])
-async def served(request):
-    """A doorbell on a real port; the lease is the test's. 30 s unless the test is the
-    lease ending a command: the runner stops a command a second before its lease, and a
-    fake is one to four interpreters, which a loaded runner does not start in a second.
-    A long lease costs a passing test nothing: it is only waited out when it ends a command."""
-    sb = Sandbox(clock=AsyncioClock(), attach_agent=False, params=replace(FAST, lease_seconds=request.param))
-    async with Doorbell(sb.gateway, TOKENS, cancel_handlers=False) as server:
-        url = f"http://{server.server.host}:{server.server.port}"
-        async with HttpDoorbell(url, "tok-a") as doorbell:
-            yield sb, doorbell, url
-
-
 def _parts(url: str, tmp_path: Path, mode: str, kind: str) -> tuple[Adapter, dict[str, str]]:
     program = fake_cli(tmp_path, mode)
     adapter = ADAPTERS[kind](sys.executable)  # the fake script is the first argument: see ``program`` below
@@ -214,16 +201,6 @@ def runner_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind
 def once_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Once:
     adapter, env = _parts(url, tmp_path, mode, kind)
     return Once(doorbell, adapter, tmp_path / "state", tmp_path, env)
-
-
-async def _once_true(condition, then=lambda: None, seconds: float = 20) -> None:
-    """Call ``then`` once ``condition()`` holds: a stop keyed on what the command has
-    done, not on a clock a slow runner outlasts. Past the bound ``then`` runs anyway, so
-    the test ends on its own assertions and does not hang."""
-    deadline = time.monotonic() + seconds
-    while not condition() and time.monotonic() < deadline:
-        await asyncio.sleep(0.02)
-    then()
 
 
 def bio_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Bio:
@@ -961,30 +938,6 @@ async def test_rules_that_cannot_be_fetched_fail_the_wake_and_do_not_stop_the_ut
 
 # The doubles below serve this file only (a stub doorbell and a wake with defaults for
 # the runner's parts, a fake CLI script): no other suite drives the utility.
-class StubDoorbell:
-    def __init__(self) -> None:
-        self.rules_calls = 0
-        self.done_calls: list[tuple[str, str | None]] = []
-        self.polls: list[object] = []
-
-    async def rules(self):
-        self.rules_calls += 1
-        return 7, f"rules v{self.rules_calls}"
-
-    async def me(self):
-        return [], 1, False  # a fresh bio; the start push is off on these runners
-
-    async def done(self, wake_id, answered=(), failed=None):
-        self.done_calls.append((wake_id, failed))
-        return True
-
-    async def poll(self, wait=0):
-        item = self.polls.pop(0)
-        if isinstance(item, Exception):
-            raise item
-        return item
-
-
 def a_wake(**more) -> Wake:
     fields = {"wake_id": "w-team-1", "room": "team", "bot": "a", "source": "addressed", "starting_thread": "t1",
               "hwm": None, "hint": Hint(source="addressed", starting_thread="t1", threads=()), "rules_version": 7}

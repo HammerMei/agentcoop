@@ -102,7 +102,7 @@ coop/
 │   ├── mattermost/     # REST v4 + WebSocket
 │   └── rocketchat/     # DDP WebSocket + REST
 │
-└── agent/              # the agent side: `coop read|send|done|bio`, `coop agent run|once|bio`
+└── agent/              # the agent side: `coop read|send|done|bio`, `coop agent run|once|bio`, `coop doorbell run`
     └── adapters.py     # the per-CLI command table (claude, codex, opencode)
 
 adapters/               # adapters for agents with their own runtime (Muse)
