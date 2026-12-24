@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Attachment limits and the bounded transfer (design §3.3).
 
 A file crosses the gateway as a stream of chunks in either direction: an agent's

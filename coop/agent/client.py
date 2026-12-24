@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """The doorbell API as a :class:`~coop.client.Doorbell` over HTTP (design §3.2). The
 gateway's answers are decoded with the same wire module the gateway encodes with;
 its error statuses become the exceptions in :mod:`coop.errors`, so an agent written

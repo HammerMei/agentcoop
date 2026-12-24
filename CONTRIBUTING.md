@@ -13,6 +13,7 @@ Thanks for your interest in contributing! This guide covers everything you need 
 - [Adding a New Connector](#adding-a-new-connector)
 - [Adding an Agent Adapter](#adding-an-agent-adapter)
 - [Submitting a PR](#submitting-a-pr)
+- [Licensing of Contributions](#licensing-of-contributions)
 - [Review Process](#review-process)
 
 ---
@@ -92,6 +93,7 @@ coop/
 ├── room/               # the room core: eligibility, classifier, rate limit, wake, turns
 │   ├── core.py         # who is addressed or picked, gates, the sweeper and catch-up
 │   ├── classifier*.py  # the speaker classifier seam and its two implementations
+│   ├── hint.py         # what `coop read` prints ahead of the posts (the agent side imports it)
 │   └── store.py        # persisted state: cursors, unfinished threads
 │
 ├── doorbell/           # the HTTPS API an agent dials in to: wake, read, send, done
@@ -193,6 +195,22 @@ CI runs `ruff` and `pytest` on Ubuntu and macOS across Python 3.12 and 3.13.  Al
 must pass before a PR can be merged.  **On a PR from a fork, CI waits for a maintainer to
 approve the run**; that is a GitHub safeguard, not a judgement on the PR, and it happens
 when a maintainer picks the PR up for review.
+
+---
+
+## Licensing of Contributions
+
+AgentCoop has two licenses, and [LICENSING.md](LICENSING.md) says which file is under
+which.
+
+- A change to an Apache-2.0 file (the agent side and the adapters) is contributed under
+  Apache-2.0. Nothing else is needed.
+- A change to a Business Source License file (the gateway) needs a contributor agreement
+  with A2H Labs LLC before it can be merged. Open an issue before you start, so the
+  agreement does not hold up a finished PR.
+- A new module that an agent command imports must carry the
+  `SPDX-License-Identifier: Apache-2.0` header. `tests/coop/test_agent_fence.py` fails
+  until it does.
 
 ---
 

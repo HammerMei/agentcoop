@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """What the core needs from the chat platform, for one room.
 
 The core never talks to a connector. It reads the room's posts between two positions

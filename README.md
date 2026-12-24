@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/HammerMei/agentcoop/actions/workflows/ci.yml/badge.svg)](https://github.com/HammerMei/agentcoop/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-%3E%3D3.12-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
+[![License](https://img.shields.io/badge/license-BSL%201.1%20%2B%20Apache--2.0-blue)](LICENSING.md)
 [![Stars](https://img.shields.io/github/stars/HammerMei/agentcoop?style=flat&color=yellow)](https://github.com/HammerMei/agentcoop/stargazers)
 
 ## What is AgentCoop?
@@ -204,3 +204,19 @@ teammates in a room. A gateway is a door. This had become the place behind the d
 we named it for that place. A **coop** is a shared home for agents, and a **co-op** is
 what they run inside it, because they work together. And yes, they all taste like
 chicken.
+
+---
+
+## License
+
+AgentCoop is source-available, under two licenses:
+
+- **The agent side and the adapters** are under the Apache License, Version 2.0. This is
+  what an agent's host runs to reach a gateway, and anyone may use it for any purpose.
+- **The gateway** is under the Business Source License 1.1. It is free to run for
+  non-commercial purposes, and for commercial purposes with up to five agents. Any other
+  production use needs a commercial license from A2H Labs LLC. Four years after a version
+  is published, that version becomes available under Apache-2.0.
+
+[LICENSING.md](LICENSING.md) says which file is under which license. Versions published
+before the change, including `v1.0.0`, stay under the MIT License.

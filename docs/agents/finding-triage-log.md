@@ -3012,3 +3012,31 @@ by the runner at the 15-minute limit while macOS 3.13 passed; on #304 it was the
 way round. Re-run.)
 
 Cost: one round, ~10 min of waiting.
+
+## PR #311 — the gateway moves to the Business Source License 1.1, the agent side and the adapters to Apache-2.0
+
+### Codex round 1 (`6f6e947`)
+
+`chain-check.py`: 1 finding over 1 round, no chain.
+
+| # | finding | gate | verdict |
+|---|---|---|---|
+| H1 | `coop read` runs `coop/entry.py` (the installed entry point) and `python -m coop` runs `coop/__main__.py`; neither carried the Apache header, so the documented agent commands ran through a BSL file and the fence test, which imported `coop.agent.cli` directly, did not see it | `cheap` (two headers, one line in `LICENSING.md`, `coop.entry` added to the fence test's import); also `silent`: the tests passed | FIX, unscored |
+
+True: `pyproject.toml` sets `coop = "coop.entry:main"`. In scope: the increment is to make
+the boundary checkable, and `LICENSING.md` claimed more than the test checked. Severity
+kept at Codex's P2: no behaviour changes, and the wrong statement was in a licensing
+document, which is where it matters. The dispatcher imports the operator CLI only when the
+command word is an operator's, so marking it Apache-2.0 brings no gateway module with it.
+
+Second rater, blind: same gate, same verdict, same fix. It noted the alternative of
+narrowing the claim to `python -m coop.agent` instead; not taken, because `coop read` is
+the documented command. No control was available; agreement in this round is not evidence
+of independence.
+
+### Codex round 2 (`850d136`)
+
+Clean: "Didn't find any major issues", Reviewed commit = head at the time, no new inline
+threads. That commit predates the H1 fix.
+
+Cost: two rounds, one blind rater, ~20 min.

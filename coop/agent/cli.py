@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """The agent-facing commands (design §3.3), thin clients of the doorbell API:
 
 ```
@@ -55,9 +56,9 @@ from ..errors import (
     RefusedSend,
 )
 from ..room.attachments import AttachmentRefused
+from ..room.hint import one_line, render_hint
 from ..room.model import ALL, Attachment, Post, Reply, Upload, Wake
 from ..room.platform import RefusedAttachment, RefusedPost
-from ..room.prompt import one_line, render_hint
 from .adapters import ADAPTERS
 from .client import HttpDoorbell
 

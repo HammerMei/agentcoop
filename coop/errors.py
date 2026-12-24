@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Errors an agent sees on the doorbell (design §3.3, §3.5). They are raised by the
 room core and carried to the agent by whichever client it uses: in process, as these
 exceptions; over HTTP, as the status and reason the API answers with."""

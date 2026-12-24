@@ -8,8 +8,8 @@ from dataclasses import replace
 
 import pytest
 
+from coop.room.hint import render_hint
 from coop.room.model import Decision, Hint, ThreadGroup
-from coop.room.prompt import render_hint
 from tests.coop.helpers import FAST, Sandbox, Script, ScriptedClassifier, reply
 from tools.fakeagent.agent import Behaviour, fail
 
