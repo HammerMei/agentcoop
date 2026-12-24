@@ -3073,4 +3073,10 @@ Taken as `NEW_WAKE_SLACK_SECONDS`. Control: #208 r1 F5 as of `b16bccb` (settled:
 that was wrong). The rater found it true and silent and gave FILE for a separate change, not
 DROP: passed. The first rater knew the control's answer, so it tests the second rater only.
 
-Cost: one round, one blind rater, ~25 min.
+### Codex round 2 (`2fe9e83`)
+
+Clean: "Didn't find any major issues", Reviewed commit = head, no new inline threads; the
+security review did not start (credits). Nothing to triage. The commit that adds this entry
+changes this file alone.
+
+Cost: two rounds, one blind rater, ~35 min.
