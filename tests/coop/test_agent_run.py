@@ -153,9 +153,13 @@ elif mode in ("bio", "bio-then-fails"):
         sys.exit(3)
 elif mode in ("fails", "fails2"):
     sys.exit(2)
-elif mode == "answers-slow-bio":  # the bio prompt: a second's work, then pushed; a wake: answered at once
+elif mode == "answers-slow-bio":  # the bio prompt: at work until the wake is answered, then pushed; a wake: answered at once
     if wake is None:
-        time.sleep(1.0)
+        # not a clock: on a slow runner the wake's two `coop` commands outlast any fixed second of work.
+        # A runner that served the wake only after this command would leave it to the bound, and push first.
+        waited = time.monotonic() + 20
+        while not (here / "done.txt").exists() and time.monotonic() < waited:
+            time.sleep(0.05)
         (here / "bio.md").write_text("I run the deploys")
         subprocess.run([sys.executable, "-m", "coop", "bio", "--file", str(here / "bio.md")], capture_output=True, text=True, check=True)
         (here / "pushed.txt").write_text(str(time.time_ns()))
@@ -177,10 +181,12 @@ def fake_cli(tmp_path: Path, mode: str) -> str:
     return str(script)
 
 
-@pytest.fixture(params=[2])
+@pytest.fixture(params=[30])
 async def served(request):
-    """A doorbell on a real port; the lease is the test's (2 s: the ``sleeps`` fake is
-    cut short; 10 s: a fake that runs two ``coop`` commands finishes on a loaded runner)."""
+    """A doorbell on a real port; the lease is the test's. 30 s unless the test is the
+    lease ending a command: the runner stops a command a second before its lease, and a
+    fake is one to four interpreters, which a loaded runner does not start in a second.
+    A long lease costs a passing test nothing: it is only waited out when it ends a command."""
     sb = Sandbox(clock=AsyncioClock(), attach_agent=False, params=replace(FAST, lease_seconds=request.param))
     async with Doorbell(sb.gateway, TOKENS, cancel_handlers=False) as server:
         url = f"http://{server.server.host}:{server.server.port}"
@@ -208,6 +214,16 @@ def runner_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind
 def once_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Once:
     adapter, env = _parts(url, tmp_path, mode, kind)
     return Once(doorbell, adapter, tmp_path / "state", tmp_path, env)
+
+
+async def _once_true(condition, then=lambda: None, seconds: float = 20) -> None:
+    """Call ``then`` once ``condition()`` holds: a stop keyed on what the command has
+    done, not on a clock a slow runner outlasts. Past the bound ``then`` runs anyway, so
+    the test ends on its own assertions and does not hang."""
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+    then()
 
 
 def bio_for(doorbell: HttpDoorbell, url: str, tmp_path: Path, mode: str, kind: str = "claude") -> Bio:
@@ -247,7 +263,6 @@ async def test_agent_run_runs_the_bio_command_once_at_every_start_fresh_bio_or_n
     assert err.count("coop agent run: the bio is at v1; running the bio command at start, beside the polls") == 1
 
 
-@pytest.mark.parametrize("served", [10], indirect=True)  # four interpreters in the same second: the loaded-runner lease
 async def test_a_wake_on_the_first_poll_is_served_while_the_bio_command_at_start_still_runs(served, tmp_path, monkeypatch):
     """The command at start is beside the polls, not before them: a wake the first poll
     brings ends `normal` after the runner started the bio command and before it pushed.
@@ -266,7 +281,7 @@ async def test_a_wake_on_the_first_poll_is_served_while_the_bio_command_at_start
     monkeypatch.setattr(Bio, "_started", spawning)
     runner = runner_for(doorbell, url, tmp_path, "answers-slow-bio", bio_at_start=True)
     asyncio.get_running_loop().call_later(0.1, lambda: asyncio.ensure_future(_stop_once_pushed(runner, sb)))
-    assert await asyncio.wait_for(runner.serve(wait=0.1), 20) == 0
+    assert await asyncio.wait_for(runner.serve(wait=0.1), 60) == 0
     assert sb.trace.last("turn_end", bot="a").outcome == "normal" and sb.gateway.agents["a"].bio_version == 1
     d = tmp_path / "answers-slow-bio"
     done, pushed = (int((d / f).read_text()) for f in ("done.txt", "pushed.txt"))
@@ -288,7 +303,7 @@ async def test_an_agent_up_before_its_gateway_pushes_the_bio_once_the_gateway_an
     doorbell.me = flaky_me
     runner = runner_for(doorbell, url, tmp_path, "bio", bio_at_start=True)
     asyncio.get_running_loop().call_later(0.1, lambda: asyncio.ensure_future(_stop_once_pushed(runner, sb)))
-    assert await asyncio.wait_for(runner.serve(wait=0.1), 15) == 0
+    assert await asyncio.wait_for(runner.serve(wait=0.1), 60) == 0
     assert sb.gateway.agents["a"].bio_version == 1
     err = capsys.readouterr().err
     assert err.count("[WARNING] the bio could not be checked (connection refused); checked again once the gateway answers a poll") == 1
@@ -296,7 +311,7 @@ async def test_an_agent_up_before_its_gateway_pushes_the_bio_once_the_gateway_an
 
 
 async def _stop_once_pushed(runner: Runner, sb: Sandbox, version: int = 1) -> None:
-    for _ in range(100):  # the fake spawns two interpreters: wait for the push and the command's end, not a clock
+    for _ in range(400):  # the fake spawns two interpreters: wait for the push and the command's end, not a clock
         if sb.gateway.agents.get("a") is not None and sb.gateway.agents["a"].bio_version >= version and runner._bio is None:
             break
         await asyncio.sleep(0.1)
@@ -319,7 +334,7 @@ async def test_agent_run_warns_and_polls_anyway_when_the_bio_command_fails_at_st
 
     runner = runner_for(doorbell, url, tmp_path, "fails", bio_at_start=True)
     stopping_after_the_check(runner)
-    assert await asyncio.wait_for(runner.serve(wait=0.1), 15) == 0
+    assert await asyncio.wait_for(runner.serve(wait=0.1), 60) == 0
     err = capsys.readouterr().err
     assert err.count("[ERROR] the command exited 2; the version is still 0") == 2  # at start, then at the check
     assert "[WARNING] the bio command failed at start; the missing-or-stale check follows the next answered poll" in err
@@ -329,7 +344,7 @@ async def test_agent_run_warns_and_polls_anyway_when_the_bio_command_fails_at_st
     # a command that pushed and then failed: the error line says the bio moved, and the check after it runs nothing
     runner = runner_for(doorbell, url, tmp_path, "bio-then-fails", bio_at_start=True)
     stopping_after_the_check(runner)
-    assert await asyncio.wait_for(runner.serve(wait=0.1), 15) == 0
+    assert await asyncio.wait_for(runner.serve(wait=0.1), 60) == 0
     err = capsys.readouterr().err
     assert err.count("[ERROR] the command exited 3; the bio moved to v1 anyway") == 1 and "the bio is still" not in err
     assert sb.gateway.agents["a"].bio_version == 1 and "running the bio command before the next poll" not in err
@@ -337,7 +352,7 @@ async def test_agent_run_warns_and_polls_anyway_when_the_bio_command_fails_at_st
     sb.gateway.agents["a"].bio_pushed_at = time.time() - 8 * 86400
     runner = runner_for(doorbell, url, tmp_path, "fails2", bio_at_start=True)
     stopping_after_the_check(runner)
-    assert await asyncio.wait_for(runner.serve(wait=0.1), 15) == 0
+    assert await asyncio.wait_for(runner.serve(wait=0.1), 60) == 0
     err = capsys.readouterr().err
     assert "the bio is stale; running the bio command before the next poll" in err
     assert "[WARNING] the bio is still stale; the classifier has the old one until" in err
@@ -346,8 +361,11 @@ async def test_agent_run_warns_and_polls_anyway_when_the_bio_command_fails_at_st
 async def test_a_stop_during_the_bio_command_at_start_ends_it_and_the_runner_promptly(served, tmp_path, capsys):
     sb, doorbell, url = served
     runner = runner_for(doorbell, url, tmp_path, "sleeps", bio_at_start=True)  # the bio command would sleep 30 s
-    asyncio.get_running_loop().call_later(0.8, runner.stop)
-    assert await asyncio.wait_for(runner.serve(wait=0.1), 10) == 0
+    heartbeat = tmp_path / "sleeps" / "heartbeat"  # the command is up, and so is the tool it started
+    stopping = asyncio.ensure_future(_once_true(heartbeat.exists, runner.stop))
+    assert await asyncio.wait_for(runner.serve(wait=0.1), 40) == 0
+    await stopping
+    assert heartbeat.exists()
     err = capsys.readouterr().err
     assert "running the bio command at start, beside the polls" in err and "[ERROR] stopped" in err and "[WARNING]" not in err
     assert "a" not in sb.gateway.bios
@@ -448,7 +466,6 @@ async def test_a_gateway_answering_the_check_with_an_error_is_asked_again_at_the
     assert calls["me"] == 0 and "[WARNING]" not in err and "[ERROR] the gateway refuses the token: bad token" in err
 
 
-@pytest.mark.parametrize("served", [10], indirect=True)  # the fake runs `coop` commands: the loaded-runner lease
 async def test_a_wake_answered_by_the_first_poll_is_served_before_the_deferred_bio_check(served, tmp_path):
     """A wake on the first answered poll: its lease started at that poll, so the turn
     runs first and the check (and its command, up to its own timeout) after it, never
@@ -470,7 +487,7 @@ async def test_a_wake_answered_by_the_first_poll_is_served_before_the_deferred_b
 
     runner.take, runner._bio_check = taking, checking
     await sb.human("@a hello", "t1")
-    assert await asyncio.wait_for(runner.serve(wait=0.1), 15) == 0
+    assert await asyncio.wait_for(runner.serve(wait=0.1), 60) == 0
     assert order == ["take", "bio", "bio"]
     assert sb.trace.last("turn_end", bot="a").outcome == "normal"
 
@@ -490,7 +507,7 @@ async def test_a_bio_that_goes_stale_while_the_runner_is_up_is_pushed_at_the_nex
 
     asyncio.get_running_loop().call_later(0, lambda: asyncio.ensure_future(go_stale()))
     asyncio.get_running_loop().call_later(0.2, lambda: asyncio.ensure_future(_stop_once_pushed(runner, sb, version=2)))
-    assert await asyncio.wait_for(runner.serve(wait=0.1), 15) == 0
+    assert await asyncio.wait_for(runner.serve(wait=0.1), 60) == 0
     assert sb.gateway.bios["a"] == "I run the deploys" and sb.gateway.agents["a"].bio_version == 2
     err = capsys.readouterr().err
     assert err.count("the bio is stale; running the bio command before the next poll") == 1 and "[WARNING]" not in err
@@ -511,7 +528,7 @@ async def test_a_failing_bio_command_is_tried_again_at_the_next_check(served, tm
             runner.stop()
 
     runner._bio_check = checking
-    assert await asyncio.wait_for(runner.serve(wait=0.1), 15) == 0
+    assert await asyncio.wait_for(runner.serve(wait=0.1), 60) == 0
     err = capsys.readouterr().err
     assert err.count("the bio is missing; running the bio command before the next poll") == 2
     assert err.count("[ERROR] the command exited 2; the version is still 0") == 2
@@ -657,8 +674,9 @@ async def test_once_is_one_error_line_on_a_failed_command_a_timeout_or_an_unknow
     assert await once_for(doorbell, url, tmp_path, "fails").run("team", "task") == 1
     assert _errors(capsys) == ["[ERROR] the command exited 2"]
     started = time.monotonic()
-    assert await once_for(doorbell, url, tmp_path, "sleeps").run("team", "task", timeout=1) == 1
-    assert time.monotonic() - started < 15 and _errors(capsys) == ["[ERROR] the command was ended after 1 s"]
+    # 4 s, not 1: the grandchild is the second interpreter, and it has to be writing before the timeout
+    assert await once_for(doorbell, url, tmp_path, "sleeps").run("team", "task", timeout=4) == 1
+    assert time.monotonic() - started < 15 and _errors(capsys) == ["[ERROR] the command was ended after 4 s"]
     heartbeat = tmp_path / "sleeps" / "heartbeat"
     size = heartbeat.stat().st_size
     await asyncio.sleep(0.5)
@@ -692,11 +710,17 @@ async def test_once_stopped_during_the_fetch_starts_nothing_and_stopped_during_t
     assert not (tmp_path / "echo" / "argv.json").exists()  # the command never started
     monkeypatch.undo()
     once = once_for(doorbell, url, tmp_path, "sleeps")
-    asyncio.get_running_loop().call_later(0.5, once.stop)
-    started = time.monotonic()
-    assert await once.run("team", "task", timeout=30) == 1
-    assert time.monotonic() - started < 10 and _errors(capsys) == ["[ERROR] stopped"]
     heartbeat = tmp_path / "sleeps" / "heartbeat"
+    stopped: dict[str, float] = {}
+
+    def stop():  # once the grandchild is writing: what the stop has to end is there
+        stopped["at"] = time.monotonic()
+        once.stop()
+
+    stopping = asyncio.ensure_future(_once_true(heartbeat.exists, stop))
+    assert await once.run("team", "task", timeout=60) == 1
+    await stopping
+    assert time.monotonic() - stopped["at"] < 10 and _errors(capsys) == ["[ERROR] stopped"]  # the stop, not the 60 s
     size = heartbeat.stat().st_size
     await asyncio.sleep(0.5)
     assert heartbeat.stat().st_size == size  # the grandchild went with the group
@@ -716,7 +740,6 @@ async def test_once_bounds_the_context_it_puts_on_the_command_line_in_bytes(serv
     assert "(the 5 older posts left out" in text and "\ufffd" not in text  # said; cut on a character boundary
 
 
-@pytest.mark.parametrize("served", [10], indirect=True)
 async def test_a_turn_the_agent_closes_itself_is_normal_and_its_session_is_kept(served, tmp_path, capsys):
     sb, doorbell, url = served
     runner = runner_for(doorbell, url, tmp_path, "answers")
@@ -748,7 +771,6 @@ async def test_a_command_that_exits_without_done_fails_the_turn_loudly(served, t
     assert runner.sessions["team"] == "x"  # a first turn keeps the id the output names: the CLI may rename ours
 
 
-@pytest.mark.parametrize("served", [10], indirect=True)  # the fake runs `coop` commands: the loaded-runner lease
 async def test_a_done_that_forgot_the_thread_is_refused_in_the_command_and_the_turn_fails_as_invalid_when_it_exits(served, tmp_path, capsys):
     """The agent's ``coop done`` exits 1 with the thread and the commands that cover it,
     so the mistake is visible inside the session; a command that exits anyway ends the
@@ -767,7 +789,6 @@ async def test_a_done_that_forgot_the_thread_is_refused_in_the_command_and_the_t
     assert f"[WARNING] wake {wake.wake_id}: no done from agent (exit 0)" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("served", [10], indirect=True)  # the fake runs `coop` commands: the loaded-runner lease
 async def test_a_done_corrected_after_the_refusal_closes_a_normal_turn(served, tmp_path):
     sb, doorbell, url = served
     runner = runner_for(doorbell, url, tmp_path, "forgets-then-answers")
@@ -778,6 +799,7 @@ async def test_a_done_corrected_after_the_refusal_closes_a_normal_turn(served, t
     assert (end.outcome, end.refused_dones) == ("normal", 1)
 
 
+@pytest.mark.parametrize("served", [5], indirect=True)  # the one lease meant to end: 4 s for the fake's two interpreters to be up
 async def test_the_lease_ends_the_command_and_its_process_group(served, tmp_path, capsys):
     sb, doorbell, url = served
     runner = runner_for(doorbell, url, tmp_path, "sleeps")
@@ -785,7 +807,7 @@ async def test_the_lease_ends_the_command_and_its_process_group(served, tmp_path
     wake = await doorbell.poll()
     started = time.monotonic()
     await runner.take(wake)
-    assert time.monotonic() - started < 15  # the lease is 2 s, the grace 5 s; the fake would sleep 30
+    assert time.monotonic() - started < 15  # the lease is 5 s, the grace 5 s; the fake would sleep 30
     assert "lease expired" in capsys.readouterr().err
     assert sb.trace.last("turn_end", bot="a").outcome == "backend_failure"
     heartbeat = tmp_path / "sleeps" / "heartbeat"
@@ -832,7 +854,7 @@ async def test_a_stubborn_grandchild_holding_stdout_is_killed_with_the_group_and
     await sb.human("@a hello", "t1")
     started = time.monotonic()
     await runner.take(await doorbell.poll())
-    assert time.monotonic() - started < 10  # the command exited at once: the group is ended then, not at the lease (2 s)
+    assert time.monotonic() - started < 8  # the command exited at once: the group is ended then, not at the lease (30 s)
     assert "no done from agent (exit 0)" in capsys.readouterr().err  # the kill reached the grandchild: the pipes closed, the read ended
 
 
@@ -892,7 +914,7 @@ async def test_stop_cancels_the_poll_ends_the_command_and_fails_its_wake_as_stop
     await sb.human("@a hello", "t1")
     await doorbell.bio("fresh")  # no bio command at start: this test is about the loop
     serving = asyncio.ensure_future(runner.serve(wait=5))
-    await asyncio.sleep(0.8)  # the wake is taken, the command sleeping
+    await _once_true((tmp_path / "sleeps" / "heartbeat").exists)  # the wake is taken, the command and its tool up
     assert runner._process is not None
     runner.stop()
     assert await asyncio.wait_for(serving, 10) == 0
