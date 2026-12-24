@@ -5,8 +5,8 @@ The endpoints and what each answers:
 
 ```
 GET  /v1/agents/me/wake?wait=S          {"wake": <wake> | null}; waits up to S seconds
-GET  /v1/agents/me/pending?wait=S       {"pending": {"waiting": seconds} | null}; waits up to S seconds for a wake
-                                        to be issued; claims nothing, and is not a sign of life
+GET  /v1/agents/me/pending?wait=S       {"pending": {"waiting": seconds, "lease": bool} | null}; waits up to S
+                                        seconds for a wake to be issued; claims nothing, and is not a sign of life
 GET  /v1/agents/me/posts?wake=W         {"wake": <wake>, "posts": [<post>]}
 GET  /v1/agents/me/posts?room=R         {"posts": [<post>]}; &after=ID from that post, &last=N the newest N
 POST /v1/agents/me/posts                {"post": <post> | null, "warnings": [..]}; body is a reply, plus "room";
@@ -147,7 +147,8 @@ async def pending(request: web.Request) -> web.Response:
     """Whether a wake of the agent's waits unclaimed, and for how long: the doorbell
     alone, for a process that rings the agent and leaves the wake to it. Long-polls
     until a wake is issued; one already waiting answers at once. The wake stays where
-    it is, with its lease not started, and the answer carries nothing of it."""
+    it is, with its lease not started, and the answer carries nothing of it. ``lease``
+    says the agent holds a lease in another room: it is there, and busy."""
     doorbell: _Doorbell = request.app[DOORBELL]
     agent = request[AGENT]
     wait = _wait(request)
@@ -162,7 +163,8 @@ async def pending(request: web.Request) -> web.Response:
         except TimeoutError:
             pass
         waiting = doorbell.gateway.pending(agent)
-    return web.json_response({"pending": None if waiting is None else {"waiting": waiting}})
+    found = None if waiting is None else {"waiting": waiting, "lease": doorbell.gateway.holds_lease(agent)}
+    return web.json_response({"pending": found})
 
 
 async def wake(request: web.Request) -> web.Response:

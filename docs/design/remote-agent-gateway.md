@@ -188,7 +188,7 @@ this increment.
 
 ```
 GET  /v1/agents/me/wake?wait=30        long-poll; returns one wake or nothing
-GET  /v1/agents/me/pending?wait=30     long-poll; {waiting: seconds} when a wake waits unclaimed, or nothing; claims nothing
+GET  /v1/agents/me/pending?wait=30     long-poll; {waiting: seconds, lease: bool} when a wake waits unclaimed, or nothing; claims nothing
 POST /v1/agents/me/done                {wake_id, answered: [threads], failed?: reason, misrouted?: why}; 422 {error, threads} where the room enforces and a must-reply thread is uncovered
 POST /v1/agents/me/bio                 {text}
 GET  /v1/agents/me                     the agent's rooms (their handles), its bio version, and whether the bio is missing or stale; what coop rooms calls
@@ -285,7 +285,9 @@ for a process that is not the agent: one that starts an agent with no process of
 its own between turns, or wakes the host of an agent whose poller sleeps with it.
 The request long-polls on the same signal as the wake poll and answers at once
 when a wake already waits. It starts no lease, records no read, and carries
-nothing of the wake. A wake of a paused bot is not pending, since a poll would
+nothing of the wake. Beside the seconds it says whether the agent holds a lease
+in another room, which tells a wake left by a busy agent from one left by an
+absent agent. A wake of a paused bot is not pending, since a poll would
 not hand it out. The request does not set `last_seen`: the asker is not the
 agent, and counting it would show a sleeping agent as online. Its time is kept
 apart as `last_pending_check`, and `coop status` prints its age beside the agent's state. Whether and when to
@@ -539,7 +541,10 @@ run: it never polls for a wake. It asks `GET /v1/agents/me/pending`, and when a
 wake has waited `--after` seconds it runs one configured command, which is given
 nothing about the wake. The agent the command starts or wakes polls for the wake
 itself. After the command exits the wake is left `--after` seconds, and at least
-10, before the command runs for it again. The command runs in its own process
+10, before the command runs for it again. Each further run for the same wake
+waits twice as long as the one before, up to 30 minutes. A wake issued after
+the last run starts over. The lease flag is printed with the run and does not
+change whether the command runs. The command runs in its own process
 group, one at a time, and is ended after `--timeout` seconds. A 401 ends the
 process, and so does a 404, which is a gateway without the request.
 

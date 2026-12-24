@@ -206,7 +206,7 @@ class StubDoorbell:
         self.rules_calls = 0
         self.done_calls: list[tuple[str, str | None]] = []
         self.polls: list[object] = []
-        self.pendings: list[object] = []  # the answers to a pending check, in turn; then nothing waits
+        self.pendings: list[object] = []  # the answers to a pending check (``Pending`` or an error), in turn; then nothing waits
 
     async def rules(self):
         self.rules_calls += 1

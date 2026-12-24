@@ -11,6 +11,11 @@ wake the agent left waiting that long).
 
 The command is given nothing about the wake. It runs in its own process group,
 one at a time, and is ended after ``--timeout`` seconds.
+
+A wake that stays unclaimed is rung for again, each time after twice the pause of
+the time before, up to ``RING_AGAIN_MAX_SECONDS``: a command that cannot wake the
+agent (a login that ran out, a host that is gone) is not run every minute for ever.
+A new wake starts over.
 """
 
 from __future__ import annotations
@@ -18,27 +23,35 @@ from __future__ import annotations
 import asyncio
 import shlex
 import sys
+import time
+from collections.abc import Callable
 
 import httpx
 
 from ..errors import DoorbellError
-from .client import HttpDoorbell
+from .client import HttpDoorbell, Pending
 from .run import RETRY_SECONDS, _end_group
 
 # After a ring the wake is left at least this long to be claimed before the next
 # one, whatever ``--after`` says: a command that fails at once must not be run in a loop.
 RING_AGAIN_SECONDS = 10.0
+RING_AGAIN_MAX_SECONDS = 1800.0  # where the doubling stops
 
 
 class Bell:
     def __init__(self, doorbell: HttpDoorbell, command: list[str], after: float = 0.0, timeout: float = 300.0,
-                 ring_again: float = RING_AGAIN_SECONDS) -> None:
+                 ring_again: float = RING_AGAIN_SECONDS, now: Callable[[], float] = time.monotonic) -> None:
         self.doorbell = doorbell
         self.command = command
         self.after = after
         self.timeout = timeout
         self.ring_again = max(after, ring_again)
+        self.now = now
         self.rings = 0
+        # The rings for the wake that waits now, and when the last one ended: what the
+        # pause before the next is counted from.
+        self._streak = 0
+        self._rang_at = 0.0
         self.stopping = False
         self._stopped = asyncio.Event()
         self._check: asyncio.Future | None = None
@@ -57,7 +70,7 @@ class Bell:
         while not self.stopping:
             self._check = asyncio.ensure_future(self.doorbell.pending(wait))
             try:
-                waiting = await self._check
+                found = await self._check
             except asyncio.CancelledError:
                 if not self.stopping:
                     raise
@@ -78,19 +91,46 @@ class Bell:
             finally:
                 self._check = None
             retry = 0
-            if waiting is None:
-                continue  # the long-poll ended with nothing waiting: ask again
-            if waiting < self.after:
-                await self._pause(self.after - waiting)  # the agent may still claim it
-                continue
-            await self.ring(waiting)
-            await self._pause(self.ring_again)
+            pause = self.pause_before_ring(found)
+            if pause is None:
+                await self.ring(found)
+            elif pause > 0:
+                await self._pause(pause)
         return 0
 
-    async def ring(self, waiting: float) -> None:
+    def pause_before_ring(self, found: Pending | None) -> float | None:
+        """How long to wait before asking again, given the answer to a pending check:
+        ``None`` to ring now, 0 to ask again at once (nothing waits: the next check is
+        the long-poll)."""
+        if found is None:
+            self._streak = 0
+            return 0.0
+        since_ring = self.now() - self._rang_at
+        if self._streak and found.waiting < since_ring:
+            self._streak = 0  # issued after the last ring: the wake rung for was claimed, this is a new one
+        if found.waiting < self.after:
+            return self.after - found.waiting  # the agent may still claim it
+        if self._streak:
+            due = min(self.ring_again * 2 ** min(self._streak - 1, 30), RING_AGAIN_MAX_SECONDS)
+            if since_ring < due:
+                # asked again every ``ring_again``, so a new wake is not left to the long pause
+                return min(self.ring_again, due - since_ring)
+        return None
+
+    async def ring(self, found: Pending) -> None:
         """Run the command once and wait for it to exit."""
         self.rings += 1
-        print(f"a wake has waited {waiting:.0f} s: running {shlex.join(self.command)}", file=sys.stderr)
+        self._streak += 1
+        again = f", ring {self._streak} for it" if self._streak > 1 else ""
+        busy = ", the agent in a turn elsewhere" if found.lease else ""
+        print(f"a wake has waited {found.waiting:.0f} s{again}{busy}: running {shlex.join(self.command)}",
+              file=sys.stderr)
+        try:
+            await self._run()
+        finally:
+            self._rang_at = self.now()
+
+    async def _run(self) -> None:
         try:
             process = await asyncio.create_subprocess_exec(*self.command, stdin=asyncio.subprocess.DEVNULL,
                                                            start_new_session=True)

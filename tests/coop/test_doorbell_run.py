@@ -14,6 +14,7 @@ import pytest
 from coop.agent import bell as bell_module
 from coop.agent.bell import Bell
 from coop.agent.cli import parser, run
+from coop.agent.client import Pending
 from coop.errors import DoorbellError
 
 from .helpers import StubDoorbell, once_true
@@ -92,6 +93,63 @@ async def test_a_wake_still_unclaimed_rings_again_and_a_failing_command_is_said_
     assert capsys.readouterr().err.count("[ERROR] the command exited 3") >= 2
 
 
+class Clock:
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def rung(bell: Bell, clock: Clock) -> None:
+    """What ``ring`` records, without running a command."""
+    bell._streak += 1
+    bell._rang_at = clock()
+
+
+def test_a_wake_that_stays_unclaimed_is_rung_for_after_twice_the_pause_each_time_up_to_the_cap():
+    clock = Clock()
+    bell = Bell(StubDoorbell(), ["true"], after=60, now=clock)
+    waited = 60.0
+    assert bell.pause_before_ring(Pending(waited)) is None  # waited `after`: ring
+    for due in (60, 120, 240, 480, 960, 1800, 1800):
+        rung(bell, clock)
+        clock.t += due - 1
+        waited += due - 1
+        assert bell.pause_before_ring(Pending(waited)) == 1  # not yet
+        clock.t += 1
+        waited += 1
+        assert bell.pause_before_ring(Pending(waited)) is None
+    rung(bell, clock)
+    clock.t += 30
+    # asked again every `ring_again` while it waits, so a new wake is not left to the long pause
+    assert bell.pause_before_ring(Pending(waited + 30)) == 60
+
+
+def test_a_new_wake_starts_over_whether_the_old_one_was_seen_claimed_or_not():
+    clock = Clock()
+    bell = Bell(StubDoorbell(), ["true"], after=60, now=clock)
+    for _ in range(4):
+        rung(bell, clock)
+    clock.t += 60
+    assert bell.pause_before_ring(None) == 0 and bell._streak == 0  # claimed: asked again at once, by long-poll
+    for _ in range(4):
+        rung(bell, clock)
+    clock.t += 60
+    assert bell.pause_before_ring(Pending(5.0)) == 55  # issued after the last ring: its own `after`, no doubling
+    clock.t += 55
+    assert bell.pause_before_ring(Pending(60.0)) is None
+
+
+async def test_the_ring_says_which_ring_it_is_and_that_the_agent_is_in_a_turn_elsewhere(capsys):
+    bell = Bell(StubDoorbell(), ["true"])
+    await bell.ring(Pending(62.0))
+    await bell.ring(Pending(75.0, lease=True))
+    err = capsys.readouterr().err
+    assert "a wake has waited 62 s: running true" in err
+    assert "a wake has waited 75 s, ring 2 for it, the agent in a turn elsewhere: running true" in err
+
+
 def test_the_pause_after_a_ring_is_never_shorter_than_after_or_the_floor(served):
     _, doorbell, _ = served
     assert Bell(doorbell, ["true"]).ring_again == bell_module.RING_AGAIN_SECONDS
@@ -139,7 +197,7 @@ async def test_a_gateway_that_does_not_answer_is_asked_again(tmp_path, capsys, m
     monkeypatch.setattr(bell_module, "RETRY_SECONDS", (0.01,))
     mark = tmp_path / "rung"
     stub = StubDoorbell()
-    stub.pendings = [httpx.ConnectError("refused"), DoorbellError(502, "bad gateway"), 5.0]
+    stub.pendings = [httpx.ConnectError("refused"), DoorbellError(502, "bad gateway"), Pending(5.0)]
     bell = Bell(stub, marking(mark), ring_again=NEVER)
     assert await serve(bell, lambda: marks(mark) == 1) == 0
     err = capsys.readouterr().err

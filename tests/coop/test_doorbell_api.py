@@ -665,7 +665,8 @@ async def test_pending_says_how_long_a_wake_has_waited_and_leaves_it_for_the_pol
     await sb.human("@a hello", "t1")
     await asyncio.sleep(0.2)
     found = await pending_for(api, "a")
-    assert set(found) == {"waiting"} and 0.2 <= found["waiting"] < 5  # nothing of the wake but its age
+    assert set(found) == {"waiting", "lease"} and 0.2 <= found["waiting"] < 5  # nothing of the wake but its age
+    assert found["lease"] is False
     assert (await pending_for(api, "a"))["waiting"] >= found["waiting"]  # asked twice: still there
     turn = sb.gw.status()["bots"]["a"]["wake"]
     assert turn["leased"] is False and turn["expires_at"] is None and not sb.gateway.holds_lease("a")
@@ -710,6 +711,15 @@ async def test_pending_is_the_oldest_wake_across_the_agents_rooms(api, sb):
     await asyncio.sleep(0.2)
     await sb.human("@a second", "t1")
     assert (await pending_for(api, "a"))["waiting"] >= 0.2
+
+
+async def test_pending_says_the_agent_holds_a_lease_in_another_room(api, sb):
+    """There, and busy: a one-turn-at-a-time agent leaves the second room's wake waiting."""
+    other = sb.add_room("side", ["a"])
+    await sb.human("@a first", "t1")
+    assert (await wake_for(api, "a"))["room"] == "team"
+    await other.post("H", "@a second", "s1")
+    assert (await pending_for(api, "a"))["lease"] is True
 
 
 async def test_pending_refuses_a_wait_that_is_not_a_number(api):
