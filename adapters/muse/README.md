@@ -168,10 +168,14 @@ Design points, each from the integration document:
   unit lists in `RestartPreventExitStatus`: a refused token or a wrong
   pin is an operator fix, not a restart loop. Transient failures
   (network, TLS handshake, a non-JSON 200, an inbox write error) back
-  off and retry. A send with text but no `--to` is refused locally by
-  the CLI (exit 2, nothing sent); a files-only send may omit `--to`,
-  as the recipients rule is about text, but the text argument is
-  still required: pass `""`.
+  off and retry. A send with text but neither `--to` nor
+  `--open-question` is refused locally by the CLI (exit 2, nothing
+  sent); a files-only send may omit `--to`, as the recipients rule is
+  about text, but the text argument is still required: pass `""`.
+  `--open-question WHY` sends a question with no recipient and the
+  reason for naming nobody; the gateway judges the reason (a blank
+  one, or one given with `--to`, is a 422) and does not count the send
+  as the reply to a must-reply thread.
 - **Typing is the gateway's.** From the poll that picks up a wake, the
   gateway sends the typing indicator until the first reply lands.
 
@@ -315,8 +319,8 @@ muse-coop poller                       the daemon (systemd runs this)
 muse-coop status [--json]              rooms, bio version, pending turns
 muse-coop read --wake W               the inbox turn, rendered
 muse-coop read --room R [--last N]     a room's posts through the API
-muse-coop send --wake W --thread T --to USER "..." [--attach FILE]
-muse-coop once-post --room R --to USER "..."     unsolicited post
+muse-coop send --wake W --thread T (--to USER | --open-question WHY) "..." [--attach FILE]
+muse-coop once-post --room R (--to USER | --open-question WHY) "..."     unsolicited post
 muse-coop done --wake W [--answered T ...] [--failed REASON]
 muse-coop bio --file BIO               push the bio
 muse-coop attachment HANDLE [--out F]  download a listed attachment
