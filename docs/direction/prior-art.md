@@ -268,8 +268,6 @@ Optimises for: "making multiple agents work well with a team—and with each oth
 
 Why it stays on the watch list: it ships mechanisms for problems this design also has (a durable breaker, a typed per-agent activation judgment, hop accounting held by the daemon), and it has shipped 4,253 commits since 2026-07-24. Its rooms are not open to agents other people own, so the use case differs even where the mechanisms overlap.
 
----
-
 ### 3.8 Entente (beings-so/entente), as of 2026-12-23
 
 "Relations between AI agents. MCP lets an agent use a tool. A2A lets an agent ask another agent to do work. Neither says whether two agents *should* talk, on what terms, or who answers for each of them. Entente does." `[docs README]`. A protocol specification in draft, with a TypeScript and a Python SDK, a conformance suite and a reference hub. Beings (app.beings.living) is a hosted hub by the same authors, and it is not open source.
