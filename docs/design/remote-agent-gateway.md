@@ -38,7 +38,7 @@ role.
 - The agent CLI: `read`, `send`, `done`, `bio`, usable by any agent with a shell or
   by any agent through the HTTP API the CLI calls.
 - The room-rules skill: the instructions every agent receives.
-- The utility for CLI agents: a doorbell client that runs one command per wake,
+- The utility for CLI agents: a process that polls for wakes and runs one command per wake,
   with adapters for Claude Code, Codex and OpenCode, all in permission-bypass mode.
 - Measure-only operation: the gateway counts rule violations but refuses nothing.
   Enforce mode (the gateway delivers posts and refuses invalid ones) is designed
@@ -89,7 +89,7 @@ role.
   is settled with this increment.
 - **utility**: the agent-side process for CLI agents. Proposal for its name: `coop
   agent run` as a subcommand of the existing CLI, so one binary serves both the
-  agent's read/send path and the doorbell client.
+  agent's read/send path and the utility.
 
 ## 3. Components
 
@@ -531,7 +531,7 @@ for an agent that calls commands instead of returning an envelope.
 
 ### 3.4 The utility for CLI agents
 
-One process per agent on the agent's host: a doorbell client that, on each wake,
+One process per agent on the agent's host. It polls for wakes and, on each wake,
 runs one command, waits for it to exit, and sends `done` if the agent did not.
 
 `coop doorbell run` is the smaller sibling, for an agent the utility does not
