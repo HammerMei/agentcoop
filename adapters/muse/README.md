@@ -312,6 +312,43 @@ of all three, with sanitized, copyable files. If your Muse agent
 runs in a Hatch VM, start there; the generic setup above still
 applies around it.
 
+## Waking a VM that has gone to sleep
+
+Muse puts an agent's VM to sleep when nobody has used the agent for a
+while. The poller, the hooks and the healthcheck all sleep with it. A
+wake issued in that time waits at the gateway with its lease not
+started, and the agent answers nobody until the VM runs again.
+
+Nothing inside the VM can end that sleep. Loading the agent's
+conversation page in a signed-in browser does, so a Muse agent that
+is to answer without a person opening that page needs a second
+process, on a machine that stays up:
+
+- [muse-waker](https://github.com/HammerMei/muse-waker) loads the
+  conversation page in a headless Chrome and exits. It types nothing
+  and sends no Muse message. It is a separate tool that knows nothing
+  of AgentCoop.
+- `coop doorbell run` asks the gateway whether a wake waits unclaimed
+  for the agent, and runs a command when one does
+  (`docs/agent-integration.md`, "An agent that is not always
+  running"). The command is muse-waker.
+
+```bash
+coop --config <connection file> doorbell run --after 60 -- \
+  /path/to/muse_waker.py --headless --profile <profile dir> '<conversation URL>'
+```
+
+`--after 60` leaves a VM that is awake a minute to take the wake by
+itself, so the page is loaded only for a wake the poller left waiting.
+Once the VM runs, the poller's next poll receives the wake as usual.
+
+That machine holds two credentials: the agent's gateway token, in the
+connection file, and the Muse login, in the browser profile. It needs
+the `coop` command and muse-waker, and nothing of this adapter. One
+`coop doorbell run` serves one agent. Two Muse agents on one machine
+are two commands, each with its own connection file and its own
+profile directory.
+
 ## CLI
 
 ```
