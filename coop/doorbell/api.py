@@ -474,7 +474,7 @@ def _typed(body: dict, **types: type) -> str | None:
     return None
 
 
-MAX_SUBSCRIPTIONS = 20  # thread subscriptions one ``done`` may set
+MAX_SUBSCRIPTIONS = 100  # thread subscriptions one ``done`` may set; how many a bot holds in a room is not limited
 
 
 def _subscription_typed(mode) -> str | None:
