@@ -3117,4 +3117,11 @@ eviction it describes was already built at that commit (`19ed764`), and the rate
 found the finding false as stated. So no control tested this round: the agreement is
 **uncorroborated**, and not evidence of independence.
 
-Cost: one round so far, one blind rater, ~30 min.
+### Codex rounds 2 and 3 (`ca91cfe`, `a8106bf`)
+
+Clean on both, code review and security review: "Didn't find any major issues" and "No
+security issues were found", Reviewed commit = head each time, no new inline threads, no
+chain. Round 3 reviewed the cap's change from 20 to 100. Nothing to triage. The commit that
+adds this entry changes this file alone.
+
+Cost: three rounds, one blind rater, ~40 min.
