@@ -741,7 +741,8 @@ async def test_a_mistyped_or_unknown_subscription_is_400_before_anything_moves(a
     for value, error in ((["t1"], "done: subscriptions must be a dict"),
                          ({"t1": 5}, f"done: subscriptions: t1 must be one of {modes}"),
                          ({"t1": "following"}, f"done: subscriptions: t1 must be one of {modes}"),
-                         ({"nowhere": "subscribed"}, "done: subscription: no thread 'nowhere' in this room")):
+                         ({"nowhere": "subscribed"}, "done: subscription: no thread 'nowhere' in this room"),
+                         ({f"t{i}": "subscribed" for i in range(21)}, "done: subscriptions: at most 20 threads on one done")):
         r = await api.post("/v1/agents/me/done", headers=as_("a"),
                            json={"wake_id": wake["wake_id"], "answered": ["t1"], "subscriptions": value})
         assert (r.status_code, r.json()["error"]) == (400, error)

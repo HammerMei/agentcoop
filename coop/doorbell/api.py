@@ -474,6 +474,9 @@ def _typed(body: dict, **types: type) -> str | None:
     return None
 
 
+MAX_SUBSCRIPTIONS = 20  # thread subscriptions one ``done`` may set
+
+
 def _subscription_typed(mode) -> str | None:
     """A thread subscription is one of the three modes (docs/design/agent-participation.md §3.2)."""
     if mode is not None and mode not in SUBSCRIPTIONS:
@@ -483,7 +486,10 @@ def _subscription_typed(mode) -> str | None:
 
 def _subscriptions_typed(body: dict) -> str | None:
     """A ``done``'s subscriptions: thread → mode, each entry checked (``_typed`` sees only
-    that it is a dict)."""
+    that it is a dict), and no more of them than a turn has threads to decide about: each
+    is looked up in the room's log, under the room's lock."""
+    if len(body.get("subscriptions") or {}) > MAX_SUBSCRIPTIONS:
+        return f"subscriptions: at most {MAX_SUBSCRIPTIONS} threads on one done"
     for thread, mode in (body.get("subscriptions") or {}).items():
         if not isinstance(mode, str) or _subscription_typed(mode) is not None:
             return f"subscriptions: {thread} must be one of {', '.join(SUBSCRIPTIONS)}"

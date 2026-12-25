@@ -364,3 +364,32 @@ async def test_a_control_only_post_wakes_no_subscribed_bot_at_arrival_or_at_the_
     await sb.human("mute: @b", "t1")
     await sb.run(30)
     assert sb.trace.count("turn_start", bot="a", source="subscribed") == 0
+
+
+async def test_a_mode_set_on_a_done_in_a_thread_no_control_touched_is_as_old_as_the_threads_last_post():
+    """The turn's commit prunes the thread's default entry before the mode is applied: the
+    lifetime is still counted from the last post, not from the ``done``."""
+    script = Script().on(replies(item("t1", done=True, subscription="unsubscribed")), bot="a", source="picked")
+    sb = Sandbox(script=script, classifier=ScriptedClassifier(default=Decision(add=("a",)), latency=0.5), params=NO_CATCH_UP,
+                 duration=500)
+    await sb.human("who can look at the deploy?", "t1")  # t = 0
+    await sb.run(600)  # a's done lands 500 s after the post
+    assert sb.gw.subscription("a", "t1") == "unsubscribed" and sb.gw.settings["t1"].last_activity == 0
+    await sb.run(86_400 - 600 + 10)  # a day after the post, less than a day after the done
+    await sb.human("who can look at the deploy now?", "t1")
+    await sb.run(5)
+    assert sb.trace.count("subscription_expired", bot="a", thread="t1") == 1
+    assert sb.trace.count("turn_start", bot="a", source="picked") == 2
+
+
+async def test_a_done_that_sets_several_modes_saves_the_room_once():
+    sb = Sandbox(params=NO_CATCH_UP, attach_agent=False)
+    for thread in ("t1", "t2", "t3"):
+        await sb.human("news", thread)
+    await sb.human("@a hello", "t4")
+    wake = sb.gateway.poll("a")
+    sb.gateway.read("a", wake.wake_id)
+    saves = []
+    sb.gw.on_change = lambda: saves.append(sb.trace.count("subscription_changed"))
+    await sb.gw.done("a", wake.wake_id, answered=("t4",), subscriptions={"t1": "subscribed", "t2": "unsubscribed", "t3": "default"})
+    assert saves == [0, 2]  # the commit, then the two changes together; t3 was already default

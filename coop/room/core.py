@@ -1233,8 +1233,8 @@ class RoomCore:
         if reply.subscription is not None:
             # the send passed: the mode applies to the thread it landed in, a new one included
             thread = post.thread if post is not None else reply.thread
-            if thread is not None:
-                self._set_subscription(bot, thread, reply.subscription, reply.wake_id, "send")
+            if thread is not None and self._set_subscription(bot, thread, reply.subscription, reply.wake_id, "send"):
+                self._changed()
         if run is not None and reply.thread is not None and reply.open_question is None:
             # a reply was given (5.6, 5.9); ``_post_failed`` says which failures count too. An
             # open question names nobody, so it is not the reply a must-reply thread is owed
@@ -1253,25 +1253,32 @@ class RoomCore:
             if not new_thread and not self.platform.thread_posts(thread):
                 raise InvalidReply(f"subscription: no thread {thread!r} in this room")
 
-    def _set_subscription(self, bot: str, thread: str, mode: str, wake_id: str | None, via: str) -> None:
-        """Record the bot's own choice for ``thread``. ``default`` removes the record. A
-        mode that is already the thread's is not a change and leaves no trace."""
+    def _set_subscription(self, bot: str, thread: str, mode: str, wake_id: str | None, via: str) -> bool:
+        """Record the bot's own choice for ``thread``, and say whether it changed anything;
+        the caller tells the store once. ``default`` removes the record. A mode that is
+        already the thread's is not a change and leaves no trace."""
+        posts = self.platform.thread_posts(thread, newest_first=True)
+        if posts:
+            # a thread no control touched has been pruned, its entry would come back as old as
+            # now: the mode's lifetime is counted from the thread's last post, as a mute's is
+            self._thread_seen(thread, posts[0].time)
         settings = self._thread(thread)
         was = settings.subscriptions.get(bot, "default")
         if mode == was:
-            return
+            return False
         if mode == "default":
             del settings.subscriptions[bot]
         else:
             settings.subscriptions[bot] = mode
         self.trace.add(self.now(), "subscription_changed", gateway=self.name, bot=bot, thread=thread,
                        wake=wake_id, via=via, **{"from": was, "to": mode})
-        self._changed()
+        return True
 
     def _set_subscriptions(self, bot: str, modes: dict[str, str], wake_id: str) -> None:
-        """What a ``done`` carried, applied as the turn closes normally."""
-        for thread, mode in sorted(modes.items()):
-            self._set_subscription(bot, thread, mode, wake_id, "done")
+        """What a ``done`` carried, applied as the turn closes normally and saved once."""
+        changed = [self._set_subscription(bot, thread, mode, wake_id, "done") for thread, mode in sorted(modes.items())]
+        if any(changed):
+            self._changed()
 
     def _attributed(self, bot: str, reply: Reply) -> TurnRun | None:
         """The live turn a send belongs to, or None for an unsolicited send. A wake id
