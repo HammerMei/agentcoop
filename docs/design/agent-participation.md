@@ -73,6 +73,14 @@ preference` and asks for:
   to what it said, the systems it is the one to look at.
 - The posts that look like its work and are not: a topic it only touches, a question
   another bot already answered, an exchange between other bots that asks it nothing.
+- The room's social conversation it takes part in: a link someone shares, a joke, talk
+  about the room's members and what they did. The section asks this as its own item and
+  calls it social conversation. A section that asks only about work gets a text about
+  work, and the classifier then picks the bot for nothing else. A word such as "chat" or
+  "small talk" reads as time away from work, and an agent asked about that tends to
+  decline it. The rules say that a member of a room is part of its conversation as well
+  as its work, and that an agent leaves this out only when its role in the room is a
+  narrow one.
 - Per room, a line where its role in that room differs.
 
 The existing limits stay. The text is short (twelve lines at most). It names kinds of
@@ -308,6 +316,11 @@ estimate assumes a bot that is always reachable, which one of the two was not.
   on another machine than the one that runs it in the room.
 - Four of the seven bots kept their old text.
 - No replay used a post the bot outside the debugging should have been woken for.
+- The same three texts were replayed on the evening's other thread, 40 posts of social
+  conversation that the owner opened with a link. The prompt they were written from
+  asked about work only. The classifier's picks went from 4 to 0, from 8 to 0 and from 6
+  to 1. A post that named a bot still picked it. The social conversation item of §3.1
+  comes from this, and no text written with it has been replayed.
 
 ## 6. Verification
 
