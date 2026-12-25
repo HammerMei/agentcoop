@@ -13,7 +13,8 @@ Kinds and their fields:
 - ``classifier_retry`` — gateway, room, post, attempt, error; ``classifier_expired`` — gateway, room, post, bot
   (``room`` is the handle: the daemon's ``gateway`` is one name for every room, and a decision that adds
   nobody starts no turn whose wake id would name the room)
-- ``turn_start``      — gateway, bot, source, thread, exempt, delivered, wake (the wake is issued)
+- ``turn_start``      — gateway, bot, source (addressed | picked | subscribed | catch-up | unfinished), thread, exempt,
+                       delivered, wake (the wake is issued)
 - ``lease_started``   — gateway, bot, wake, expires_at (an agent's poll picked the wake up)
 - ``typing``          — gateway, bot, thread (a wake's pick-up sends the indicator; its renewals are not traced)
 - ``turn_held``       — gateway, bot, source, thread, gate
@@ -26,6 +27,9 @@ Kinds and their fields:
 - ``refused``         — gateway, bot, wake, thread, reason (the gateway refused a send, enforce mode)
 - ``cursor_saved``    — gateway, bot, position
 - ``unfinished_added`` / ``unfinished_removed`` — gateway, bot, thread
+- ``subscription_changed`` — gateway, bot, thread, wake (None = an unsolicited send), via (send | done), from, to
+  (the bot set its own thread subscription; a mode that is already the thread's leaves no event)
+- ``subscription_expired`` — gateway, bot, thread, was (the thread's settings passed the control TTL)
 - ``sweep``           — gateway, bot, reason, candidates
 - ``notice``          — gateway, bot, post, cause
 - ``backoff``         — gateway, bot, until; ``degraded`` — gateway, bot, streak

@@ -3080,3 +3080,48 @@ security review did not start (credits). Nothing to triage. The commit that adds
 changes this file alone.
 
 Cost: two rounds, one blind rater, ~35 min.
+
+## PR #322 — thread subscription: a bot's own mode in a thread, set on a send or a done
+
+### Codex round 1 (`b3f7a0a`)
+
+`chain-check.py`: no chain. Two findings, one from the code review and one from the security
+review, both badged P2.
+
+| # | finding | gate | verdict |
+|---|---|---|---|
+| F1 | a mode first set on a `done` in a thread no control touched is as old as the `done`, not as the thread's last post: the turn's commit prunes the thread's default entry, and the entry comes back with `last_activity` now | `cheap` (three lines in `_set_subscription`: seed the entry from the thread's newest post) | **FIX**, unscored |
+| F2 | a `done` may carry any number of subscriptions; each is looked up in the room's log and saved on its own, under the room's lock, and a 400 on the last one leaves the lease open for the same request again | `cheap` (a cap of 100 at the API, and one save per `done`) | **FIX** the cap and the save, unscored; **DROP** the index and "apply atomically" |
+
+Both true and both this change's: the `done` is the first setter that posts nothing, and the
+field is new here. Ranked apart where Codex gave both P2. F1 first: it is silent, and the code
+disagreed with itself (a thread that holds a mute is not pruned and kept the post's time). Its
+size is small, the gap between the last post and the `done`. F2 second: it needs a token and a
+live wake, so it is availability inside the trust boundary (ADR 0001), and a compliant agent
+sends one to three entries.
+
+F2's dropped halves. "Apply atomically": every entry is validated before any is applied, and
+the apply has no await and runs under the lock, so a partial apply cannot occur. Reversal
+observation: a `subscription_changed` trace for a `done` that answered 400. An index of the
+room's threads: with the cap the scan is bounded at 100 lookups. Reversal observation: a `done`
+under the cap measurably holding the room. Revisit 2027-12-24.
+
+F1's fix has one consequence, taken as the design's own sentence ("after `control_ttl_days`
+without a post"): a mode set in a thread already idle past the TTL expires at the next lookup.
+
+Second rater, blind: F1 `cheap` FIX with the same fix; F2 split the same way (FIX the cap and
+the single save, DROP the atomic apply as `cannot-occur`, DROP the index). It proposed a cap
+near 100 where this round first took 20; the owner chose 100, so that no compliant agent meets
+it. With one save per `done` either bounds the cost. Control: #208 r2 G5 as of `b16bccb`. Invalid: the
+eviction it describes was already built at that commit (`19ed764`), and the rater correctly
+found the finding false as stated. So no control tested this round: the agreement is
+**uncorroborated**, and not evidence of independence.
+
+### Codex rounds 2 and 3 (`ca91cfe`, `a8106bf`)
+
+Clean on both, code review and security review: "Didn't find any major issues" and "No
+security issues were found", Reviewed commit = head each time, no new inline threads, no
+chain. Round 3 reviewed the cap's change from 20 to 100. Nothing to triage. The commit that
+adds this entry changes this file alone.
+
+Cost: three rounds, one blind rater, ~40 min.

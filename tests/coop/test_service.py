@@ -1092,3 +1092,30 @@ async def test_a_full_room_queue_drops_the_post_says_so_once_a_minute_and_the_wo
     run.worker = asyncio.create_task(svc._work(run))  # the core takes posts again
     await settle()
     assert run.queue.qsize() == 0 and [p.text for p in run.log.posts][-1] == "burst 0"  # the two queued copies, one kept
+
+
+async def test_a_bots_thread_subscription_survives_a_restart_and_a_reload(tmp_path):
+    """The daemon restores a room's threads before any bot is hosted in it, and a reload
+    re-reads the rosters: the bot's own mode in a thread is there after both."""
+    fc = connector()
+    svc = service(tmp_path, fc)
+    await svc.start(listen=False)
+    post = await fc.human("c1", "H", "@a_bot can you look?")
+    await settle()
+    wake = svc.gateway.poll("a")
+    svc.gateway.read("a", wake.wake_id)
+    await svc.gateway.done("a", wake.wake_id, answered=(post.id,), subscriptions={post.id: "subscribed"})
+    assert svc.rooms["fake:team"].core.subscription("a_bot", post.id) == "subscribed"
+    await svc.reload(config(tmp_path, CONFIG))
+    assert svc.rooms["fake:team"].core.subscription("a_bot", post.id) == "subscribed"
+    await svc.stop()
+    fc.on_event = None
+    again = service(tmp_path, fc)
+    await again.start(listen=False)
+    try:
+        assert again.rooms["fake:team"].core.subscription("a_bot", post.id) == "subscribed"
+        await fc.human("c1", "H", "wake succeeded", post.id)
+        await settle()
+        assert again.gateway.poll("a").source == "subscribed"
+    finally:
+        await again.stop()

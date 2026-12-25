@@ -131,6 +131,20 @@ def test_the_status_gateway_line_is_the_address_an_agent_host_writes_and_the_pin
         assert capsys.readouterr().out.splitlines() == lines
 
 
+def test_the_status_room_line_counts_a_bots_thread_subscriptions_when_it_has_any(monkeypatch, capsys):
+    bot = {"cursor": 7, "unfinished": [], "paused": False, "wake": None, "agent": "alpha"}
+    rooms = {"team": {"bots": {"a": {**bot, "subscribed": 2, "unsubscribed": 0}, "b": {**bot, "subscribed": 0, "unsubscribed": 1},
+                               "c": dict(bot)}}}  # c: an older daemon's answer, without the counts
+    monkeypatch.setattr(cli, "_ask", lambda _cmd: {"listening": None, "fingerprint": None, "servers": {}, "health": {},
+                                                   "agents": {}, "rooms": rooms, "notes": [], "bio_max_age_days": 7})
+    assert cli.main(["status"]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "room team: alpha (a) cursor=7 unfinished=[] subscribed=2",
+        "room team: alpha (b) cursor=7 unfinished=[] unsubscribed=1",
+        "room team: alpha (c) cursor=7 unfinished=[]",
+    ]
+
+
 def test_config_commands_refuse_a_file_with_a_key_written_twice(tmp_path, capsys):
     """`coop config …` reads the file the way the daemon does: a key written twice is an
     [ERROR] naming it, not a rewrite that keeps whichever block came last."""

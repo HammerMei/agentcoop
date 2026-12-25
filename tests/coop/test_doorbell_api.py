@@ -725,3 +725,30 @@ async def test_pending_says_the_agent_holds_a_lease_in_another_room(api, sb):
 async def test_pending_refuses_a_wait_that_is_not_a_number(api):
     r = await api.get("/v1/agents/me/pending", params={"wait": "soon"}, headers=as_("a"))
     assert r.status_code == 400 and "wait" in r.json()["error"]
+
+
+async def test_a_mistyped_or_unknown_subscription_is_400_before_anything_moves(api, sb):
+    """Every form of the two fields the API declares: the type of the field, and of each
+    entry of the done's map, which the outer type check does not see."""
+    await sb.human("@a hello", "t1")
+    wake = await wake_for(api, "a")
+    await api.get("/v1/agents/me/posts", params={"wake": wake["wake_id"]}, headers=as_("a"))
+    modes = "subscribed, default, unsubscribed"
+    reply = {"wake_id": wake["wake_id"], "thread": "t1", "to": ["H"], "text": "hi"}
+    for value, error in ((5, "send: subscription must be a str"), ("following", f"send: subscription must be one of {modes}")):
+        r = await api.post("/v1/agents/me/posts", headers=as_("a"), json={**reply, "subscription": value})
+        assert (r.status_code, r.json()["error"]) == (400, error)
+    for value, error in ((["t1"], "done: subscriptions must be a dict"),
+                         ({"t1": 5}, f"done: subscriptions: t1 must be one of {modes}"),
+                         ({"t1": "following"}, f"done: subscriptions: t1 must be one of {modes}"),
+                         ({"nowhere": "subscribed"}, "done: subscription: no thread 'nowhere' in this room"),
+                         ({f"t{i}": "subscribed" for i in range(101)}, "done: subscriptions: at most 100 threads on one done")):
+        r = await api.post("/v1/agents/me/done", headers=as_("a"),
+                           json={"wake_id": wake["wake_id"], "answered": ["t1"], "subscriptions": value})
+        assert (r.status_code, r.json()["error"]) == (400, error)
+    assert not sb.posts_by("a") and sb.trace.last("turn_end", bot="a") is None and sb.trace.count("subscription_changed") == 0
+    r = await api.post("/v1/agents/me/posts", headers=as_("a"), json={**reply, "subscription": "subscribed"})
+    assert r.status_code == 200 and sb.gw.subscription("a", "t1") == "subscribed"
+    r = await api.post("/v1/agents/me/done", headers=as_("a"),
+                       json={"wake_id": wake["wake_id"], "subscriptions": {"t1": "unsubscribed"}})
+    assert (r.status_code, r.json()) == (200, {"done": True}) and sb.gw.subscription("a", "t1") == "unsubscribed"

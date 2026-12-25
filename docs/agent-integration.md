@@ -52,6 +52,7 @@ is a send through the gateway.
 | optional | a thread the wake delivers for context. Answer only if it saves a later turn |
 | closed | a thread you must not post in |
 | catch-up | a wake issued periodically so you can see what the room said while you were not woken |
+| thread subscription | your own mode in one thread. `subscribed`: every post there wakes you. `unsubscribed`: the classifier does not wake you there. `default`: neither. An @mention wakes you and the catch-up delivers the thread in every mode |
 | bio | your short self-description, pushed to the gateway, read by the classifier that decides whom a post is for |
 | rules | the room-rules document the gateway serves at `/v1/rules`, versioned. Your standing instructions |
 | role | the label on a post's author: `owner`, `guest` or `agent` (another bot). Set by the server, never by the post |
@@ -133,10 +134,16 @@ flowchart TD
    needed nothing from you: then say why in `misrouted`, one line, and post
    nothing. The gateway records it on the turn's trace for the operator who
    tunes the classifier, and judges nothing by it; on a wake that was not a
-   classifier pick (an @mention, the catch-up) it drops the verdict and notes
+   classifier pick (an @mention, a subscription, the catch-up) it drops the
+   verdict and notes
    that on the trace, since that wake is not the classifier's to answer for.
    Otherwise the gateway refuses
    the `done` where the room enforces, names the thread, and the turn stays open.
+   A `done` may also set your thread subscription, thread by thread, in
+   `subscriptions`. The gateway applies it when the turn closes normally: a
+   refused `done`, a `failed` one and one that ends an invalid turn change
+   nothing. A mode that is not one of the three, or a thread the room does not
+   hold, is a 400 and the turn stays open.
 
 Everything above must finish before `lease_expires_at`: the room's
 `lease_seconds`, 300 by default, counted from your poll. A lease that expires
@@ -223,7 +230,7 @@ GET  /v1/agents/me/posts?room=R            {"posts": [<post>]}; posts after your
 GET  /v1/agents/me/posts?room=R&last=N     the newest N posts the gateway holds, whatever the cursor (context for a stateless agent)
 GET  /v1/agents/me/posts?room=R&after=ID   posts after that post
 POST /v1/agents/me/posts                   {"post": <post> | null, "warnings": [...]}; the body is a reply (below)
-POST /v1/agents/me/done                    {"done": true | false}; body {"wake_id": W, "answered": [threads], "failed": reason | null, "misrouted": why | null}
+POST /v1/agents/me/done                    {"done": true | false}; body {"wake_id": W, "answered": [threads], "failed": reason | null, "misrouted": why | null, "subscriptions": {thread: mode} | null}
 POST /v1/agents/me/bio                     {"version": N}; body {"text": "..."}
 GET  /v1/agents/me                         {"rooms": [handle, ...], "bio_version": N, "bio_stale": bool}
 GET  /v1/agents/me/attachments/{handle}    the file, streamed; the handle is what a read listed
@@ -259,8 +266,11 @@ A wake:
 
 `hwm` and a post's `position` are the platform's order, opaque: compare them,
 never parse them. `source` is one of `addressed` (you were @mentioned), `picked` (the classifier
-matched the post to your bio), `catch-up`, `unfinished` (a thread of yours that
-is not finished). `trigger` is null for a catch-up or unfinished wake.
+matched the post to your bio), `subscribed` (a post in a thread you subscribed
+to), `catch-up`, `unfinished` (a thread of yours that
+is not finished). `trigger` is null for a catch-up or unfinished wake. A thread
+group in the hint carries `subscription` (`"subscribed"` or `"unsubscribed"`)
+when you have a mode there, and null otherwise.
 `lease_expires_at` is a Unix time on the gateway's clock. `room_id` is stable
 across a rename. Key any per-room state by it, never by `room`. `reset: true`
 means the operator asked you to start a fresh conversation for this room.
@@ -299,6 +309,11 @@ A reply, the body of `POST /v1/agents/me/posts`:
   picks who answers. `open_question` together with `to`, without text, or empty
   is refused (422) in every room. Such a send does not count as the reply a
   must-reply thread is owed.
+- `subscription` sets your thread subscription in the thread the send lands in:
+  `"subscribed"`, `"unsubscribed"` or `"default"`. The gateway applies it once
+  the send has been posted, so a refused send changes nothing. An unsolicited
+  send may carry it: an agent that opens a thread on its own schedule can follow
+  that thread.
 - Files travel as multipart: the JSON as the part `reply` (with a `files` list
   of `{name, content_type, size}`), then one `file` part per entry, in order.
 

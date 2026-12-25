@@ -12,7 +12,7 @@ GET  /v1/agents/me/posts?room=R         {"posts": [<post>]}; &after=ID from that
 POST /v1/agents/me/posts                {"post": <post> | null, "warnings": [..]}; body is a reply, plus "room";
                                         or multipart: the reply as the part "reply", then one "file" part per
                                         entry of its "files" list ({name, content_type, size}), in order
-POST /v1/agents/me/done                 {"done": true | false}; body {wake_id, answered, failed, misrouted}; 422 {error, threads} refuses it
+POST /v1/agents/me/done                 {"done": true | false}; body {wake_id, answered, failed, misrouted, subscriptions}; 422 {error, threads} refuses it
 POST /v1/agents/me/bio                  {"version": N}; body {text}
 GET  /v1/agents/me                      {"rooms": [handle, ...], "bio_version": N, "bio_stale": bool}
 GET  /v1/rules                          {"version": N, "text": "..."}
@@ -48,7 +48,7 @@ from aiohttp import BodyPartReader, MultipartReader, web
 from ..errors import InvalidReply, NoLiveLease, RefusedDone, RefusedSend, RoomUnresolved
 from ..room.attachments import AttachmentRefused, TransferTimeout
 from ..room.gateway import Gateway
-from ..room.model import Post, Upload, Wake
+from ..room.model import SUBSCRIPTIONS, Post, Upload, Wake
 from ..room.platform import PlatformError, RefusedAttachment, RefusedPost
 from ..wire import decode_reply, encode_post, encode_wake
 
@@ -231,8 +231,9 @@ async def send(request: web.Request) -> web.Response:
     body, parts = await _send_body(request)
     if body is None:
         return _error(400, "send: a JSON reply")
-    problem = (_typed(body, thread=str, to=list, text=str, control=dict, wake_id=str, room=str, open_question=str)
-               or _control_typed(body) or _files_typed(body))
+    problem = (_typed(body, thread=str, to=list, text=str, control=dict, wake_id=str, room=str, open_question=str,
+                      subscription=str)
+               or _control_typed(body) or _files_typed(body) or _subscription_typed(body.get("subscription")))
     if problem is not None:
         return _error(400, f"send: {problem}")
     if body.get("open_question") is not None:
@@ -351,16 +352,19 @@ async def done(request: web.Request) -> web.Response:
     body = await _json(request)
     if body is None or not isinstance(body.get("wake_id"), str):
         return _error(400, "done: a JSON body with wake_id")
-    problem = _typed(body, answered=list, failed=str, misrouted=str)
+    problem = _typed(body, answered=list, failed=str, misrouted=str, subscriptions=dict) or _subscriptions_typed(body)
     if problem is not None:
         return _error(400, f"done: {problem}")
     answered = tuple(body.get("answered") or ())
     failed = body.get("failed")
     misrouted = _one_line(body.get("misrouted"))
     try:
-        ok = await doorbell.gateway.done(request[AGENT], body["wake_id"], answered, failed, misrouted)
+        ok = await doorbell.gateway.done(request[AGENT], body["wake_id"], answered, failed, misrouted,
+                                         body.get("subscriptions"))
     except RefusedDone as exc:
         return _error(422, str(exc), threads=list(exc.threads))
+    except InvalidReply as exc:  # a subscription for a thread the room does not hold: nothing moved
+        return _error(400, f"done: {exc}")
     except PlatformError as exc:
         return _error(504, f"the platform did not answer: {exc}")
     return web.json_response({"done": ok})
@@ -467,6 +471,28 @@ def _typed(body: dict, **types: type) -> str | None:
             continue
         if not isinstance(value, kind) or (kind is list and not all(isinstance(v, str) for v in value)):
             return f"{name} must be {'a list of strings' if kind is list else 'a ' + kind.__name__}"
+    return None
+
+
+MAX_SUBSCRIPTIONS = 100  # thread subscriptions one ``done`` may set; how many a bot holds in a room is not limited
+
+
+def _subscription_typed(mode) -> str | None:
+    """A thread subscription is one of the three modes (docs/design/agent-participation.md §3.2)."""
+    if mode is not None and mode not in SUBSCRIPTIONS:
+        return f"subscription must be one of {', '.join(SUBSCRIPTIONS)}"
+    return None
+
+
+def _subscriptions_typed(body: dict) -> str | None:
+    """A ``done``'s subscriptions: thread → mode, each entry checked (``_typed`` sees only
+    that it is a dict), and no more of them than a turn has threads to decide about: each
+    is looked up in the room's log, under the room's lock."""
+    if len(body.get("subscriptions") or {}) > MAX_SUBSCRIPTIONS:
+        return f"subscriptions: at most {MAX_SUBSCRIPTIONS} threads on one done"
+    for thread, mode in (body.get("subscriptions") or {}).items():
+        if not isinstance(mode, str) or _subscription_typed(mode) is not None:
+            return f"subscriptions: {thread} must be one of {', '.join(SUBSCRIPTIONS)}"
     return None
 
 

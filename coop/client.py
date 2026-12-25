@@ -39,7 +39,8 @@ class Doorbell(Protocol):
         post and, where the room does not enforce, the rules the send broke."""
         ...
 
-    async def done(self, wake_id: str, answered: tuple[str, ...] = (), failed: str | None = None) -> bool: ...
+    async def done(self, wake_id: str, answered: tuple[str, ...] = (), failed: str | None = None,
+                   misrouted: str | None = None, subscriptions: dict[str, str] | None = None) -> bool: ...
 
     async def bio(self, text: str) -> int: ...
 
@@ -67,8 +68,8 @@ class InProcessDoorbell:
         return await self.gateway.send(self.agent, reply, room)
 
     async def done(self, wake_id: str, answered: tuple[str, ...] = (), failed: str | None = None,
-                   misrouted: str | None = None) -> bool:
-        return await self.gateway.done(self.agent, wake_id, answered, failed, misrouted)
+                   misrouted: str | None = None, subscriptions: dict[str, str] | None = None) -> bool:
+        return await self.gateway.done(self.agent, wake_id, answered, failed, misrouted, subscriptions)
 
     async def bio(self, text: str) -> int:
         return self.gateway.bio(self.agent, text)

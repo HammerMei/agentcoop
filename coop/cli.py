@@ -204,6 +204,8 @@ def cmd_status(args) -> int:
     for handle, room in data["rooms"].items():
         for bot, state in room["bots"].items():
             flags = [f for f, on in (("paused", state["paused"]), ("wake", state["wake"] is not None)) if on]
+            # the bot's thread subscriptions, shown only when it has any (absent from an older daemon's answer)
+            flags += [f"{mode}={state[mode]}" for mode in ("subscribed", "unsubscribed") if state.get(mode)]
             who = f"{state['agent']} ({bot})" if state.get("agent") else bot
             print(f"room {handle}: {who} cursor={state['cursor']} unfinished={state['unfinished']}"
                   f"{' ' + ' '.join(flags) if flags else ''}")
