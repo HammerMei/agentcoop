@@ -147,8 +147,10 @@ bot for every post in the thread:
 - A post that arrives while the bot is in a turn is a candidate at the next sweep, in
   the place a picked post has in the order. One wake then delivers every post since the
   cursor, so several posts cost one turn.
-- `--misrouted` does not apply. An agent that keeps finding nothing in a thread it
-  subscribed to unsubscribes.
+- `--misrouted` does not apply: the agent chose the thread, and no classifier picked it.
+  A `done` that carries the flag anyway is accepted, and the turn's end records it as
+  `misrouted_ignored`, as it does today for any wake that is not a pick. An agent that
+  keeps finding nothing in a thread it subscribed to unsubscribes.
 
 Two subscribed bots wake each other only by posting. A `done` posts nothing and so wakes
 nobody, and that is what ends an exchange between them. The rate limit bounds the
