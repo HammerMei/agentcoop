@@ -93,8 +93,9 @@ def load_room(core: RoomCore, data: dict) -> None:
             limit_at=_position_in(raw.get("limit_at")),
             last_activity=float(raw.get("last_activity", 0.0)),
             unknown_mutes=list(raw.get("unknown_mutes", [])),
-            # absent in a file from before subscriptions; a bot no longer hosted keeps none
-            subscriptions={b: m for b, m in raw.get("subscriptions", {}).items() if b in core.persisted},
+            # absent in a file from before subscriptions. Kept whoever is hosted now, as a
+            # mute is: the daemon restores a room's threads before it hosts any bot there
+            subscriptions=dict(raw.get("subscriptions", {})),
         )
 
 

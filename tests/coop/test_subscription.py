@@ -310,13 +310,13 @@ async def test_the_mode_is_saved_survives_a_commit_and_is_restored():
     assert fresh.subscription("a", "t1") == "subscribed" and dump_room(fresh) == dump_room(sb.gw)
 
 
-async def test_a_document_from_before_subscriptions_loads_and_one_naming_an_unhosted_bot_drops_it():
+async def test_a_document_from_before_subscriptions_loads_and_one_loaded_before_the_bot_is_hosted_keeps_it():
     sb = Sandbox(script=subscribing(), params=NO_CATCH_UP)
     await joined(sb)
     data = json.loads(json.dumps(dump_room(sb.gw)))
-    fewer = Sandbox(bots=("b", "c"), params=NO_CATCH_UP).gw
-    load_room(fewer, data)
-    assert fewer.settings["t1"].subscriptions == {}
+    early = Sandbox(bots=("b", "c"), params=NO_CATCH_UP).gw  # the daemon loads threads before it hosts a bot
+    load_room(early, data)
+    assert early.settings["t1"].subscriptions == {"a": "subscribed"}
     del data["threads"]["t1"]["subscriptions"]
     data["threads"]["t1"]["limit_posts"] = 3
     old = Sandbox(params=NO_CATCH_UP).gw

@@ -75,6 +75,7 @@ def at(clock: str) -> datetime:
     {"gateway": "coop", "bot": "a", "position": (1797046335123, "p9")},
     {"gateway": "coop", "bot": "a", "thread": "t", "error": "POST /posts: 500: <html>\nline two = x</html>"},
     {"gateway": "coop", "dropped": 3},
+    {"gateway": "coop", "bot": "a", "thread": "t", "wake": None, "via": "send", "from": "default", "to": "subscribed"},
     {"gateway": "coop", "bot": "a", "wake": "w", "outcome": "normal", "posts": 0, "misrouted": "對 mallet 說的, it's theirs = not mine"},
     {},
 ])
@@ -167,6 +168,24 @@ def test_a_dropped_misrouted_verdict_shows_as_ignored_on_the_end_line(tmp_path):
     ]) + "\n")
     window = read_window(path, HANDLE, at("19:00"), at("19:01"))
     assert timeline(HANDLE, at("19:00"), at("19:01"), window, {}, {}).splitlines()[-1].endswith("  misrouted_ignored=addressed")
+
+
+def test_a_subscription_change_shows_with_the_turn_that_made_it_in_every_form(tmp_path):
+    path = tmp_path / "coop.log"
+    change = TraceEvent(0.1, 1, "subscription_changed", {"gateway": "coop", "bot": "a", "thread": "t", "wake": "w-mm-lab:product-1",
+                                                         "via": "done", "from": "default", "to": "unsubscribed"})
+    path.write_text("\n".join([
+        f"{stamp('19:00:00,000')} INFO coop.trace: turn_start gateway='coop' bot='a' source='subscribed' thread='t' exempt=False delivered=['t'] wake='w-mm-lab:product-1'",
+        f"{stamp('19:00:00,100')} INFO coop.trace: {change.describe()}",
+        f"{stamp('19:00:00,200')} INFO coop.trace: turn_end gateway='coop' bot='a' wake='w-mm-lab:product-1' outcome='normal' posts=0 attachments=0 fetched=0 refused_dones=0 answered=['t']",
+    ]) + "\n")
+    window = read_window(path, HANDLE, at("19:00"), at("19:01"))
+    flat = timeline(HANDLE, at("19:00"), at("19:01"), window, {}, {}).splitlines()
+    assert "a  subscribed  thread" in flat[-3] and "subscription_changed" in flat[-2]
+    assert flat[-2].endswith("via='done'  from='default'  to='unsubscribed'")
+    by_turn = grouped(HANDLE, at("19:00"), at("19:01"), window, {}, {}, by="turn").splitlines()
+    assert "subscription_changed" in by_turn[-2] and by_turn[-2].endswith("to='unsubscribed'")  # between the head and the end
+    assert json.loads(json_lines(window, {}, {}).splitlines()[-2])["to"] == "unsubscribed"
 
 
 def test_a_turns_misrouted_verdict_shows_on_its_end_line_in_every_form(tmp_path):
