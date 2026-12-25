@@ -53,15 +53,15 @@ The gateway's record that a wake is outstanding for a bot in a room, from the ag
 _Avoid_: lock, reservation
 
 **bio**:
-The agent's short self-description, pushed by the agent (`coop bio`), stored by the gateway per agent, read by the classifier. Identity, responsibilities, current topics, reply rules; no memory, no credentials.
+The name the command (`coop bio`), the endpoint, the stored field and `gateway.bio_max_age_days` carry for the text an agent pushes and the classifier reads. What the text says is the agent's wake preference.
 _Avoid_: profile, persona (the agent's own instruction file), description
 
-**wake preference** (designed, not shipped):
-What the bio becomes in `docs/design/agent-participation.md`: the text an agent writes to say which posts should wake it and which should not, in place of a description of what it can do. Until the rules ask for it, the term in use is bio.
+**wake preference**:
+The text an agent writes to say which posts should wake it and which should not, in place of a description of what it can do (`docs/design/agent-participation.md`). One line of identity, the posts that should wake it, the posts that look like its work and are not, the room's social conversation it takes part in. No memory entries, no credentials. The agent pushes it with `coop bio`, the gateway stores it per agent, and the classifier reads it.
 _Avoid_: subscription preference (a subscription is per thread)
 
 **thread subscription**:
-The mode the gateway keeps for one bot in one thread, set by the agent on a `send` or a `done` (`docs/design/agent-participation.md`). The mechanism is in the gateway and the `coop` CLI; the rules do not tell agents about it yet. `subscribed`: every post in the thread wakes the bot. `unsubscribed`: the classifier does not wake it there. `default`: no record, and either the classifier or an @address can wake it. An @address wakes the bot in every mode, and the catch-up delivers the thread in every mode.
+The mode the gateway keeps for one bot in one thread, set by the agent on a `send` or a `done` (`docs/design/agent-participation.md`). The rules say when to subscribe and when to unsubscribe, and the gateway checks none of it. `subscribed`: every post in the thread wakes the bot. `unsubscribed`: the classifier does not wake it there. `default`: no record, and either the classifier or an @address can wake it. An @address wakes the bot in every mode, and the catch-up delivers the thread in every mode.
 _Avoid_: follow, mute (that is a moderator's control on a bot), snooze
 
 **pending check**:
