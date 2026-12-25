@@ -173,10 +173,11 @@ class HttpDoorbell:
         return Sent(None if doc is None else decode_post(doc), tuple(answer.get("warnings", ())))
 
     async def done(self, wake_id: str, answered: tuple[str, ...] = (), failed: str | None = None,
-                   misrouted: str | None = None) -> bool:
-        r = await (await self._http()).post("/v1/agents/me/done",
-                                    json={"wake_id": wake_id, "answered": list(answered), "failed": failed,
-                                          "misrouted": misrouted})
+                   misrouted: str | None = None, subscriptions: dict[str, str] | None = None) -> bool:
+        body = {"wake_id": wake_id, "answered": list(answered), "failed": failed, "misrouted": misrouted}
+        if subscriptions:
+            body["subscriptions"] = dict(subscriptions)  # left out when unused, for a gateway from before the field
+        r = await (await self._http()).post("/v1/agents/me/done", json=body)
         if r.status_code == 422:
             raise RefusedDone(tuple(str(t) for t in _document(r).get("threads", ())))
         return bool(self._answer(r)["done"])

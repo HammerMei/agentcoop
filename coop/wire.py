@@ -87,6 +87,7 @@ def encode_group(group: ThreadGroup) -> Json:
         "closed_by": list(group.closed_by),
         "posts_left": group.posts_left,
         "words_left": group.words_left,
+        "subscription": group.subscription,
     }
 
 
@@ -97,6 +98,7 @@ def decode_group(doc: Json) -> ThreadGroup:
         closed_by=tuple(doc.get("closed_by", ())),
         posts_left=doc.get("posts_left"),
         words_left=doc.get("words_left"),
+        subscription=doc.get("subscription"),  # absent from a gateway before thread subscriptions
     )
 
 
@@ -184,6 +186,7 @@ def encode_reply(reply: Reply) -> Json:
         "control": reply.control,
         "wake_id": reply.wake_id,
         "open_question": reply.open_question,
+        "subscription": reply.subscription,
         "files": [{"name": u.name, "content_type": u.content_type, "size": u.size} for u in reply.files],
     }
 
@@ -196,4 +199,5 @@ def decode_reply(doc: Json) -> Reply:
         control=doc.get("control"),
         wake_id=doc.get("wake_id"),
         open_question=doc.get("open_question"),
+        subscription=doc.get("subscription"),
     )

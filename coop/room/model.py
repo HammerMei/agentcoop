@@ -8,7 +8,10 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
-TurnSource = Literal["addressed", "picked", "catch-up", "unfinished"]
+TurnSource = Literal["addressed", "picked", "subscribed", "catch-up", "unfinished"]
+# A bot's thread subscription (docs/design/agent-participation.md §3.2); ``default`` is the absence of a record.
+Subscription = Literal["subscribed", "default", "unsubscribed"]
+SUBSCRIPTIONS: tuple[str, ...] = get_args(Subscription)
 PostKind = Literal["human", "bot", "notice", "integration"]
 Role = Literal["owner", "guest", "bot", "integration"]
 Fallback = Literal["addressed-only", "everyone", "addressed-or-everyone"]
@@ -170,6 +173,8 @@ class ThreadGroup:
     closed_by: tuple[str, ...] = ()
     posts_left: int | None = None
     words_left: int | None = None
+    # The bot's thread subscription here when it has one (``subscribed`` / ``unsubscribed``).
+    subscription: str | None = None
 
 
 @dataclass(frozen=True)
@@ -197,8 +202,8 @@ class Hint:
 
 @dataclass(frozen=True)
 class Trigger:
-    """The post that caused an addressed or picked wake (design §3.2); ``None`` on a
-    catch-up or unfinished wake."""
+    """The post that caused an addressed, picked or subscribed wake (design §3.2);
+    ``None`` on a catch-up or unfinished wake."""
 
     post_id: str
     author: str
@@ -258,7 +263,9 @@ class Reply:
     a top-level post is its own thread root). ``files`` are posted with the text as
     their caption. ``open_question`` is the agent's reason for a text that names nobody:
     it does not know which room member can answer. The reason goes to the trace, never
-    into the post, and such a send is not the reply a must-reply thread is owed."""
+    into the post, and such a send is not the reply a must-reply thread is owed.
+    ``subscription`` sets the bot's thread subscription in the thread the send lands in,
+    once the send has passed."""
 
     thread: str | None
     to: list[str] | None = None
@@ -267,6 +274,7 @@ class Reply:
     wake_id: str | None = None
     files: tuple[Upload, ...] = ()
     open_question: str | None = None
+    subscription: str | None = None
 
 
 @dataclass(frozen=True)

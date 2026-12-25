@@ -7,7 +7,8 @@ sends what its handler decided and calls ``done``. The handler sees a :class:`Tu
 envelope in the simulator's shape — ``{"replies": [{"thread", "to", "text",
 "control", "done"}]}`` — so the simulator's scripts and scenarios carry over: a
 ``text``/``control`` item becomes one ``send --wake``, a ``done`` item becomes a thread
-named in ``done --answered``. It can also answer with a :class:`Behaviour`, which adds
+named in ``done --answered``. ``"subscription": MODE`` on either kind of item sets the
+bot's thread subscription there, on that send or on the ``done``. It can also answer with a :class:`Behaviour`, which adds
 the misbehaviours the gateway must survive: a failed turn, a turn that never reads,
 a turn that never calls ``done``.
 """
@@ -115,6 +116,7 @@ class Outcome:
     invalid: list[str] = field(default_factory=list)
     platform_refused: list[str] = field(default_factory=list)
     answered: list[str] = field(default_factory=list)
+    subscriptions: dict[str, str] = field(default_factory=dict)  # what the ``done`` carries
     done: bool | None = None
 
 
@@ -175,11 +177,14 @@ class FakeAgent:
             thread = item.get("thread") or wake.starting_thread
             if item.get("done"):
                 outcome.answered.append(thread)
+                if item.get("subscription") is not None:
+                    outcome.subscriptions[thread] = item["subscription"]
                 continue
             # ``"unsolicited": True`` on an item: the agent forgot the wake id (design §3.5).
             reply = Reply(thread=thread, to=list(item["to"]) if item.get("to") is not None else None,
                           text=item.get("text"), control=item.get("control"),
-                          wake_id=None if item.get("unsolicited") else wake.wake_id)
+                          wake_id=None if item.get("unsolicited") else wake.wake_id,
+                          subscription=item.get("subscription"))
             await self._send_one(doorbell, wake, reply, outcome)
         if behaviour.skip_done:
             return
@@ -204,7 +209,8 @@ class FakeAgent:
 
     async def _close(self, doorbell: Doorbell, wake: Wake, outcome: Outcome) -> None:
         try:
-            outcome.done = await doorbell.done(wake.wake_id, answered=tuple(outcome.answered))
+            outcome.done = await doorbell.done(wake.wake_id, answered=tuple(outcome.answered),
+                                               subscriptions=outcome.subscriptions or None)
         except RefusedDone as exc:
             # a scripted agent does not repair its turn: it ends as the utility ends a
             # command that exited without a second done (coop.agent.run)

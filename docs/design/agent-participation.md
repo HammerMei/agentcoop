@@ -161,8 +161,10 @@ bot for every post in the thread:
   keeps finding nothing in a thread it subscribed to unsubscribes.
 
 Two subscribed bots wake each other only by posting. A `done` posts nothing and so wakes
-nobody, and that is what ends an exchange between them. The rate limit bounds the
-exchange until then, as it bounds two bots that the classifier keeps picking.
+nobody, and that is what ends an exchange between them. Where the room enforces, the
+rate limit bounds the exchange until then, as it bounds two bots that the classifier
+keeps picking. A room in measure mode holds no wake for the rate limit, so there only
+the agents' own `done` ends it.
 
 **Changing the mode.** The agent changes its own mode, for a thread in a room it is in,
 on either call that ends or makes a reply. Nothing restricts when.
@@ -252,7 +254,7 @@ Without these a live room cannot show which mechanism produced a wake.
 | Where | Change |
 |---|---|
 | `coop/room/model.py` | `TurnSource` gains `subscribed`. `Reply` gains `subscription`. |
-| `coop/room/core.py` | The per-bot persisted state gains the thread modes. Arrival and the sweep start a `subscribed` turn. Arrival, the decision and the sweep start no `picked` turn for an unsubscribed bot, a decision already cached included. `_not_offered` and the fallback leave out a bot with a mode. `send` and `done` apply a change after the call passes. The hint's thread groups carry the mode. Expiry runs with the thread's settings. |
+| `coop/room/core.py` | The thread's persisted settings gain the bots' modes, so a mode expires, is saved and goes with the thread as a mute does. Arrival and the sweep start a `subscribed` turn. Arrival, the decision and the sweep start no `picked` turn for an unsubscribed bot, a decision already cached included. `_not_offered` and the fallback leave out a bot with a mode. `send` and `done` apply a change after the call passes. The hint's thread groups carry the mode. Expiry runs with the thread's settings. |
 | `coop/room/store.py` | Save and load the modes. |
 | `coop/doorbell/api.py` | `subscription` on a send, `subscriptions` on a done. |
 | `coop/agent/cli.py`, `client.py` | `--subscription` on `send` and `done`. |

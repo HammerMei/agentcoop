@@ -228,7 +228,7 @@ Wake payload:
 ```yaml
 wake_id: w-7f3a
 room: mm-lab:team
-source: addressed            # addressed | picked | catch-up | unfinished
+source: addressed            # addressed | picked | subscribed | catch-up | unfinished
 starting_thread: T1
 hwm: 1250                    # deliver posts after the cursor through this mark (simulator seq; platform form in the 5.6 row)
 hint:                        # section 5.8, as the simulator renders it

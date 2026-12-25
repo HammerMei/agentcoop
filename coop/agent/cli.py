@@ -3,8 +3,8 @@
 
 ```
 coop read  (--wake W | --room R [--after ID | --last N])
-coop send  (--wake W | --unsolicited) [--room R | --thread T] [--to a,b | --open-question WHY] [--control mute=a,b] [--attach PATH]... [TEXT]
-coop done  --wake W [--answered T1,T2] [--failed REASON] [--misrouted WHY]
+coop send  (--wake W | --unsolicited) [--room R | --thread T] [--to a,b | --open-question WHY] [--control mute=a,b] [--subscription MODE] [--attach PATH]... [TEXT]
+coop done  --wake W [--answered T1,T2] [--failed REASON] [--misrouted WHY] [--subscription T1=MODE,T2=MODE]
 coop bio   --file bio.md
 coop rooms
 coop attachment ID [--out PATH]
@@ -58,7 +58,7 @@ from ..errors import (
 )
 from ..room.attachments import AttachmentRefused
 from ..room.hint import one_line, render_hint
-from ..room.model import ALL, Attachment, Post, Reply, Upload, Wake
+from ..room.model import ALL, SUBSCRIPTIONS, Attachment, Post, Reply, Upload, Wake
 from ..room.platform import RefusedAttachment, RefusedPost
 from .adapters import ADAPTERS
 from .client import HttpDoorbell
@@ -204,6 +204,9 @@ def parser(config: Path | None = None) -> argparse.ArgumentParser:
                       help="post this file, the text as its caption; repeat for several")
     send.add_argument("--control", action="append", default=[], metavar="mute=a,b",
                       help="a control word (mute, unmute); repeatable")
+    send.add_argument("--subscription", choices=SUBSCRIPTIONS, metavar="MODE",
+                      help="your thread subscription in the thread this send lands in: subscribed (every post "
+                           "there wakes you), unsubscribed (only an @mention and the catch-up do), or default")
     send.add_argument("text", nargs="?", help="the reply text; `-` reads it from stdin")
 
     done = sub.add_parser("done", epilog=CONNECTION_HELP, help="end the turn")
@@ -212,6 +215,8 @@ def parser(config: Path | None = None) -> argparse.ArgumentParser:
     done.add_argument("--failed", metavar="REASON")
     done.add_argument("--misrouted", metavar="WHY",
                       help="the wake needed nothing from you: say why, for the operator tuning the classifier")
+    done.add_argument("--subscription", metavar="T1=MODE,T2=MODE",
+                      help="your thread subscription per thread, set as the turn closes: subscribed, unsubscribed or default")
 
     bio = sub.add_parser("bio", epilog=CONNECTION_HELP, help="push the bot's bio")
     bio.add_argument("--file", required=True, type=Path)
@@ -335,7 +340,7 @@ async def cmd_send(doorbell: HttpDoorbell, args) -> int:
     # send with neither goes to the wake's starting thread, which the gateway fills in
     reply = Reply(thread=args.thread, to=names(args.to) if args.to else None, text=text, control=control,
                   wake_id=None if args.unsolicited else args.wake, files=tuple(upload_of(p) for p in args.attach),
-                  open_question=why)
+                  open_question=why, subscription=args.subscription)
     sent = await doorbell.send(reply, room=args.room)
     for broken in sent.warnings:
         # the room does not enforce: posted, counted, and said (design §3.5)
@@ -345,10 +350,22 @@ async def cmd_send(doorbell: HttpDoorbell, args) -> int:
     return 0
 
 
+def parse_subscriptions(csv: str | None) -> dict[str, str]:
+    """``T1=unsubscribed,T2=subscribed`` as thread → mode; a usage error for anything else."""
+    found: dict[str, str] = {}
+    for item in names(csv or ""):
+        thread, eq, mode = item.partition("=")
+        if not eq or not thread.strip() or mode.strip() not in SUBSCRIPTIONS:
+            usage_error(f"done --subscription: {item!r} is not THREAD=MODE, MODE one of {', '.join(SUBSCRIPTIONS)}")
+        found[thread.strip()] = mode.strip()
+    return found
+
+
 async def cmd_done(doorbell: HttpDoorbell, args) -> int:
+    subscriptions = parse_subscriptions(args.subscription)
     try:
         ok = await doorbell.done(args.wake, tuple(names(args.answered)) if args.answered else (), args.failed,
-                                 args.misrouted)
+                                 args.misrouted, subscriptions)
     except RefusedDone as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         named = names(args.answered) if args.answered else []

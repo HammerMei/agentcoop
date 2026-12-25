@@ -542,3 +542,35 @@ def test_a_post_line_carries_the_time_in_the_local_zone_and_none_for_a_post_with
     assert post_line(stamped) == f"[t1] #p7 {datetime.fromtimestamp(1765700700.0):%Y-%m-%d %H:%M} H (owner): at eight"
     bare = Post(id="p8", position=8, time=0.0, thread="t1", author="H", text="no time", kind="human", author_role="owner")
     assert post_line(bare, trigger="p8") == "[t1] #p8 H (owner, trigger): no time"
+
+
+async def test_send_and_done_set_the_thread_subscription(sb, coop, capsys):
+    """``send --subscription MODE`` for the thread the send lands in; ``done --subscription
+    T=MODE,…`` thread by thread, as the turn closes."""
+    await sb.human("@a can you look?", "t1")
+    await sb.human("unrelated news", "t2")
+    w = await wake_id(sb)
+    await coop("read", "--wake", w)
+    assert await coop("send", "--wake", w, "--thread", "t1", "--to", "H", "--subscription", "subscribed", "on it") == 0
+    assert sb.gw.subscription("a", "t1") == "subscribed"
+    assert await coop("done", "--wake", w, "--subscription", "t1=default, t2=unsubscribed") == 0
+    assert sb.gw.subscription("a", "t1") is None and sb.gw.subscription("a", "t2") == "unsubscribed"
+    assert [(e.thread, e.via, e.to) for e in sb.trace.of("subscription_changed", bot="a")] == [
+        ("t1", "send", "subscribed"), ("t1", "done", "default"), ("t2", "done", "unsubscribed")]
+    assert capsys.readouterr().err == ""
+
+
+async def test_a_subscription_the_cli_cannot_read_is_a_usage_error_and_one_the_room_refuses_an_error(sb, coop, capsys):
+    await sb.human("@a can you look?", "t1")
+    w = await wake_id(sb)
+    await coop("read", "--wake", w)
+    for argv in (["send", "--wake", w, "--to", "H", "--subscription", "following", "hi"],
+                 ["done", "--wake", w, "--subscription", "t1"],
+                 ["done", "--wake", w, "--subscription", "t1=following"]):
+        with pytest.raises(SystemExit) as exit_:
+            await coop(*argv)
+        assert exit_.value.code == 2
+    capsys.readouterr()
+    assert await coop("done", "--wake", w, "--answered", "t1", "--subscription", "nowhere=subscribed") == 1
+    assert "no thread 'nowhere' in this room" in capsys.readouterr().err
+    assert sb.trace.count("turn_end") == 0 and not sb.posts_by("a")  # nothing moved; the turn is open

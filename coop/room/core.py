@@ -46,6 +46,7 @@ from .model import (
     MUTE,
     RATE_POSTS,
     RATE_WORDS,
+    SUBSCRIPTIONS,
     Decision,
     Hint,
     Member,
@@ -97,13 +98,17 @@ class ThreadSettings:
     limit_at: Position | None = None
     last_activity: float = 0.0
     unknown_mutes: list[str] = field(default_factory=list)
+    # username -> ``subscribed`` / ``unsubscribed``, set by the bot itself on a send or a
+    # done (docs/design/agent-participation.md §3.2); no entry is ``default``. Kept here,
+    # not with the bot, so it expires and goes with the thread's settings.
+    subscriptions: dict[str, str] = field(default_factory=dict)
 
     @property
     def is_default(self) -> bool:
-        """No control has ever applied here: nothing but ``last_activity``, which a
-        fresh entry gets again on its next lookup."""
+        """No control and no subscription applies here: nothing but ``last_activity``,
+        which a fresh entry gets again on its next lookup."""
         return (self.orchestrator is None and not self.muted and not self.unmuted_at and self.limit_posts is None
-                and self.limit_words is None and not self.unknown_mutes)
+                and self.limit_words is None and not self.unknown_mutes and not self.subscriptions)
 
 
 @dataclass
@@ -356,6 +361,8 @@ class RoomCore:
             self.hosted.remove(bot)
             self.persisted.pop(bot, None)
             self.volatile.pop(bot, None)
+            for settings in self.settings.values():
+                settings.subscriptions.pop(bot, None)
             self.trace.add(self.now(), "hosted_removed", gateway=self.name, bot=bot)
 
     def update(self, roster: Roster, params: Params, classifier: Classifier | None = None) -> None:
@@ -420,10 +427,17 @@ class RoomCore:
         settings = self.settings.setdefault(thread, ThreadSettings(last_activity=self.now()))
         ttl = self.params.control_ttl_seconds
         if ttl and not self.replaying and self.now() - settings.last_activity > ttl:
+            self._subscriptions_expired(thread, settings)
             fresh = ThreadSettings(last_activity=settings.last_activity)
             self.settings[thread] = fresh
             return fresh
         return settings
+
+    def _subscriptions_expired(self, thread: str, settings: ThreadSettings) -> None:
+        """A thread's settings are past the TTL: its subscriptions go with them, and the
+        trace says whose."""
+        for bot, mode in sorted(settings.subscriptions.items()):
+            self.trace.add(self.now(), "subscription_expired", gateway=self.name, bot=bot, thread=thread, was=mode)
 
     def _thread_seen(self, thread: str, time: float) -> ThreadSettings:
         """The thread's settings as of a post at ``time``. A thread first seen is as old as
@@ -432,6 +446,7 @@ class RoomCore:
         settings = self.settings.setdefault(thread, ThreadSettings(last_activity=time))
         ttl = self.params.control_ttl_seconds
         if ttl and time - settings.last_activity > ttl:
+            self._subscriptions_expired(thread, settings)
             settings = self.settings[thread] = ThreadSettings(last_activity=settings.last_activity)
         settings.last_activity = max(settings.last_activity, time)
         return settings
@@ -456,6 +471,28 @@ class RoomCore:
 
     def is_muted(self, bot: str, thread: str) -> bool:
         return bot in self._thread(thread).muted
+
+    def subscription(self, bot: str, thread: str) -> str | None:
+        """The bot's thread subscription: ``subscribed``, ``unsubscribed``, or ``None``
+        for the default. Read through ``_thread``, so one past the TTL is already gone."""
+        return self._thread(thread).subscriptions.get(bot)
+
+    def _wake_source(self, bot: str, post: Post) -> TurnSource | None:
+        """The source ``post`` would wake ``bot`` with now, or ``None``: addressed in any
+        mode; else its subscription to the thread; else a classifier decision that still
+        selects it, unless it has unsubscribed. One predicate for arrival, the decision
+        and the sweep, so a mode set after a decision was cached is still the mode read."""
+        if post.kind == "notice" or post.author == bot:
+            return None
+        if self._addresses(post, bot):
+            return "addressed"
+        mode = self.subscription(bot, post.thread)
+        if mode == "subscribed":
+            # a control-only post is not content (it addresses nobody, 5.4); a DM never gets here
+            return None if post.controls is not None and is_control_only(post.text) else "subscribed"
+        if mode is None and self._decision_for(bot, post):
+            return "picked"
+        return None
 
     def is_orchestrator(self, bot: str, thread: str) -> bool:
         return self._thread(thread).orchestrator == bot
@@ -526,6 +563,10 @@ class RoomCore:
         addressed = tuple(b for b in copies if self._addresses(post, b) and after(post.position, self._cursor(b)))
         for bot in addressed:
             await self._try_start(bot, "addressed", post.thread, trigger=post)
+        for bot in copies:  # a subscribed bot is woken as if the classifier picked it for every post
+            if bot not in addressed and after(post.position, self._cursor(bot)) \
+                    and self._wake_source(bot, post) == "subscribed":
+                await self._try_start(bot, "subscribed", post.thread, trigger=post)
         if any(after(post.position, self._cursor(b)) for b in copies):
             self._classify(post, addressed)
 
@@ -750,10 +791,12 @@ class RoomCore:
         return not all(self._not_offered(b, post.thread) for b in bots)
 
     def _not_offered(self, bot: str, thread: str) -> bool:
-        """Muted and degraded bots are not offered to the classifier (5.2, 5.10). This is
-        gateway work the bot cannot influence, so it is the same in both enforce modes."""
+        """Muted and degraded bots are not offered to the classifier (5.2, 5.10), nor is a
+        bot with a thread subscription: a subscribed one is woken without the question, an
+        unsubscribed one is not to be picked. This is gateway work the bot cannot bypass,
+        so it is the same in both enforce modes."""
         degraded = bot in self.volatile and self.volatile[bot].degraded
-        return self.is_muted(bot, thread) or degraded
+        return self.is_muted(bot, thread) or degraded or self.subscription(bot, thread) is not None
 
     def _all_addressed(self, post: Post) -> tuple[str, ...]:
         return tuple(b for b in self._bots_in_room() if post.addresses(b) and b != post.author)
@@ -848,8 +891,10 @@ class RoomCore:
                        add=list(decision.add), remove=list(decision.remove), fallback=decision.fallback,
                        reasons=dict(decision.reasons), **extra)
         for bot in self.hosted:
-            if bot in decision.add and bot not in addressed and bot != post.author \
-                    and after(post.position, self._cursor(bot)):
+            # the mode is read now, not when the call was made: a bot that unsubscribed while
+            # the classifier was asked, or that a fallback names, is not started
+            if bot not in addressed and after(post.position, self._cursor(bot)) \
+                    and self._wake_source(bot, post) == "picked":
                 await self._try_start(bot, "picked", post.thread, trigger=post)
 
     def _decision_for(self, bot: str, post: Post) -> bool:
@@ -888,13 +933,14 @@ class RoomCore:
                 return
 
     def _candidates(self, bot: str) -> list[tuple[str, object]]:
-        """Section 5.7's order: backlog posts that address or select the bot, oldest
+        """Section 5.7's order: backlog posts that address the bot, sit in a thread it
+        subscribed to, or select it, oldest
         first (every one, so a held older post cannot mask a newer human mention);
         unfinished threads; threads due for catch-up. Each candidate is rechecked by
         ``_try_start``, which holds or starts it."""
         found: list[tuple[str, object]] = []
         for post in self._backlog(bot):
-            if post.kind != "notice" and (self._addresses(post, bot) or self._decision_for(bot, post)):
+            if self._wake_source(bot, post) is not None:
                 found.append(("post", post.id))
         # An unfinished thread is a candidate once it "has become open" (5.7), and a
         # thread is due for catch-up only when open and out of cooldown: a closed one
@@ -933,8 +979,8 @@ class RoomCore:
             post = next((p for p in self._backlog(bot) if p.id == key), None)
             if post is None:
                 return False
-            source: TurnSource = "addressed" if self._addresses(post, bot) else "picked"
-            if source == "picked" and not self._decision_for(bot, post):
+            source = self._wake_source(bot, post)
+            if source is None:
                 return False
             # the trigger decides eligibility; delivery runs through the sweep's mark (5.6)
             return await self._try_start(bot, source, post.thread, trigger=post, hwm=hwm, from_sweep=True)
@@ -972,8 +1018,9 @@ class RoomCore:
             p.thread == thread and self._addresses(p, bot) and self._exempt("addressed", thread, p)
             for p in delivered
         )
+        mode = self.subscription(bot, thread)
         if closed_by and not opened_by_authority:
-            return ThreadGroup(thread, "closed", closed_by)
+            return ThreadGroup(thread, "closed", closed_by, subscription=mode)
         addressed_here = any(p.thread == thread and self._addresses(p, bot) for p in delivered)
         unfinished = thread in self.persisted[bot].unfinished
         # A catch-up wake's starting thread asked the bot nothing (design §3.3: "nothing here
@@ -982,7 +1029,7 @@ class RoomCore:
         owed = addressed_here or unfinished or (thread == starting and source != "catch-up")
         group = "must-reply" if owed else "optional"
         posts_left, words_left = self._allowance(bot, thread)
-        return ThreadGroup(thread, group, (), posts_left, words_left)
+        return ThreadGroup(thread, group, (), posts_left, words_left, mode)
 
     def _allowance(self, bot: str, thread: str) -> tuple[int | None, int | None]:
         if self.is_orchestrator(bot, thread):
@@ -1155,6 +1202,8 @@ class RoomCore:
         structural, rules = check_reply(reply, ctx)
         if structural:
             raise InvalidReply("; ".join(f"{p.thread}: {p.reason}" for p in structural))
+        self._check_subscriptions({} if reply.subscription is None else {reply.thread: reply.subscription},
+                                  new_thread=reply.thread is None)
         if run is None and self.persisted[bot].paused:
             # pause is the operator's hold on the bot, not a room rule an agent could obey:
             # it refuses in both modes (design §3.1, the 5.5 row)
@@ -1181,6 +1230,11 @@ class RoomCore:
         else:
             await self._stop_typing(run)  # the reply passed; the indicator goes before it lands
         post = await self._post_reply(bot, reply, run)
+        if reply.subscription is not None:
+            # the send passed: the mode applies to the thread it landed in, a new one included
+            thread = post.thread if post is not None else reply.thread
+            if thread is not None:
+                self._set_subscription(bot, thread, reply.subscription, reply.wake_id, "send")
         if run is not None and reply.thread is not None and reply.open_question is None:
             # a reply was given (5.6, 5.9); ``_post_failed`` says which failures count too. An
             # open question names nobody, so it is not the reply a must-reply thread is owed
@@ -1189,6 +1243,35 @@ class RoomCore:
         self.trace.add(self.now(), "send", gateway=self.name, bot=bot, wake=reply.wake_id,
                        thread=reply.thread, post=post.id if post else None, **extra)
         return Sent(post, broken)
+
+    def _check_subscriptions(self, modes: dict[str | None, str], new_thread: bool = False) -> None:
+        """A mode that is not one of the three, or one for a thread the room does not
+        hold, is a malformed request: :class:`InvalidReply`, and nothing has moved."""
+        for thread, mode in modes.items():
+            if mode not in SUBSCRIPTIONS:
+                raise InvalidReply(f"subscription: {mode!r} is not one of {', '.join(SUBSCRIPTIONS)}")
+            if not new_thread and not self.platform.thread_posts(thread):
+                raise InvalidReply(f"subscription: no thread {thread!r} in this room")
+
+    def _set_subscription(self, bot: str, thread: str, mode: str, wake_id: str | None, via: str) -> None:
+        """Record the bot's own choice for ``thread``. ``default`` removes the record. A
+        mode that is already the thread's is not a change and leaves no trace."""
+        settings = self._thread(thread)
+        was = settings.subscriptions.get(bot, "default")
+        if mode == was:
+            return
+        if mode == "default":
+            del settings.subscriptions[bot]
+        else:
+            settings.subscriptions[bot] = mode
+        self.trace.add(self.now(), "subscription_changed", gateway=self.name, bot=bot, thread=thread,
+                       wake=wake_id, via=via, **{"from": was, "to": mode})
+        self._changed()
+
+    def _set_subscriptions(self, bot: str, modes: dict[str, str], wake_id: str) -> None:
+        """What a ``done`` carried, applied as the turn closes normally."""
+        for thread, mode in sorted(modes.items()):
+            self._set_subscription(bot, thread, mode, wake_id, "done")
 
     def _attributed(self, bot: str, reply: Reply) -> TurnRun | None:
         """The live turn a send belongs to, or None for an unsolicited send. A wake id
@@ -1309,7 +1392,7 @@ class RoomCore:
             self.trace.add(self.now(), "slow_post", gateway=self.name, bot=bot, thread=thread, seconds=round(seconds, 1))
 
     async def done(self, bot: str, wake_id: str, answered: tuple[str, ...] = (), failed: str | None = None,
-                   misrouted: str | None = None) -> bool:
+                   misrouted: str | None = None, subscriptions: dict[str, str] | None = None) -> bool:
         """Close the turn. Returns ``False`` for a wake with no live lease: logged, and
         nothing moves (the gateway has already applied the failure backoff). Raises
         :class:`RefusedDone` where the room enforces and a must-reply thread has no reply
@@ -1317,18 +1400,23 @@ class RoomCore:
         ``misrouted`` is the agent's own verdict that the wake needed nothing from it, in
         its words: recorded on the normal ``turn_end`` of a ``picked`` wake and judged by
         nothing here. On any other wake it is dropped and the trace says so: a wake an
-        @mention or the catch-up issued is not the classifier's to answer for."""
+        @mention, a subscription or the catch-up issued is not the classifier's to answer
+        for. ``subscriptions`` sets the bot's thread subscriptions, thread by thread, when
+        the turn closes normally: a ``done`` that is refused, stale, ``--failed`` or ends an
+        invalid turn changes none. A mode that is not one of the three, or a thread the
+        room does not hold, is :class:`InvalidReply` and the turn stays open."""
         async with self._lock:
-            return await self._done(bot, wake_id, answered, failed, misrouted)
+            return await self._done(bot, wake_id, answered, failed, misrouted, subscriptions or {})
 
     async def _done(self, bot: str, wake_id: str, answered: tuple[str, ...], failed: str | None,
-                    misrouted: str | None) -> bool:
+                    misrouted: str | None, subscriptions: dict[str, str]) -> bool:
         state = self.volatile.get(bot)
         run = state.turn if state is not None else None
         if run is None or not run.leased or run.wake.wake_id != wake_id:
             self.trace.add(self.now(), "done_stale", gateway=self.name, bot=bot, wake=wake_id)
             logger.info("%s: done for wake %s with no live lease in %s", bot, wake_id, self.room)
             return False
+        self._check_subscriptions(dict(subscriptions))
         covered = run.ledger | set(answered)
         missing = [t for t in run.wake.hint.must_reply
                    if t not in covered and not self.platform.is_archived(t)]
@@ -1356,6 +1444,7 @@ class RoomCore:
             return True
         self._commit(run, covered)
         self._count_turn_rules(run)
+        self._set_subscriptions(bot, subscriptions, wake_id)
         verdict: dict = {}
         if misrouted and run.wake.source == "picked":
             verdict["misrouted"] = misrouted
@@ -1551,7 +1640,9 @@ class RoomCore:
     def _bot_status(self, bot: str) -> dict:
         v, p = self.volatile[bot], self.persisted[bot]
         run = v.turn
+        modes = [s.subscriptions[bot] for s in self.settings.values() if bot in s.subscriptions]
         return {"cursor": p.cursor, "unfinished": sorted(p.unfinished), "paused": p.paused,
+                "subscribed": modes.count("subscribed"), "unsubscribed": modes.count("unsubscribed"),
                 "backlog": len(self._backlog(bot)),
                 "wake": None if run is None else {
                     "id": run.wake.wake_id, "source": run.wake.source, "leased": run.leased,

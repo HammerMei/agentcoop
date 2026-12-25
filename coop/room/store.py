@@ -1,5 +1,6 @@
 """The persisted part of a room's state, as one JSON-safe document (design §3.1):
-cursors, unfinished sets, the paused flag, thread settings; and the persisted part of
+cursors, unfinished sets, the paused flag, thread settings (the bots' thread
+subscriptions among them); and the persisted part of
 what the gateway holds per agent, as another: the bio and its version. The in-memory
 part (leases, backoff, decision cache, rate window, ``last_seen``) is rebuilt on
 restart. Positions are stored as the platform gave them; a tuple position comes
@@ -53,6 +54,8 @@ def dump_room(core: RoomCore) -> dict:
                 "limit_at": _position_out(s.limit_at),
                 "last_activity": s.last_activity,
                 "unknown_mutes": list(s.unknown_mutes),
+                # written only where a bot has a mode: a file with none loads in a gateway from before them
+                **({"subscriptions": dict(s.subscriptions)} if s.subscriptions else {}),
             }
             for thread, s in core.settings.items()
             if not s.is_default  # a thread no control ever touched is not worth a line
@@ -90,6 +93,8 @@ def load_room(core: RoomCore, data: dict) -> None:
             limit_at=_position_in(raw.get("limit_at")),
             last_activity=float(raw.get("last_activity", 0.0)),
             unknown_mutes=list(raw.get("unknown_mutes", [])),
+            # absent in a file from before subscriptions; a bot no longer hosted keeps none
+            subscriptions={b: m for b, m in raw.get("subscriptions", {}).items() if b in core.persisted},
         )
 
 

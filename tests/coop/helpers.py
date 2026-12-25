@@ -171,8 +171,10 @@ def replies(*items) -> dict:
     return {"replies": list(items)}
 
 
-def item(thread=None, to=None, text=None, control=None, done=False) -> dict:
+def item(thread=None, to=None, text=None, control=None, done=False, subscription=None) -> dict:
     found = {}
+    if subscription is not None:
+        found["subscription"] = subscription
     if thread is not None:
         found["thread"] = thread
     if to is not None:
