@@ -218,7 +218,7 @@ def parser(config: Path | None = None) -> argparse.ArgumentParser:
     done.add_argument("--subscription", metavar="T1=MODE,T2=MODE",
                       help="your thread subscription per thread, set as the turn closes: subscribed, unsubscribed or default")
 
-    bio = sub.add_parser("bio", epilog=CONNECTION_HELP, help="push the bot's bio")
+    bio = sub.add_parser("bio", epilog=CONNECTION_HELP, help="push the bot's wake preference (the command keeps the name `bio`)")
     bio.add_argument("--file", required=True, type=Path)
     sub.add_parser("rooms", epilog=CONNECTION_HELP, help="the rooms you are in, one handle per line")
 
@@ -245,8 +245,8 @@ def parser(config: Path | None = None) -> argparse.ArgumentParser:
     once.add_argument("--workdir", type=Path, default=Path.cwd(), help="the command's working directory (default: here)")
     once.add_argument("--state", type=Path, help="where the rules are kept (default: run's directory for this kind and connection)")
     once.add_argument("text", help="the task")
-    bio_ = asub.add_parser("bio", epilog=CONNECTION_HELP, help="one command that writes the bio and pushes it, by hand or from a scheduler; what `coop agent run` runs at every start and when the gateway reports the bio missing or stale (design §3.4)")
-    bio_.add_argument("--kind", required=True, choices=sorted(ADAPTERS), help="which CLI writes the bio")
+    bio_ = asub.add_parser("bio", epilog=CONNECTION_HELP, help="one command that writes the wake preference and pushes it, by hand or from a scheduler; what `coop agent run` runs at every start and when the gateway reports the text missing or stale (design §3.4)")
+    bio_.add_argument("--kind", required=True, choices=sorted(ADAPTERS), help="which CLI writes the wake preference")
     bio_.add_argument("--timeout", type=positive_seconds, default=600.0, metavar="S",
                       help="the command is ended after S seconds (default 600)")
     bio_.add_argument("--program", help="the CLI's program (default: its name on PATH)")

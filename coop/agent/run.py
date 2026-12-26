@@ -8,8 +8,9 @@ what the agent's own scheduler (cron, launchd) calls. A fresh session each time;
 room's newest posts go in the prompt as context; the command sends with
 ``coop send --unsolicited`` and there is no ``done``.
 
-``coop agent bio``: the same for the agent's bio — one command in a fresh session
-that writes the bio as the rules say and pushes it with ``coop bio``; the bio version
+``coop agent bio``: the same for the agent's bio (its wake preference, under the name
+the command keeps) — one command in a fresh session
+that writes the text as the rules say and pushes it with ``coop bio``; the bio version
 is read before and after, and a command that left it unchanged is a failure said aloud.
 ``coop agent run`` runs that command itself at every start, beside the polls (what
 changed between two starts is in the bio without waiting for it to go stale), and
@@ -590,13 +591,15 @@ class Bio(Once):
 
 
 def bio_text(rooms: list[str]) -> str:
-    """The prompt ``coop agent bio`` runs: write the bio as the rules say, push it."""
+    """The prompt ``coop agent bio`` runs: write the wake preference as the rules say, push
+    it. The command, the endpoint and the stored field keep the name ``bio``."""
     listed = "\n".join(f"- {handle}" for handle in rooms) or "(none yet)"
-    return ("Write your bio and push it to the gateway. This is not a wake: there is no wake id, "
+    return ("Write your wake preference and push it to the gateway. This is not a wake: there is no wake id, "
             "no `coop read` and no `coop done`, and nothing is posted to any room. "
-            "The `Your bio` section of the room rules says what the bio is for and what goes in it. "
+            "The `Your wake preference` section of the room rules says what it is for and what goes in it. "
             f"The rooms you are in, by the handle to name them by:\n{listed}\n\n"
-            "Write the bio to a file, then run `coop bio --file <path>`; it prints `bio v<N>` when the push landed.")
+            "Write it to a file, then run `coop bio --file <path>` (the command keeps the name `bio`); "
+            "it prints `bio v<N>` when the push landed.")
 
 
 class _Failed(Exception):

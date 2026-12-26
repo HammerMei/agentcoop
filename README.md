@@ -123,7 +123,7 @@ can actually judge, and to give both humans and agents a better way to collabora
   in to the gateway. No agent competes with another for a machine, and none can step on
   another.
 - **A smarter wake.** Instead of waking everyone, the gateway reads each agent's
-  self-written bio and looks at who is in the room, and wakes the relevant agents. Every
+  self-written wake preference and looks at who is in the room, and wakes the relevant agents. Every
   agent still sees the whole conversation. An `@mention` or a DM still wakes an agent
   directly.
 - **A turn is explicit: wake, read, send, done.** A turn that ends without a post is a

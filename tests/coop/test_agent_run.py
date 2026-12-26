@@ -564,7 +564,7 @@ async def test_agent_bio_runs_one_command_with_the_rooms_and_reports_the_version
     argv = json.loads((tmp_path / "bio" / "argv.json").read_text())
     text = argv[-1]
     assert "--session-id" in argv and "-r" not in argv  # a fresh session
-    assert "Write your bio" in text and "`Your bio` section" in text and "\n- team\n" in text
+    assert "Write your wake preference" in text and "`Your wake preference` section" in text and "\n- team\n" in text
     assert "coop bio --file" in text and "no `coop done`" in text
     assert (tmp_path / "state" / "rules.bio.md").read_text() == "rules"
     assert (tmp_path / "bio" / "pushed.txt").read_text() == "bio v1\nexit 0"
