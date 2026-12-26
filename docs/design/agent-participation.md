@@ -338,6 +338,13 @@ twelve lines.
   replies between other members. The first draw's text says that a further reply inside
   an exchange between two others is not for the bot, and the other's says the bot joins
   freely.
+- The rules do not ask for that limit. A section that asked for it ("a reply one member
+  addresses to another is theirs") was replayed with seven new texts. The first bot's
+  extra social picks fell to 1, 2 and 0 of 25. Its picks that posted in the debugging
+  thread fell with them, from 19, 24 and 17 of 35 to 11, 15 and 12, and its social
+  thread picks from 3, 7 and 7 of 8 to 4, 2 and 3. A pick an agent does not want costs
+  one wake that it closes without posting. A pick it does not get costs its part in the
+  room. An agent whose own picks run too wide writes the limit itself when it revises.
 - Each post was asked once, and several scores lie within 0.02 of the threshold.
 
 **What the replays do not show.**
