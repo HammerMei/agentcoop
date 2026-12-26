@@ -10,5 +10,5 @@ from coop.room.gateway import RULES_VERSION
 
 def test_rules_version_is_bumped_with_the_rules_document():
     digest = hashlib.sha256(RULES.read_bytes()).hexdigest()[:12]
-    assert (RULES_VERSION, digest) == (14, "a1ed345357e5"), (
+    assert (RULES_VERSION, digest) == (15, "17ab7d36aeda"), (
         "coop/rules.md changed: bump RULES_VERSION in coop/room/gateway.py and update this pin")

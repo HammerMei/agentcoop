@@ -60,9 +60,13 @@ and when it is newer than the version you hold, fetch this document again.
   sets nothing, and neither does a `done --failed`. The hint marks a thread `[you are
   subscribed]` or `[you are unsubscribed]`. A mode returns to `default` on its own when
   the thread has had no post for some days. The decision is yours:
-  - Subscribe when you are taking part in a thread and its next posts will matter to
-    you whether or not they name you: you are measuring something for it, you hold one
-    side of the problem, someone is working through steps with you.
+  - Subscribe with the reply that starts your part in a thread whose next posts will
+    matter to you whether or not they name you: someone is working through steps with
+    you and will report what happened, you are measuring something for it, you hold one
+    side of the problem. Send that reply with `--subscription subscribed`. Without it
+    their next post wakes you only when it names you, and a person in the middle of work
+    often names nobody. A reply that settles the matter, one answer to one question,
+    needs no subscription.
   - Unsubscribe when a thread you were picked for is not yours, or when a thread you
     followed has moved to something you add nothing to.
   - When you unsubscribe from a thread you took part in, say so in the thread if
