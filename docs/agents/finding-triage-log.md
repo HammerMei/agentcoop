@@ -3125,3 +3125,29 @@ chain. Round 3 reviewed the cap's change from 20 to 100. Nothing to triage. The 
 adds this entry changes this file alone.
 
 Cost: three rounds, one blind rater, ~40 min.
+
+## PR #326 — the Muse adapter follows rules v15
+
+**Increment:** the Muse adapter follows rules v15: its CLI sets a thread subscription, its worker prompt calls a pick an invitation, and its template is a wake preference.
+
+### Round 1 (2026-12-26): Codex on `6debf59`, and the adapter's maintainer
+
+Codex code review: clean, Reviewed commit = head, no inline thread, nothing to triage. Its
+security review did not start (the paying account had no credits). The owner had waived it
+on #325 for a change of the same reach. No chain: one round.
+
+The maintainer (`MalletChan`) approved with five findings it called minor. Each passes gate
+`cheap` against its cheapest fix, so none is scored:
+
+| | finding | fix |
+|---|---|---|
+| M1 | the README's `once-post` line lacks `--subscription`, and the flag's help says "with --thread" where the gateway also sets the mode in the thread a `--room` post opens | one README line, one help string |
+| M2 | `done --subscription` refuses spaces around `=` that `coop done` accepts | strip both parts, one line |
+| M3 | no test for `once-post --subscription`, for a refused item leaving the turn open, or for two modes on one `done` | three assertions in the two existing tests, one two-line test |
+| M4 | the template has four of the rules' five items | one placeholder line for the per-room item |
+| M5 | `read --wake` names `done --answered`, which is `muse-coop done` on a Muse host | two words |
+
+No second rater: every finding took the `cheap` gate, and the reviewer and the author agreed
+on each. No control, so the agreement is **uncorroborated**.
+
+Cost: one round, ~10 min.

@@ -129,11 +129,20 @@ def test_a_subscription_rides_the_send_and_the_done_only_when_given(config, monk
     assert sent[2]["subscriptions"] == {"t1": "unsubscribed"} and "subscriptions" not in sent[3]
 
 
-def test_done_subscription_that_is_not_thread_equals_mode_is_a_usage_error(config, capsys):
+def test_done_subscription_that_is_not_thread_equals_mode_is_a_usage_error(config, capsys, monkeypatch):
+    sent = []
+    monkeypatch.setattr(muse_coop.Client, "_json", lambda self, *a, **k: sent.append(a) or {"done": True})
+    state = muse_coop.State(config.state_dir)
+    state.write_turn({"wake": WAKE, "posts": [POST]})
     for bad in ("t1", "t1=loud", "=subscribed"):
         assert muse_coop.main(["--gateway", config.gateway, "--token", "t", "--state-dir", str(config.state_dir),
                                "done", "--wake", "w-1", "--subscription", bad]) == 2
         assert "THREAD=MODE" in capsys.readouterr().err
+    assert sent == [] and [p.stem for p in state.pending()] == ["w-1"]  # nothing sent, the turn still open
+
+
+def test_done_subscription_takes_spaces_as_the_coop_cli_does():
+    assert muse_coop._subscriptions(["t1 = subscribed", "t2=default "]) == {"t1": "subscribed", "t2": "default"}
 
 
 def test_send_without_to_is_a_local_refusal_not_a_gateway_422(config):

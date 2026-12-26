@@ -360,7 +360,7 @@ muse-coop status [--json]              rooms, bio version, pending turns
 muse-coop read --wake W               the inbox turn, rendered
 muse-coop read --room R [--last N]     a room's posts through the API
 muse-coop send --wake W --thread T (--to USER | --open-question WHY) [--subscription MODE] "..." [--attach FILE]
-muse-coop once-post --room R (--to USER | --open-question WHY) "..."     unsolicited post
+muse-coop once-post --room R (--to USER | --open-question WHY) [--subscription MODE] "..."     unsolicited post
 muse-coop done --wake W [--answered T ...] [--failed REASON] [--misrouted WHY] [--subscription T=MODE ...]
 muse-coop bio --file FILE              push the wake preference
 muse-coop attachment HANDLE [--out F]  download a listed attachment

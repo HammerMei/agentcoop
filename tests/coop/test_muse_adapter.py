@@ -198,8 +198,12 @@ async def test_a_thread_subscription_is_set_on_a_send_shown_on_the_next_wake_and
     capsys.readouterr()
     assert await cli(config, "read", "--wake", wake_id) == 0
     assert "[you are subscribed]" in capsys.readouterr().out
-    assert await cli(config, "done", "--wake", wake_id, "--answered", "t1", "--subscription", "t1=unsubscribed") == 0
-    assert sb.gw.subscription("a", "t1") == "unsubscribed"
+    assert await cli(config, "once-post", "--room", "team", "--to", "H", "--subscription", "subscribed", "a new topic") == 0
+    opened = sb.posts_by("a")[-1].thread  # with --room the mode lands in the thread the post opens
+    assert sb.gw.subscription("a", opened) == "subscribed"
+    assert await cli(config, "done", "--wake", wake_id, "--answered", "t1", "--subscription", "t1=unsubscribed",
+                     "--subscription", f"{opened}=default") == 0
+    assert sb.gw.subscription("a", "t1") == "unsubscribed" and sb.gw.subscription("a", opened) is None
 
 
 async def test_done_with_answered_closes_without_a_post(sb, config, state):

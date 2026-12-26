@@ -901,7 +901,7 @@ def render_turn(turn: dict) -> str:
         lines.append(
             f"you are subscribed to {wake.get('starting_thread')}, so every post there wakes "
             "you. Reply if you have something to add; otherwise close the thread with "
-            "done --answered. To stop these wakes, set your subscription there to "
+            "muse-coop done --answered. To stop these wakes, set your subscription there to "
             "unsubscribed or default on that done or on a send."
         )
     if hint.get("previous_failure"):
@@ -996,7 +996,8 @@ def build_parser() -> argparse.ArgumentParser:
                            "ask: why you name nobody (recorded for the operator, "
                            "not posted)")
     once.add_argument("--subscription", choices=SUBSCRIPTIONS, metavar="MODE",
-                      help="with --thread: your thread subscription there")
+                      help="your thread subscription in the thread this post lands in (with --room, the "
+                           "thread it opens)")
     once.add_argument("--attach", action="append", default=[])
     once.add_argument("text", help='post text; pass "" for a files-only post')
 
@@ -1185,7 +1186,7 @@ def _subscriptions(items: list[str]) -> dict[str, str] | None:
     not that: the gateway is not asked to judge a request this CLI can read."""
     modes: dict[str, str] = {}
     for item in items:
-        thread, sep, mode = item.rpartition("=")
+        thread, sep, mode = (part.strip() for part in item.rpartition("="))  # spaces as `coop done` takes them
         if not sep or not thread or mode not in SUBSCRIPTIONS:
             return None
         modes[thread] = mode

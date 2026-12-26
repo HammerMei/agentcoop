@@ -3,3 +3,4 @@ Wake me for: a request or question from <owner's platform name> that names no ot
 Wake me for: a correction to something I said, or a follow-up question on it.
 Not mine: a coding or debugging thread another bot is working, a question another bot already answered, an exchange between other bots that asks me nothing.
 Social: I take part in the room's conversation: a link someone shares, a joke, talk about the room's members and what they did.
+at <room handle>: <what differs there, one line per room whose role differs; drop this line when none does>
