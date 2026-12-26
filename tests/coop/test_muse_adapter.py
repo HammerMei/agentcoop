@@ -185,6 +185,27 @@ async def test_an_open_question_is_posted_but_is_not_the_reply_the_thread_is_owe
     assert "`all` is not a recipient" in capsys.readouterr().err
 
 
+async def test_a_thread_subscription_is_set_on_a_send_shown_on_the_next_wake_and_changed_on_a_done(sb, config, state, capsys):
+    turn = await wake_in_inbox(sb, config, state)
+    wake_id = turn["wake"]["wake_id"]
+    assert await cli(config, "send", "--wake", wake_id, "--thread", "t1", "--to", "H",
+                     "--subscription", "subscribed", "on it") == 0
+    assert sb.gw.subscription("a", "t1") == "subscribed"
+    assert await cli(config, "done", "--wake", wake_id) == 0
+    turn = await wake_in_inbox(sb, config, state, text="it failed again")  # names nobody: the subscription wakes it
+    wake_id = turn["wake"]["wake_id"]
+    assert turn["wake"]["source"] == "subscribed"
+    capsys.readouterr()
+    assert await cli(config, "read", "--wake", wake_id) == 0
+    assert "[you are subscribed]" in capsys.readouterr().out
+    assert await cli(config, "once-post", "--room", "team", "--to", "H", "--subscription", "subscribed", "a new topic") == 0
+    opened = sb.posts_by("a")[-1].thread  # with --room the mode lands in the thread the post opens
+    assert sb.gw.subscription("a", opened) == "subscribed"
+    assert await cli(config, "done", "--wake", wake_id, "--answered", "t1", "--subscription", "t1=unsubscribed",
+                     "--subscription", f"{opened}=default") == 0
+    assert sb.gw.subscription("a", "t1") == "unsubscribed" and sb.gw.subscription("a", opened) is None
+
+
 async def test_done_with_answered_closes_without_a_post(sb, config, state):
     turn = await wake_in_inbox(sb, config, state)
     assert await cli(config, "done", "--wake", turn["wake"]["wake_id"],
