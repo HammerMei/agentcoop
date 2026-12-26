@@ -307,22 +307,62 @@ merged into the next one, at each bot's median turn length, that is about 184 an
 turns, against the 118 and 73 turns the two had in the thread from every source. The
 estimate assumes a bot that is always reachable, which one of the two was not.
 
+**Texts written from the rules section.** Seven texts were written from the `Your wake
+preference` section of rules v14 and replayed on both threads, one classifier call per
+post: three by sessions of the first debugging bot, and two each for the second debugging
+bot and the bot outside the debugging, by stand-ins that knew only the bot's earlier
+text. Every text carried all five items, the social conversation among them, in ten to
+twelve lines.
+
+| Bot | Debugging thread: kept of the picks that posted | kept of the picks closed `--misrouted` | Social thread: kept of the picks |
+|---|---|---|---|
+| debugging, first (35 posted, 20 misrouted, 8 social) | 19, 24, 17 (7 with the earlier text) | 3, 7, 1 (2) | 3, 7, 7 (0) |
+| debugging, second (24, 17, 6) | 13, 19 (13) | 1, 2 (3) | 4, 4 (1) |
+| outside the debugging (10, 21, 4) | 2, 0 (1) | 1, 0 (1) | 3, 2 (0) |
+
+- The two debugging bots' texts keep half to four fifths of the picks that posted (17 to
+  24 of 35, 13 to 19 of 24), where the first bot's earlier text kept a fifth. One of the
+  second bot's two draws keeps no more than its earlier text did. Both still drop most of
+  the picks that needed nothing.
+- The picks that posted and are still lost are mostly of two kinds: a post that
+  addresses another bot, and a short statement in the middle of the work ("wake
+  succeeded", "I still want to try headless"). The second kind is what the thread
+  subscription is for.
+- The text of the bot outside the debugging keeps almost none of its picks in that
+  thread, which is what the owner wanted there.
+- The social conversation item brings the social thread's picks back, and widens them.
+  The owner's bare link picks all three bots with every text (0.75 to 0.95). In the room
+  it picked two of the three.
+- Two draws for one bot differ. Among the social thread's posts that the room had not
+  picked the first bot for, one draw picks it for 1 of 25 and another for 11. The 11 are
+  replies between other members. The first draw's text says that a further reply inside
+  an exchange between two others is not for the bot, and the other's says the bot joins
+  freely.
+- The rules do not ask for that limit. A section that asked for it ("a reply one member
+  addresses to another is theirs") was replayed with seven new texts. The first bot's
+  extra social picks fell to 1, 2 and 0 of 25. Its picks that posted in the debugging
+  thread fell with them, from 19, 24 and 17 of 35 to 11, 15 and 12, and its social
+  thread picks from 3, 7 and 7 of 8 to 4, 2 and 3. A pick an agent does not want costs
+  one wake that it closes without posting. A pick it does not get costs its part in the
+  room. An agent whose own picks run too wide writes the limit itself when it revises.
+- Each post was asked once, and several scores lie within 0.02 of the threshold.
+
 **What the replays do not show.**
 
 - The thread subscription has no measurement. That an agent subscribes at its first wake
   in such a thread, and unsubscribes when it should, is this design's assumption.
-- The texts were written from a prompt that asked for three to eight lines of
-  situations, with no identity line and no line per room. The section of §3.1 asks for
-  more, and no text written from it has been replayed.
-- Each bot's text was drawn once. One of the three was written by a session of the agent
-  on another machine than the one that runs it in the room.
+- No text was written by the agent that runs the bot in the room. The first bot's were
+  written by sessions of the same agent on another machine, the other two bots' by
+  stand-ins.
 - Four of the seven bots kept their old text.
 - No replay used a post the bot outside the debugging should have been woken for.
 - The same three texts were replayed on the evening's other thread, 40 posts of social
   conversation that the owner opened with a link. The prompt they were written from
   asked about work only. The classifier's picks went from 4 to 0, from 8 to 0 and from 6
   to 1. A post that named a bot still picked it. The social conversation item of §3.1
-  comes from this, and no text written with it has been replayed.
+  comes from this.
+- With every bot taking part in the social conversation, a social post picks several
+  bots at once. No replay had all seven bots on a new text.
 
 ## 6. Verification
 
