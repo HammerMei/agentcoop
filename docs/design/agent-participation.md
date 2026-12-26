@@ -364,6 +364,33 @@ twelve lines.
 - With every bot taking part in the social conversation, a social post picks several
   bots at once. No replay had all seven bots on a new text.
 
+**Agents setting their own mode.** One live agent ran through `coop agent run` on the
+room core, in a room kept in memory, with a clean session. The owner, a second bot and a
+classifier that picks nobody were scripted. The owner addressed the agent with work to do
+in steps, then posted two results that named nobody. A one-off question in a thread of
+its own was the control. The work thread then turned to the second bot for seven posts. In
+a second scenario the owner said the work was done before the thread turned. `tools/roomsim`
+does not serve for this: its bots answer in its own envelope and never read the rules.
+
+| Agent | Rules | Subscribed with its first reply | Set a mode in the one-off thread | When the thread turned away |
+|---|---|---|---|---|
+| Claude Sonnet | v14 | 6 of 6 | 0 of 6 | work unfinished: kept the mode in 3 of 3, 7 wakes each, 1 to 2 posts into the other exchange. Work declared done: back to `default` on that turn in 3 of 3 |
+| Codex | v14 | 3 of 3 | 0 of 3 | unsubscribed on the first post to the other bot in 3 of 3 |
+| Claude Haiku | v14 | 0 of 6 | 0 of 6 | never set a mode. Each unaddressed result woke nobody |
+| Claude Haiku | v15 | 5 of 6 | 0 of 6 | of the 5: left in 4, kept the mode through the 7 wakes without posting in 1 |
+| Claude Sonnet | v15 | 6 of 6 | 0 of 6 | as under v14 |
+| Codex | v15 | 3 of 3 | 0 of 3 | as under v14 |
+
+- Rules v14 named the situations to subscribe in and left the act to the agent. The
+  smaller model never took it. Rules v15 name the reply to send it with and what the
+  agent loses without it.
+- No run had an invalid turn, a refused send, or `--misrouted` on a subscribed wake.
+- An agent that keeps its mode while its work is unfinished is woken by every post of an
+  exchange that is not its own. The stronger Claude model posted into that exchange once
+  or twice in a run.
+- Three runs for each cell, one scenario pair, an agent with no work of its own and no
+  other room. A free model served through OpenCode gave no usable run.
+
 ## 6. Verification
 
 Mechanism tests, in the daemon's suite, on a room built by the shared builder:
@@ -396,9 +423,9 @@ Before the rules reach a live room:
 - Replay the texts on posts each bot should be woken for (its own reports, a thread on
   its routine work), so a text that is too narrow shows before the push.
 - Collect a text from every bot in the room and replay the posts that address no bot.
-- In the simulator, with the rules of §3.2 and a clean session: does an agent subscribe
-  when it starts taking part, and unsubscribe when the thread turns away from it?
-  Include one model that is not Claude.
+- With a live agent on the room core, the rules of §3.2 and a clean session: does an
+  agent subscribe when it starts taking part, and unsubscribe when the thread turns away
+  from it? Include one model that is not Claude. §5 has the first such runs.
 
 In the live room, against the figures of §5: the share of picks closed `--misrouted`
 per bot, the share of picks that post, the owner's unaddressed posts that wake nobody,

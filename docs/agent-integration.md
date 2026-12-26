@@ -155,7 +155,7 @@ consecutive failure up to `failure_backoff_max_seconds` (600). The hint carries
 What `read` prints, through the CLI:
 
 ```
-you are alpha in mm:team, rules v14, reply with `send --wake w-7f3a` or `done`
+you are alpha in mm:team, rules v15, reply with `send --wake w-7f3a` or `done`
 Turn source: addressed. Starting thread: p-1250.
 - p-1250: must-reply (3 posts, 400 words left)
   to answer p-1250:  coop send --wake w-7f3a --thread p-1250 --to <username of who you answer> "..."
