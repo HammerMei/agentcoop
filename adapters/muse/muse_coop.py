@@ -50,6 +50,8 @@ DEFAULT_WAIT = 30.0
 TIMEOUT_SLACK = 10.0
 REQUEST_TIMEOUT = 30.0
 TRANSFER_TIMEOUT = 120.0
+# A bot's own mode in one thread (the room rules' thread subscription).
+SUBSCRIPTIONS = ("subscribed", "unsubscribed", "default")
 # Exit status for a failure retrying cannot fix (a refused token, a
 # certificate that is not the pin). The systemd unit lists it in
 # RestartPreventExitStatus, so a bad token or pin stops the poller
@@ -507,6 +509,7 @@ class Client:
         room: str | None = None,
         files: list[Path] | None = None,
         open_question: str | None = None,
+        subscription: str | None = None,
     ) -> dict:
         if not to and open_question is None and not (files and not (text or "").strip()):
             # The recipients rule is about text: a files-only send with
@@ -529,6 +532,10 @@ class Client:
             # What makes a reason valid (not blank, with text, without
             # `to`) is the gateway's to judge; its 422 says which.
             body["open_question"] = open_question
+        if subscription is not None:
+            # The bot's own mode in the thread this send lands in. A
+            # send the gateway refuses sets nothing.
+            body["subscription"] = subscription
         if room is not None:
             body["room"] = room
         if not files:
@@ -556,13 +563,13 @@ class Client:
 
     def done(
         self, wake_id: str, answered: list[str] | None = None, failed: str | None = None,
-        misrouted: str | None = None,
+        misrouted: str | None = None, subscriptions: dict[str, str] | None = None,
     ) -> bool:
-        doc = self._json(
-            "POST", "/v1/agents/me/done",
-            body={"wake_id": wake_id, "answered": answered or [], "failed": failed,
-                  "misrouted": misrouted},
-        )
+        body = {"wake_id": wake_id, "answered": answered or [], "failed": failed,
+                "misrouted": misrouted}
+        if subscriptions:
+            body["subscriptions"] = subscriptions
+        doc = self._json("POST", "/v1/agents/me/done", body=body)
         return bool(doc.get("done"))
 
     def bio(self, text: str) -> int:
@@ -885,9 +892,17 @@ def render_turn(turn: dict) -> str:
     if wake.get("reset"):
         lines.append("reset: start a fresh conversation for this room")
     for thread in hint.get("threads", []):
+        mode = f" [you are {thread['subscription']}]" if thread.get("subscription") else ""
         lines.append(
             f"- {thread.get('thread')}: {thread.get('group')} "
-            f"({thread.get('posts_left')} posts, {thread.get('words_left')} words left)"
+            f"({thread.get('posts_left')} posts, {thread.get('words_left')} words left){mode}"
+        )
+    if wake.get("source") == "subscribed":
+        lines.append(
+            f"you are subscribed to {wake.get('starting_thread')}, so every post there wakes "
+            "you. Reply if you have something to add; otherwise close the thread with "
+            "done --answered. To stop these wakes, set your subscription there to "
+            "unsubscribed or default on that done or on a send."
         )
     if hint.get("previous_failure"):
         lines.append(f"previous turn failed: {hint['previous_failure']}")
@@ -963,6 +978,10 @@ def build_parser() -> argparse.ArgumentParser:
                       help="instead of --to, for a question you do not know whom to "
                            "ask: why you name nobody (recorded for the operator, "
                            "not posted). Not a reply to a must-reply thread")
+    send.add_argument("--subscription", choices=SUBSCRIPTIONS, metavar="MODE",
+                      help="your thread subscription in the thread this send lands in: "
+                           "subscribed (every post there wakes you), unsubscribed (the "
+                           "classifier does not pick you there) or default")
     send.add_argument("--attach", action="append", default=[], help="file to attach; repeatable")
     send.add_argument("text", help='reply text; pass "" for a files-only send')
 
@@ -976,6 +995,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="instead of --to, for a question you do not know whom to "
                            "ask: why you name nobody (recorded for the operator, "
                            "not posted)")
+    once.add_argument("--subscription", choices=SUBSCRIPTIONS, metavar="MODE",
+                      help="with --thread: your thread subscription there")
     once.add_argument("--attach", action="append", default=[])
     once.add_argument("text", help='post text; pass "" for a files-only post')
 
@@ -987,8 +1008,11 @@ def build_parser() -> argparse.ArgumentParser:
     done.add_argument("--misrouted", metavar="WHY",
                       help="the wake needed nothing from you: say why, for the operator "
                            "tuning the classifier")
+    done.add_argument("--subscription", action="append", default=[], metavar="THREAD=MODE",
+                      help="your thread subscription in a thread, set as the turn closes: "
+                           "subscribed, unsubscribed or default; repeatable")
 
-    bio = sub.add_parser("bio", help="push the bio the classifier reads")
+    bio = sub.add_parser("bio", help="push the wake preference the classifier reads")
     bio.add_argument("--file", help="read the bio from this file")
     bio.add_argument("text", nargs="?")
 
@@ -1135,6 +1159,7 @@ def _cmd_send(args, client: Client, state: State) -> int:
     doc = client.send(
         args.text, _split_to(args.to), wake_id=args.wake, thread=args.thread,
         files=[Path(p) for p in args.attach], open_question=args.open_question,
+        subscription=args.subscription,
     )
     _print_warnings(doc)
     print(f"sent {(doc.get('post') or {}).get('id', '')}".strip())
@@ -1148,16 +1173,33 @@ def _cmd_once_post(args, client: Client, state: State) -> int:
     doc = client.send(
         args.text, _split_to(args.to), wake_id=None, thread=args.thread,
         room=args.room, files=[Path(p) for p in args.attach],
-        open_question=args.open_question,
+        open_question=args.open_question, subscription=args.subscription,
     )
     _print_warnings(doc)
     print(f"sent {(doc.get('post') or {}).get('id', '')}".strip())
     return 0
 
 
+def _subscriptions(items: list[str]) -> dict[str, str] | None:
+    """``THREAD=MODE`` items as the done's ``subscriptions``, or ``None`` when one is
+    not that: the gateway is not asked to judge a request this CLI can read."""
+    modes: dict[str, str] = {}
+    for item in items:
+        thread, sep, mode = item.rpartition("=")
+        if not sep or not thread or mode not in SUBSCRIPTIONS:
+            return None
+        modes[thread] = mode
+    return modes
+
+
 def _cmd_done(args, client: Client, state: State) -> int:
+    subscriptions = _subscriptions(args.subscription)
+    if subscriptions is None:
+        print(f"muse-coop: done --subscription takes THREAD=MODE, MODE one of {', '.join(SUBSCRIPTIONS)}",
+              file=sys.stderr)
+        return 2
     closed = client.done(args.wake, answered=args.answered, failed=args.failed,
-                         misrouted=args.misrouted)
+                         misrouted=args.misrouted, subscriptions=subscriptions)
     # The gateway answered, so this wake holds no live lease either way:
     # clear the inbox so the poller resumes. A refused done (422) raises
     # before this and the turn stays pending, as it should.

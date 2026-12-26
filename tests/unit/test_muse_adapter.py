@@ -106,6 +106,36 @@ def test_render_turn_names_author_role_and_threads():
     assert "H (owner, trigger)" in text
 
 
+def test_render_turn_shows_a_thread_subscription_and_says_what_a_subscribed_wake_is():
+    wake = {**WAKE, "source": "subscribed",
+            "hint": {"threads": [{**WAKE["hint"]["threads"][0], "subscription": "subscribed"}]}}
+    text = muse_coop.render_turn({"wake": wake, "posts": [POST], "rules_version": 15})
+    assert "t1: must-reply (3 posts, 400 words left) [you are subscribed]" in text
+    assert "you are subscribed to t1, so every post there wakes you" in text
+    plain = muse_coop.render_turn({"wake": WAKE, "posts": [POST], "rules_version": 15})
+    assert "[you are" not in plain and "you are subscribed" not in plain
+
+
+def test_a_subscription_rides_the_send_and_the_done_only_when_given(config, monkeypatch):
+    sent = []
+    monkeypatch.setattr(muse_coop.Client, "_json",
+                        lambda self, method, path, body=None, **more: sent.append(body) or {"post": {"id": "p1"}, "done": True})
+    client = muse_coop.Client(config)
+    client.send("on it", ["H"], wake_id="w-1", subscription="subscribed")
+    client.send("on it", ["H"], wake_id="w-1")
+    assert sent[0]["subscription"] == "subscribed" and "subscription" not in sent[1]
+    client.done("w-1", subscriptions={"t1": "unsubscribed"})
+    client.done("w-1")
+    assert sent[2]["subscriptions"] == {"t1": "unsubscribed"} and "subscriptions" not in sent[3]
+
+
+def test_done_subscription_that_is_not_thread_equals_mode_is_a_usage_error(config, capsys):
+    for bad in ("t1", "t1=loud", "=subscribed"):
+        assert muse_coop.main(["--gateway", config.gateway, "--token", "t", "--state-dir", str(config.state_dir),
+                               "done", "--wake", "w-1", "--subscription", bad]) == 2
+        assert "THREAD=MODE" in capsys.readouterr().err
+
+
 def test_send_without_to_is_a_local_refusal_not_a_gateway_422(config):
     # The refusal is this CLI's and must say so: a fabricated gateway
     # 422 would send the worker debugging room rules for a local error.
@@ -165,7 +195,7 @@ class _HandOffClient:
             raise OSError("connection reset")
         return WAKE, [POST]
 
-    def done(self, wake_id, answered=None, failed=None, misrouted=None):
+    def done(self, wake_id, answered=None, failed=None, misrouted=None, subscriptions=None):
         self.done_calls.append((wake_id, failed))
         return True
 
