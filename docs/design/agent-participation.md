@@ -145,8 +145,13 @@ during a bot's turn may already hold a decision that picks the bot. When the bot
 unsubscribes on that turn's `done`, that decision starts no turn.
 
 **The `subscribed` wake.** It is handled as a pick is, as if the classifier picked the
-bot for every post in the thread:
+bot for every post in the thread. A subscription is the agent telling the gateway to
+always pick it there. A subscribed wake therefore follows every rule a pick follows, and
+a post the classifier is never asked about wakes no subscriber:
 
+- A control-only post wakes no subscriber. The gateway does not ask the classifier about
+  such a post, because it is addressed to the gateway and asks nothing of an agent. A
+  post that carries a control and other text wakes subscribers as any post does.
 - The thread is owed an answer in that turn. The answer is a `send` in the thread or
   `coop done --answered <thread>`. Nothing obliges the agent to post.
 - Every hold applies as it does to a pick: the rate limit, the cooldown, a mute, a
