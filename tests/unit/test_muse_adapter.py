@@ -791,6 +791,28 @@ def test_without_a_boot_id_a_scoped_claim_still_blocks(tmp_path):
     assert not (claimed / "w-1").exists()
 
 
+def test_without_a_boot_id_an_expired_marker_before_a_fresh_one_blocks(tmp_path):
+    # No boot id, and the turn carries two scoped markers: an expired
+    # one from an old boot that sorts first (BOOT_A starts with "1",
+    # BOOT_B with "a") and a fresh one whose worker may still be
+    # running. Judging by the first marker alone would reclaim the
+    # turn and wake a second worker; any fresh marker must block.
+    # Only once every marker is expired is the turn reclaimable.
+    import time
+
+    claimed = _pending_turn(tmp_path)
+    now = int(time.time())
+    (claimed / f"w-1.{BOOT_A}").write_text(
+        f"claim_id=old-claim\nclaimed_at={now - 661}\n")
+    fresh = claimed / f"w-1.{BOOT_B}"
+    fresh.write_text(f"claim_id=fresh-claim\nclaimed_at={now}\n")
+    assert _run_hook(tmp_path, boot_id=None) == ""
+    assert not (claimed / "w-1").exists()
+
+    fresh.write_text(f"claim_id=fresh-claim\nclaimed_at={now - 661}\n")
+    assert "wake w-1" in _run_hook(tmp_path, boot_id=None)
+
+
 def test_clearing_a_turn_removes_every_boot_claim_and_no_other(config):
     state = muse_coop.State(config.state_dir)
     state.write_turn({"wake": WAKE, "posts": [POST]})

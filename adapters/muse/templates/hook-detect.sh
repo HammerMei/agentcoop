@@ -231,15 +231,24 @@ for turn in "$pending_dir"/*.json; do
         # No boot id: a scoped claim from an earlier poll (when the
         # boot id was readable) must still block while fresh, or
         # this poll would create the unscoped marker and wake a
-        # second worker.
+        # second worker. Look at every marker, not just the first:
+        # an expired marker from an old boot can sort before a
+        # fresh one, and reclaiming on the expired one would wake
+        # a second worker while the fresh claim's worker may still
+        # be running. Any fresh marker (or one whose stamp cannot
+        # be read) blocks; only when every marker is expired is
+        # the turn reclaimable.
         for other in "$claimed_dir/$wake_id".*; do
             case "$other" in
                 *.lock) continue ;;
             esac
-            if [ -e "$other" ]; then
+            [ -e "$other" ] || continue
+            stamp=$(claim_stamp "$other")
+            if [ -z "$stamp" ] || [ $((now - stamp)) -le "$CLAIM_TTL" ]; then
                 existing="$other"
                 break
             fi
+            [ -n "$existing" ] || existing="$other"
         done
     fi
 

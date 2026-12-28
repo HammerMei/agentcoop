@@ -64,6 +64,8 @@ tables below — every `**DROP`/`**FILE` there has a row here; a hand backfill o
 | 2026-12-03 | #232 r3 I2 — a direct room created during `add_bot`'s handshake (its membership frame reaches the service before the bot is registered) comes back from the second listing as a plain room, hosted from its latest post: a first message already in it is not delivered | DROP (owner's ruling, 2026-12-03: an extreme corner's one lost message is not worth code — people repeat, the agent can read history; rater 2's MAKE IT LOUD (6 lines) declined on the same ruling; 0.1–3/yr by rater 2, a handshake-long window) | a DM whose state file holds a cursor at its first post with no turn for it, right after a start | 2027-12-03 | open |
 | 2026-12-03 | #233 r2 K1 — a membership change during `add_bot`'s second listing (one `my_channels` round trip; the user cache makes the descriptions free) is overwritten by the listing's snapshot: a join unhosted, a leave hosted stale, until the next reconnect's relist | DROP (0.01–0.2/yr, the operator adding the bot while starting the daemon; a two-phase start on both sockets is new state; loud: the `not told it joined` WARNING on the first post; owner's ruling on corners) | that WARNING within a minute of a start's `hosting` lines | 2027-12-03 | open |
 | 2026-12-03 | #233 r2 K3 — the frame queue is unbounded while the handler waits for a resync; a day-long walk at 10 events/s would reach ~10⁶ frames | DROP (0.001–0.02/yr; a bound or a paused reader breaks the seam — `QueueFull` becomes a reconnect that cancels the walk, a paused Rocket.Chat reader misses the pongs; the queue drains at the walk's end; the loud line declined at 0.5 h for 0.005 h/yr) + FILE the service's `RoomRun.queue` under requirements §9.1 (owner's word) | RSS rising through a `reconnected to` … walk, or an OOM kill after one | 2027-12-03 | open |
+| 2026-12-28 | #329 C2 — `done` verifies the claim and releases the per-wake lock before calling the gateway, so a reclaim in between lets the old worker's `done` close the turn the new worker was woken for | DROP (known limitation; needs the old worker alive past the 11-minute reclaim, excluded by the measured 600 s worker timeout) | a worker observed alive past its claim TTL, or a `done` closing a turn whose claim had been reclaimed | 2027-12-28 | open |
+| 2026-12-28 | #329 C3 — stealing a stale wake lock races: two contenders that both read the old mtime can both enter the critical section | DROP (known limitation; needs the holder dead inside a millisecond section plus two simultaneous steals, and the hook polls one at a time) | two workers woken for one turn with both claims written inside one lock section, or a second concurrent poller added | 2027-12-28 | open |
 
 ---
 
@@ -3151,3 +3153,28 @@ No second rater: every finding took the `cheap` gate, and the reviewer and the a
 on each. No control, so the agreement is **uncorroborated**.
 
 Cost: one round, ~10 min.
+
+## PR #329 — the Muse adapter reclaims a turn whose worker was killed
+
+**Increment:** the Muse adapter's claim carries a claim id and an 11-minute expiry
+fallback, so a turn whose worker was killed by its 10-minute timeout is re-woken instead
+of sitting claimed until the gateway lease expires; handoff and cleanup verify the claim
+id inside the per-wake lock.
+
+### Round 1 (2026-12-28): Codex on `035e407`, and the adapter's maintainer
+
+Codex code review: three P2 inline threads, no chain beyond the one round. Its security
+review did not start (the paying account had no credits). The maintainer triaged the
+three with the owner in the room; one took the `cheap` gate, two are recorded here as
+known limitations rather than fixed:
+
+| | finding | verdict |
+|---|---|---|
+| C1 | without a boot id the hook judged only the first claim marker, so an expired marker sorting before a fresh one would reclaim the turn and wake a second worker | **FIX** (`cheap`): both hook scripts scan every marker; any fresh marker blocks, and a test pins the expired-before-fresh order |
+| C2 | `done` verifies the claim, releases the lock, then calls the gateway; a reclaim landing in between means the old worker's `done` still closes the turn the new worker was woken for | **DROP**, known limitation: it needs the old worker alive past the 11-minute reclaim, which the measured 600 s worker timeout excludes; holding the lock across the gateway call would stall every 10 s poll behind a network call. Residual consequence: the new worker runs a turn already closed, and its own `done` is refused as stale |
+| C3 | stealing a stale wake lock races: two contenders that both read the old mtime can both enter the critical section, the later `rmdir` removing the lock the earlier just recreated | **DROP**, known limitation: it needs the holder to die inside a millisecond section and two contenders to steal at the same moment, and the hook runs one poll at a time. Residual consequence: two holders inside the section at once could each write a claim, waking two workers for one turn |
+
+No second rater: the maintainer and the owner agreed on each verdict in the room, so the
+agreement is **uncorroborated**. No control finding was run.
+
+Cost: one round, ~15 min.
