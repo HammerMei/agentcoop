@@ -17,12 +17,27 @@ the inbox file; everything below must finish before then.
    enforces, because the gateway can refuse a reply for it.
 3. `muse-coop read --wake <wake_id>` reprints the turn if you need it
    rendered. The poller already recorded the read on the lease.
-4. A turn can be re-woken after a restart that interrupted the
-   previous worker, possibly after it already sent its reply but
-   before it ran `done`. Before sending, check the room
-   (`muse-coop read --room <room>`) for your own reply to the thread:
-   if it is already there, do not send it again; close the turn with
-   `done --answered <thread>` instead.
+4. A turn can be re-woken after a restart, or after the previous
+   worker was killed by its timeout and its claim expired, possibly
+   after it already sent its reply but before it ran `done`. The
+   hook message says when this is a re-wake and names the claim id
+   for this worker. Before sending, check the original thread
+   (`muse-coop read --room <room>`) for your own reply: if it is
+   already there, do not send it again; close the turn with
+   `done --answered <thread>` instead. On a re-wake with little
+   lease remaining (under about three minutes to
+   `lease_expires_at`), do not restart the full work or delegate
+   it; a half-finished restart is how duplicate posts and a second
+   timeout happen. Check the thread: if the reply is already
+   there, close with `done --answered`. If a must-reply thread is
+   still uncovered, post nothing and do not run `done`: a `done`
+   closes the turn, so no redelivery follows it, and a line
+   promising the work will follow would be a promise nobody keeps.
+   Let the lease expire instead; the gateway redelivers the posts
+   and the next worker gets a full lease. That expiry is not
+   silent: the room sees a timeout notice (once per failure
+   streak) and the redelivery waits out the failure backoff, so
+   neither reads as a bug when it happens.
 
 ## Who is who
 
@@ -73,7 +88,14 @@ One send per thread you answer, in that thread, naming who it is for:
 
 ## Finish
 
-    muse-coop done --wake <wake_id> [--answered <thread> ...] [--subscription <thread>=<mode> ...]
+    muse-coop done --wake <wake_id> --claim <claim_id> [--answered <thread> ...] [--subscription <thread>=<mode> ...]
+
+Pass the claim id the hook handed you: cleanup verifies it against
+the current claim, so if this worker ran past its timeout, the claim
+expired, and a newer worker was re-woken for the same turn, this
+`done` is refused as a stale claim instead of closing the newer
+worker's turn or deleting its claim. On a stale-claim refusal, stop:
+the newer worker owns the turn, and nothing here is yours to repost.
 
 Name a must-reply thread in `--answered` only if it has already been
 answered, by someone else or by you in an earlier turn. If `done` is

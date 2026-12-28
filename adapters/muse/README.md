@@ -225,11 +225,32 @@ Muse side, in the agent's VM:
 4. Install the hook: copy `templates/hook-detect.sh` to the Muse
    hooks scripts directory, adjust the paths at its top, and register
    it polling every 5 to 10 seconds. Its claim marker is scoped to
-   the current boot (`claimed/<wake_id>.<boot_id>`), so if the VM
-   restarts mid-turn and the worker dies with it, the first poll
-   after the restart re-wakes the pending turn instead of leaving it
-   claimed until the lease expires; within one boot the claim still
-   wakes exactly one worker.
+   the current boot (`claimed/<wake_id>.<boot_id>`) and carries a
+   claim id, so if the VM restarts mid-turn and the worker dies with
+   it, the first poll after the restart re-wakes the pending turn
+   instead of leaving it claimed until the lease expires; within
+   one boot a fresh claim still wakes exactly one worker. The one
+   fallback: a claim older than 11 minutes is reclaimable. The
+   10 minutes under it is measured, not documented: on the
+   maintainer's Muse VM, five agentcoop event-hook runs ended in
+   `worker_timeout` at 600.03 to 600.06 seconds and the longest
+   completed run was 583.9 seconds; the hook definition's
+   `script_timeout_secs` bounds the hook script, not the worker.
+   A deployment whose worker limit differs must set
+   `MUSE_COOP_CLAIM_TTL_SECONDS` above that limit, or a live
+   worker's claim will be reclaimed under it. The hook only wakes a worker, it does not
+   spawn one, so it cannot confirm the old worker exited; claim age
+   past the timeout limit is the proxy. The claim id is handed to
+   the worker and passed back to `muse-coop done --claim`, verified
+   inside the per-wake lock the hook and the cleanup share, so a
+   late cleanup cannot delete a newer claim. A re-woken worker
+   checks the thread before posting and, with little lease
+   remaining and the thread still uncovered, posts nothing and
+   does not run `done`, so the lease expires and the gateway
+   redelivers the turn instead of the worker promising work that
+   a closed turn would never deliver. The expiry is visible: the
+   room gets a timeout notice (once per failure streak) and the
+   redelivery waits out the failure backoff.
 5. Install the worker prompt: copy `templates/worker-prompt.md` to
    `~/.config/muse-coop/worker-prompt.md` (the path the hook names).
 6. Turn off any direct Mattermost or Rocket.Chat client this agent

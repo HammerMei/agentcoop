@@ -692,10 +692,17 @@ def _pending_turn(tmp_path, wake_id="w-1"):
 
 def test_the_hook_claims_once_per_boot_and_rewakes_after_a_restart(tmp_path):
     claimed = _pending_turn(tmp_path)
-    assert "wake w-1" in _run_hook(tmp_path, boot_id=BOOT_A)
-    assert (claimed / f"w-1.{BOOT_A}").is_file()
-    # Same boot, worker presumably still running: no second wake, no
-    # matter how long the turn takes. There is no claim TTL.
+    out = _run_hook(tmp_path, boot_id=BOOT_A)
+    assert "wake w-1" in out
+    marker = (claimed / f"w-1.{BOOT_A}").read_text()
+    # The marker carries the claim id handed to the worker, and when
+    # it was claimed, for the expiry fallback and cleanup verify.
+    claim_id = next(line.split("=", 1)[1] for line in marker.splitlines()
+                    if line.startswith("claim_id="))
+    assert f"--claim {claim_id}" in out
+    assert "claimed_at=" in marker and "hook_pid=" in marker
+    # Same boot, fresh claim, worker presumably still running: no
+    # second wake.
     assert _run_hook(tmp_path, boot_id=BOOT_A) == ""
     # The VM restarted mid-turn: the worker that held the claim is
     # dead, so the first poll of the new boot re-wakes the turn
@@ -707,14 +714,17 @@ def test_the_hook_claims_once_per_boot_and_rewakes_after_a_restart(tmp_path):
 
 def test_a_pre_upgrade_claim_from_this_boot_still_blocks(tmp_path):
     # Upgrading the hook script mid-turn: the old script's unscoped
-    # claim was made during this boot, so its worker may be alive.
+    # claim was made during this boot and is still fresh, so its
+    # worker may be alive.
     import os
+    import time
 
     claimed = _pending_turn(tmp_path)
     legacy = claimed / "w-1"
     legacy.write_text("")
-    os.utime(legacy, (1_000_100, 1_000_100))  # after btime 1_000_000
-    assert _run_hook(tmp_path, boot_id=BOOT_A) == ""
+    now = time.time()
+    os.utime(legacy, (now, now))  # this boot, and fresh
+    assert _run_hook(tmp_path, boot_id=BOOT_A, boot_time=int(now) - 100) == ""
     assert not (claimed / f"w-1.{BOOT_A}").exists()
 
 
@@ -781,6 +791,28 @@ def test_without_a_boot_id_a_scoped_claim_still_blocks(tmp_path):
     assert not (claimed / "w-1").exists()
 
 
+def test_without_a_boot_id_an_expired_marker_before_a_fresh_one_blocks(tmp_path):
+    # No boot id, and the turn carries two scoped markers: an expired
+    # one from an old boot that sorts first (BOOT_A starts with "1",
+    # BOOT_B with "a") and a fresh one whose worker may still be
+    # running. Judging by the first marker alone would reclaim the
+    # turn and wake a second worker; any fresh marker must block.
+    # Only once every marker is expired is the turn reclaimable.
+    import time
+
+    claimed = _pending_turn(tmp_path)
+    now = int(time.time())
+    (claimed / f"w-1.{BOOT_A}").write_text(
+        f"claim_id=old-claim\nclaimed_at={now - 661}\n")
+    fresh = claimed / f"w-1.{BOOT_B}"
+    fresh.write_text(f"claim_id=fresh-claim\nclaimed_at={now}\n")
+    assert _run_hook(tmp_path, boot_id=None) == ""
+    assert not (claimed / "w-1").exists()
+
+    fresh.write_text(f"claim_id=fresh-claim\nclaimed_at={now - 661}\n")
+    assert "wake w-1" in _run_hook(tmp_path, boot_id=None)
+
+
 def test_clearing_a_turn_removes_every_boot_claim_and_no_other(config):
     state = muse_coop.State(config.state_dir)
     state.write_turn({"wake": WAKE, "posts": [POST]})
@@ -804,3 +836,103 @@ def test_expiring_a_turn_removes_its_boot_claims(config):
     (state.claimed_dir / f"w-1.{BOOT_A}").write_text("")
     state.expire_turn(path)
     assert list(state.claimed_dir.iterdir()) == []
+
+
+def _claim_id_of(marker):
+    return next(line.split("=", 1)[1]
+                for line in marker.read_text().splitlines()
+                if line.startswith("claim_id="))
+
+
+def _age_claim(marker, seconds):
+    import time
+
+    lines = [
+        f"claimed_at={int(time.time()) - seconds}"
+        if line.startswith("claimed_at=") else line
+        for line in marker.read_text().splitlines()
+    ]
+    marker.write_text("\n".join(lines) + "\n")
+
+
+def test_a_worker_killed_by_timeout_is_rewoken_after_claim_expiry(tmp_path):
+    # The worker was claimed, then killed by its 10-minute timeout
+    # without running done. While the claim is fresh the hook stays
+    # silent; past the 11-minute expiry fallback it reclaims the
+    # turn and re-wakes it with a new claim id, flagged as a
+    # re-wake so the new worker checks the thread before posting.
+    claimed = _pending_turn(tmp_path)
+    assert "wake w-1" in _run_hook(tmp_path, boot_id=BOOT_A)
+    marker = claimed / f"w-1.{BOOT_A}"
+    first_id = _claim_id_of(marker)
+
+    _age_claim(marker, 659)
+    assert _run_hook(tmp_path, boot_id=BOOT_A) == ""
+    assert _claim_id_of(marker) == first_id
+
+    _age_claim(marker, 661)
+    out = _run_hook(tmp_path, boot_id=BOOT_A)
+    assert "wake w-1" in out
+    assert "re-wake" in out
+    second_id = _claim_id_of(marker)
+    assert second_id != first_id
+    assert f"--claim {second_id}" in out
+    # The reclaimed claim is fresh again: no third wake.
+    assert _run_hook(tmp_path, boot_id=BOOT_A) == ""
+
+
+def test_a_late_cleanup_does_not_delete_the_newer_claim(config):
+    # The old worker finally runs its cleanup after the hook
+    # reclaimed the turn: verified inside the per-wake lock, its
+    # claim id is no longer current, so neither the newer claim
+    # nor the pending file under it is deleted. The newer worker's
+    # own cleanup still clears both.
+    import time
+
+    state = muse_coop.State(config.state_dir)
+    state.write_turn({"wake": WAKE, "posts": [POST]})
+    state.claimed_dir.mkdir(parents=True, exist_ok=True)
+    marker = state.claimed_dir / f"w-1.{BOOT_A}"
+    marker.write_text(
+        f"claim_id=new-claim\nclaimed_at={int(time.time())}\n"
+        f"boot_id={BOOT_A}\nhook_pid=1\n")
+    assert state.claim_is_current("w-1", "old-claim") is False
+    assert state.clear_turn("w-1", claim_id="old-claim") is False
+    assert state.pending() != []
+    assert marker.is_file()
+    assert state.claim_is_current("w-1", "new-claim") is True
+    assert state.clear_turn("w-1", claim_id="new-claim") is True
+    assert state.pending() == []
+    assert list(state.claimed_dir.iterdir()) == []
+
+
+def test_done_with_a_stale_claim_closes_nothing(config, capsys, monkeypatch):
+    # A worker whose claim was reclaimed must not close the newer
+    # worker's turn at the gateway either.
+    import time
+
+    sent = []
+    monkeypatch.setattr(muse_coop.Client, "_json",
+                        lambda self, *a, **k: sent.append(a) or {"done": True})
+    state = muse_coop.State(config.state_dir)
+    state.write_turn({"wake": WAKE, "posts": [POST]})
+    state.claimed_dir.mkdir(parents=True, exist_ok=True)
+    (state.claimed_dir / f"w-1.{BOOT_A}").write_text(
+        f"claim_id=new-claim\nclaimed_at={int(time.time())}\n")
+    code = muse_coop.main([
+        "--gateway", config.gateway, "--token", "t",
+        "--state-dir", str(config.state_dir),
+        "done", "--wake", "w-1", "--claim", "old-claim"])
+    assert code == 1
+    assert sent == []
+    assert "stale claim" in capsys.readouterr().err
+    assert state.pending() != []
+
+
+def test_a_stolen_wake_lock_does_not_raise_on_release(config):
+    # A holder that runs past the 30-second stale threshold can have
+    # its lock stolen; releasing it afterwards must not raise, or a
+    # done the gateway already closed would report an error.
+    state = muse_coop.State(config.state_dir)
+    with state._wake_lock("w-1"):
+        (state.claimed_dir / "w-1.lock").rmdir()
