@@ -38,9 +38,15 @@ interval and the prompt the woken worker receives:
   leaving it claimed by a dead worker until the lease expires; a
   pre-upgrade unscoped claim from this boot still blocks while
   fresh, one from before the boot is stale. A claim older than
-  11 minutes (the worker's 10-minute timeout plus a margin) is
-  reclaimable as a fallback: that worker was killed by its
-  timeout. The hook only wakes a worker, it does not spawn one, so
+  11 minutes is reclaimable as a fallback. The 10 minutes under
+  it is measured, not documented: on the maintainer's Muse VM,
+  five agentcoop event-hook runs ended in `worker_timeout` at
+  600.03 to 600.06 seconds and the longest completed run was
+  583.9 seconds; the hook definition's `script_timeout_secs`
+  bounds the hook script, not the worker. A deployment whose
+  worker limit differs must set `MUSE_COOP_CLAIM_TTL_SECONDS`
+  above that limit, or a live worker's claim will be reclaimed
+  under it. The hook only wakes a worker, it does not spawn one, so
   it cannot confirm the old worker exited; claim age past the
   timeout limit is the proxy. The worker passes the claim id back
   to `muse-coop done --claim`, verified inside the per-wake lock

@@ -778,7 +778,10 @@ class State:
                     except OSError:
                         stale = False
                     if stale:
-                        lock.rmdir()
+                        try:
+                            lock.rmdir()
+                        except FileNotFoundError:
+                            pass  # another holder stole it first
                         continue
                     if time.time() >= deadline:
                         raise TimeoutError(
@@ -787,7 +790,10 @@ class State:
             try:
                 yield
             finally:
-                lock.rmdir()
+                try:
+                    lock.rmdir()
+                except FileNotFoundError:
+                    pass  # stolen as stale while we held it
 
         return held()
 

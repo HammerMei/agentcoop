@@ -905,3 +905,12 @@ def test_done_with_a_stale_claim_closes_nothing(config, capsys, monkeypatch):
     assert sent == []
     assert "stale claim" in capsys.readouterr().err
     assert state.pending() != []
+
+
+def test_a_stolen_wake_lock_does_not_raise_on_release(config):
+    # A holder that runs past the 30-second stale threshold can have
+    # its lock stolen; releasing it afterwards must not raise, or a
+    # done the gateway already closed would report an error.
+    state = muse_coop.State(config.state_dir)
+    with state._wake_lock("w-1"):
+        (state.claimed_dir / "w-1.lock").rmdir()

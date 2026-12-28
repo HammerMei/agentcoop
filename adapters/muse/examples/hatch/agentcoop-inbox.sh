@@ -34,7 +34,8 @@
 # limit is the proxy, and the expiry is only a fallback. A re-wake
 # is flagged recovered in the payload: the worker must check the
 # thread before posting and, when little lease remains, do a
-# minimal close-out instead of restarting the full work.
+# post nothing and skip done, so the lease expires and
+# the turn is redelivered instead of being closed on a promise.
 #
 # A claim with no boot suffix came from a pre-upgrade copy of this
 # script: it still blocks while fresh when it was created during
@@ -54,7 +55,9 @@ STATE_DIR="${MUSE_COOP_STATE_DIR:-$HOME/.muse-coop}"
 # Boot identity sources; overridable so tests can simulate a restart.
 BOOT_ID_FILE="${MUSE_COOP_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
 PROC_STAT_FILE="${MUSE_COOP_PROC_STAT_FILE:-/proc/stat}"
-# Claim expiry fallback: the 10-minute worker timeout plus a margin.
+# Claim expiry fallback: the measured 10-minute worker timeout
+# (see README) plus a margin; override with
+# MUSE_COOP_CLAIM_TTL_SECONDS where the worker limit differs.
 CLAIM_TTL="${MUSE_COOP_CLAIM_TTL_SECONDS:-660}"
 if [[ ! "$CLAIM_TTL" =~ ^[0-9]+$ ]]; then
   CLAIM_TTL=660

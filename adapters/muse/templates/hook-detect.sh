@@ -36,7 +36,8 @@
 # fallback, never the normal path. The re-woken worker is told to
 # check the thread before posting (the old worker may have replied
 # before it was killed) and, when little lease remains, to do a
-# minimal close-out instead of restarting the full work.
+# post nothing and skip done, so the lease expires and
+# the turn is redelivered instead of being closed on a promise.
 #
 # A claim with no boot suffix (claimed/<wake_id>) came from a
 # pre-upgrade copy of this script. It still blocks the turn when it
@@ -55,7 +56,9 @@ PROMPT_FILE="$HOME/.config/muse-coop/worker-prompt.md"
 # Boot identity sources; overridable so tests can simulate a restart.
 BOOT_ID_FILE="${MUSE_COOP_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
 PROC_STAT_FILE="${MUSE_COOP_PROC_STAT_FILE:-/proc/stat}"
-# Claim expiry fallback: the 10-minute worker timeout plus a margin.
+# Claim expiry fallback: the measured 10-minute worker timeout
+# (see README) plus a margin; override with
+# MUSE_COOP_CLAIM_TTL_SECONDS where the worker limit differs.
 CLAIM_TTL="${MUSE_COOP_CLAIM_TTL_SECONDS:-660}"
 case "$CLAIM_TTL" in
     *[!0-9]*|"") CLAIM_TTL=660 ;;
@@ -173,8 +176,9 @@ wake_worker() {
         echo "by its timeout or a restart), but that cannot be"
         echo "confirmed from here. Before posting, check the thread"
         echo "for a reply it may already have sent, and do not send"
-        echo "it again. If little lease remains, do a minimal"
-        echo "close-out only; do not restart the full work."
+        echo "it again. If little lease remains and the thread is"
+        echo "still uncovered, post nothing and do not run done:"
+        echo "let the lease expire so the turn is redelivered."
     fi
     echo "Follow the worker prompt at $PROMPT_FILE exactly: read the"
     echo "inbox turn and the rules file it names, reply through the"

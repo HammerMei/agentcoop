@@ -26,13 +26,15 @@ the inbox file; everything below must finish before then.
    already there, do not send it again; close the turn with
    `done --answered <thread>` instead. On a re-wake with little
    lease remaining (under about three minutes to
-   `lease_expires_at`), do a minimal close-out only: check the
-   thread, close with `done --answered` if the reply is there,
-   otherwise send one short line in each uncovered must-reply
-   thread saying the turn was interrupted and the work will follow
-   on the redelivery, then `done`. Do not restart the full work or
-   delegate it; a half-finished restart is how duplicate posts and
-   a second timeout happen.
+   `lease_expires_at`), do not restart the full work or delegate
+   it; a half-finished restart is how duplicate posts and a second
+   timeout happen. Check the thread: if the reply is already
+   there, close with `done --answered`. If a must-reply thread is
+   still uncovered, post nothing and do not run `done`: a `done`
+   closes the turn, so no redelivery follows it, and a line
+   promising the work will follow would be a promise nobody keeps.
+   Let the lease expire instead; the gateway redelivers the posts
+   and the next worker gets a full lease.
 
 ## Who is who
 
