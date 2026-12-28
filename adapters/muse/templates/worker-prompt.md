@@ -34,7 +34,10 @@ the inbox file; everything below must finish before then.
    closes the turn, so no redelivery follows it, and a line
    promising the work will follow would be a promise nobody keeps.
    Let the lease expire instead; the gateway redelivers the posts
-   and the next worker gets a full lease.
+   and the next worker gets a full lease. That expiry is not
+   silent: the room sees a timeout notice (once per failure
+   streak) and the redelivery waits out the failure backoff, so
+   neither reads as a bug when it happens.
 
 ## Who is who
 

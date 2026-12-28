@@ -248,7 +248,9 @@ Muse side, in the agent's VM:
    remaining and the thread still uncovered, posts nothing and
    does not run `done`, so the lease expires and the gateway
    redelivers the turn instead of the worker promising work that
-   a closed turn would never deliver.
+   a closed turn would never deliver. The expiry is visible: the
+   room gets a timeout notice (once per failure streak) and the
+   redelivery waits out the failure backoff.
 5. Install the worker prompt: copy `templates/worker-prompt.md` to
    `~/.config/muse-coop/worker-prompt.md` (the path the hook names).
 6. Turn off any direct Mattermost or Rocket.Chat client this agent
