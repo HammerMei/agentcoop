@@ -225,11 +225,22 @@ Muse side, in the agent's VM:
 4. Install the hook: copy `templates/hook-detect.sh` to the Muse
    hooks scripts directory, adjust the paths at its top, and register
    it polling every 5 to 10 seconds. Its claim marker is scoped to
-   the current boot (`claimed/<wake_id>.<boot_id>`), so if the VM
-   restarts mid-turn and the worker dies with it, the first poll
-   after the restart re-wakes the pending turn instead of leaving it
-   claimed until the lease expires; within one boot the claim still
-   wakes exactly one worker.
+   the current boot (`claimed/<wake_id>.<boot_id>`) and carries a
+   claim id, so if the VM restarts mid-turn and the worker dies with
+   it, the first poll after the restart re-wakes the pending turn
+   instead of leaving it claimed until the lease expires; within
+   one boot a fresh claim still wakes exactly one worker. The one
+   fallback: a claim older than 11 minutes (the worker's 10-minute
+   timeout plus a margin) is reclaimable, because that worker was
+   killed by its timeout. The hook only wakes a worker, it does not
+   spawn one, so it cannot confirm the old worker exited; claim age
+   past the timeout limit is the proxy. The claim id is handed to
+   the worker and passed back to `muse-coop done --claim`, verified
+   inside the per-wake lock the hook and the cleanup share, so a
+   late cleanup cannot delete a newer claim. A re-woken worker
+   checks the thread before posting and, with little lease
+   remaining, does a minimal close-out instead of restarting the
+   full work.
 5. Install the worker prompt: copy `templates/worker-prompt.md` to
    `~/.config/muse-coop/worker-prompt.md` (the path the hook names).
 6. Turn off any direct Mattermost or Rocket.Chat client this agent

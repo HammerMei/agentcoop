@@ -30,14 +30,22 @@ interval and the prompt the woken worker receives:
 - `agentcoop-inbox.sh`: the detector. Same inbox and boot-scoped
   atomic claim as the generic template, answered in the Hatch hook
   protocol: it claims one pending turn and wakes a worker with the
-  `wake_id` and inbox path in the payload, or stays silent when
-  there is nothing unclaimed. The claim is scoped to the current
-  boot (`claimed/<wake_id>.<boot_id>`), so a VM restart mid-turn
+  `wake_id`, inbox path, `claim_id` and a `recovered` flag in the
+  payload, or stays silent when there is nothing unclaimed. The
+  claim is scoped to the current boot
+  (`claimed/<wake_id>.<boot_id>`), so a VM restart mid-turn
   re-wakes the turn on the first poll of the new boot instead of
   leaving it claimed by a dead worker until the lease expires; a
-  pre-upgrade unscoped claim from this boot still blocks, one from
-  before the boot is stale. It carries no secrets and makes no
-  network calls.
+  pre-upgrade unscoped claim from this boot still blocks while
+  fresh, one from before the boot is stale. A claim older than
+  11 minutes (the worker's 10-minute timeout plus a margin) is
+  reclaimable as a fallback: that worker was killed by its
+  timeout. The hook only wakes a worker, it does not spawn one, so
+  it cannot confirm the old worker exited; claim age past the
+  timeout limit is the proxy. The worker passes the claim id back
+  to `muse-coop done --claim`, verified inside the per-wake lock
+  the hook and the cleanup share, so a late cleanup cannot delete
+  a newer claim. It carries no secrets and makes no network calls.
 - `agentcoop-inbox.json`: the hook definition: poll every 10
   seconds, and a prompt that names the worker prompt file
   (`~/.config/muse-coop/worker-prompt.md`, from

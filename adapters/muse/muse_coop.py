@@ -629,6 +629,26 @@ def _multipart(boundary: str, body: dict, blobs: list[tuple[str, str, bytes]]) -
 #                                    not block re-waking the turn). The
 #                                    unscoped claimed/<wake_id> is the
 #                                    pre-upgrade form of the same marker.
+#                                    The marker carries claim_id,
+#                                    claimed_at, boot_id and hook_pid
+#                                    lines: the claim id is handed to
+#                                    the worker, which passes it back
+#                                    to ``done --claim`` so a late
+#                                    cleanup can be told from the
+#                                    current claim. A claim older than
+#                                    the worker timeout limit plus a
+#                                    margin (11 minutes) is reclaimable
+#                                    by the hook: the worker is presumed
+#                                    killed by its timeout. The hook
+#                                    only wakes a worker, it does not
+#                                    spawn one, so it cannot confirm the
+#                                    old worker exited; claim age past
+#                                    the timeout limit is the proxy.
+#   <state>/claimed/<wake_id>.lock   per-wake lock directory shared by
+#                                    the hook's claim/reclaim handoff
+#                                    and this CLI's cleanup, so the
+#                                    claim id is re-read and verified
+#                                    inside the lock on both sides.
 #   <state>/failed/<wake_id>.json    a turn whose lease expired unfinished
 #   <state>/rules.md                 the rules document, as last fetched
 #   <state>/rules-version            its version
@@ -680,34 +700,139 @@ class State:
         _atomic_write(path, json.dumps(turn, indent=2, ensure_ascii=False))
         return path
 
-    def _clear_claims(self, wake_id: str) -> None:
-        """Remove every claim marker for a turn: the boot-scoped form
-        the hook writes now (one per boot that claimed it, so a turn
+    def _claim_files(self, wake_id: str) -> list[Path]:
+        """Every claim marker for a turn: the boot-scoped form the
+        hook writes now (one per boot that claimed it, so a turn
         re-woken after a restart carries the dead boot's marker too)
-        and the unscoped pre-upgrade form. The suffix must look like a
-        boot id, so clearing one turn never removes another turn's
-        claim whose wake id merely starts with this one."""
+        and the unscoped pre-upgrade form. The suffix must look like
+        a boot id, so one turn's markers never include another
+        turn's claim whose wake id merely starts with this one, nor
+        the per-wake lock directory."""
         try:
             entries = list(self.claimed_dir.iterdir())
         except OSError:
-            return
-        for entry in entries:
-            if entry.name == wake_id or (
-                entry.name.startswith(wake_id + ".")
-                and _BOOT_ID.fullmatch(entry.name[len(wake_id) + 1:])
-            ):
-                entry.unlink(missing_ok=True)
+            return []
+        return [
+            entry for entry in entries
+            if entry.is_file() and (
+                entry.name == wake_id or (
+                    entry.name.startswith(wake_id + ".")
+                    and _BOOT_ID.fullmatch(entry.name[len(wake_id) + 1:])
+                )
+            )
+        ]
 
-    def clear_turn(self, wake_id: str) -> None:
-        (self.pending_dir / f"{wake_id}.json").unlink(missing_ok=True)
-        self._clear_claims(wake_id)
+    @staticmethod
+    def _claim_fields(path: Path) -> dict[str, str]:
+        fields: dict[str, str] = {}
+        try:
+            for line in path.read_text().splitlines():
+                key, sep, value = line.partition("=")
+                if sep:
+                    fields[key.strip()] = value.strip()
+        except OSError:
+            pass
+        return fields
+
+    def _current_claim(self, wake_id: str) -> tuple[Path, dict[str, str]] | None:
+        """The newest claim marker for a turn, by its claimed_at
+        line, falling back to the file mtime for a pre-upgrade empty
+        marker. The newest marker is the live claim: an older one
+        is a dead boot's or a reclaimed worker's leftover."""
+        best: tuple[float, Path, dict[str, str]] | None = None
+        for entry in self._claim_files(wake_id):
+            fields = self._claim_fields(entry)
+            try:
+                stamp = float(fields["claimed_at"])
+            except (KeyError, ValueError):
+                try:
+                    stamp = entry.stat().st_mtime
+                except OSError:
+                    continue
+            if best is None or stamp >= best[0]:
+                best = (stamp, entry, fields)
+        return (best[1], best[2]) if best else None
+
+    def _wake_lock(self, wake_id: str):
+        """The per-wake lock the hook's claim/reclaim handoff and
+        this CLI's cleanup share: a lock directory, created with
+        mkdir so shell and Python take the same lock. Held only for
+        the re-read/verify/delete critical section, never across a
+        gateway call. A lock older than 30 seconds is stale (its
+        holder died inside a section that takes milliseconds) and
+        is stolen."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def held():
+            self.claimed_dir.mkdir(parents=True, exist_ok=True)
+            lock = self.claimed_dir / f"{wake_id}.lock"
+            deadline = time.time() + 5.0
+            while True:
+                try:
+                    lock.mkdir()
+                    break
+                except FileExistsError:
+                    try:
+                        stale = time.time() - lock.stat().st_mtime > 30.0
+                    except OSError:
+                        stale = False
+                    if stale:
+                        lock.rmdir()
+                        continue
+                    if time.time() >= deadline:
+                        raise TimeoutError(
+                            f"claim lock for {wake_id} is held")
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                lock.rmdir()
+
+        return held()
+
+    def claim_is_current(self, wake_id: str, claim_id: str) -> bool:
+        """Inside the per-wake lock, re-read the current claim and
+        say whether ``claim_id`` is still the live one. No claim
+        marker at all counts as current (nothing newer owns the
+        turn); a newer marker with a different id, or a legacy
+        marker with no id, does not."""
+        with self._wake_lock(wake_id):
+            current = self._current_claim(wake_id)
+            if current is None:
+                return True
+            return current[1].get("claim_id") == claim_id
+
+    def _clear_claims(self, wake_id: str) -> None:
+        for entry in self._claim_files(wake_id):
+            entry.unlink(missing_ok=True)
+
+    def clear_turn(self, wake_id: str, claim_id: str | None = None) -> bool:
+        """Remove the pending file and claim markers, under the
+        per-wake lock. With a claim id, re-read and verify it
+        inside the lock first: if a newer claim owns the turn (the
+        hook reclaimed it after this worker timed out), delete
+        nothing and return False, so a late cleanup cannot delete
+        the newer claim or the pending file under it. Without a
+        claim id (a pre-upgrade worker prompt) the clear is
+        unverified, as before."""
+        with self._wake_lock(wake_id):
+            if claim_id is not None:
+                current = self._current_claim(wake_id)
+                if current is not None and \
+                        current[1].get("claim_id") != claim_id:
+                    return False
+            (self.pending_dir / f"{wake_id}.json").unlink(missing_ok=True)
+            self._clear_claims(wake_id)
+            return True
 
     def expire_turn(self, path: Path) -> Path:
-        self.failed_dir.mkdir(parents=True, exist_ok=True)
-        target = self.failed_dir / path.name
-        path.replace(target)
-        self._clear_claims(path.stem)
-        return target
+        with self._wake_lock(path.stem):
+            self.failed_dir.mkdir(parents=True, exist_ok=True)
+            target = self.failed_dir / path.name
+            path.replace(target)
+            self._clear_claims(path.stem)
+            return target
 
     def rules_version(self) -> int | None:
         try:
@@ -1012,6 +1137,11 @@ def build_parser() -> argparse.ArgumentParser:
     done.add_argument("--subscription", action="append", default=[], metavar="THREAD=MODE",
                       help="your thread subscription in a thread, set as the turn closes: "
                            "subscribed, unsubscribed or default; repeatable")
+    done.add_argument("--claim", metavar="CLAIM_ID",
+                      help="the claim id the hook handed this worker; verified "
+                           "against the current claim so a worker whose claim "
+                           "was reclaimed after a timeout cannot close or "
+                           "clean up the newer worker's turn")
 
     bio = sub.add_parser("bio", help="push the wake preference the classifier reads")
     bio.add_argument("--file", help="read the bio from this file")
@@ -1199,12 +1329,33 @@ def _cmd_done(args, client: Client, state: State) -> int:
         print(f"muse-coop: done --subscription takes THREAD=MODE, MODE one of {', '.join(SUBSCRIPTIONS)}",
               file=sys.stderr)
         return 2
+    if args.claim is not None and \
+            not state.claim_is_current(args.wake, args.claim):
+        # This worker's claim was reclaimed (it ran past the worker
+        # timeout limit and the hook re-woke the turn). A newer
+        # worker owns the turn now: do not close it at the gateway
+        # and do not delete its claim or pending file.
+        print(
+            "muse-coop: stale claim: this turn was reclaimed and a "
+            "newer worker owns it. Nothing was closed or cleaned "
+            "up. Stop; do not repost into the thread.",
+            file=sys.stderr,
+        )
+        return 1
     closed = client.done(args.wake, answered=args.answered, failed=args.failed,
                          misrouted=args.misrouted, subscriptions=subscriptions)
     # The gateway answered, so this wake holds no live lease either way:
     # clear the inbox so the poller resumes. A refused done (422) raises
-    # before this and the turn stays pending, as it should.
-    state.clear_turn(args.wake)
+    # before this and the turn stays pending, as it should. The clear
+    # re-verifies the claim inside the per-wake lock: if the hook
+    # reclaimed the turn during the gateway call, the newer claim and
+    # pending file stay for the newer worker to close out.
+    if not state.clear_turn(args.wake, claim_id=args.claim):
+        print(
+            "muse-coop: the turn was reclaimed while done was in "
+            "flight; the newer claim was left in place.",
+            file=sys.stderr,
+        )
     if closed:
         print("done")
         return 0
